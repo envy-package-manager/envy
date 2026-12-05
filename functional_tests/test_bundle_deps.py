@@ -75,12 +75,12 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_sync(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path, install_all: bool = True):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -128,7 +128,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -176,7 +176,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -229,7 +229,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -283,7 +283,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -309,7 +309,7 @@ class TestBundleDependencyErrors(EnvyTestCase):
         spec_path.write_text(content, encoding="utf-8")
         return spec_path
 
-    def run_sync(self, manifest: Path):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -355,7 +355,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("unknown_alias", result.stderr.lower())
@@ -391,7 +391,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         # Should fail because bundle = "some.bundle@v1" without source and without

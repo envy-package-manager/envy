@@ -275,7 +275,6 @@ set(ENVY_BASE_SOURCES
     src/cmds/cmd_activate.cpp
     src/cmds/cmd_cache.cpp
     src/cmds/cmd_deactivate.cpp
-    src/cmds/cmd_deploy.cpp
     src/cmds/cmd_export.cpp
     src/cmds/cmd_extract.cpp
     src/cmds/cmd_fetch.cpp
@@ -290,7 +289,6 @@ set(ENVY_BASE_SOURCES
     src/cmds/cmd_mirror_envy.cpp
     src/cmds/cmd_product.cpp
     src/cmds/cmd_run.cpp
-    src/cmds/cmd_sync.cpp
     src/cmds/cmd_shell.cpp
     src/cmds/cmd_state.cpp
     src/cmds/cmd_use.cpp

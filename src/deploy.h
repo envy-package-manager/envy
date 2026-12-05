@@ -20,10 +20,13 @@ inline constexpr int kProductScriptVersion = 7;
 std::string deploy_stamp_product_script(std::string_view product_name,
                                         platform_id platform);
 
+// Writes each product's script; `prune` also removes envy-managed scripts no product
+// names -- only right when `products` is the whole manifest's graph.
 void deploy_product_scripts(std::filesystem::path const &bin_dir,
                             std::vector<product_info> const &products,
                             bool strict,
-                            std::vector<platform_id> const &platforms);
+                            std::vector<platform_id> const &platforms,
+                            bool prune);
 
 // Refuse a bin dir whose own upward walk does not land on the manifest that owns it: the
 // scripts written there resolve their project that way, so a layout that cannot
@@ -34,15 +37,16 @@ void deploy_verify_bin_dir(std::filesystem::path const &bin_dir,
                            std::filesystem::path const &manifest_path,
                            envy_meta const &meta);
 
-// Shared tail of `sync` and `deploy`: refresh the bootstrap script for each platform,
-// then either deploy product scripts ('@envy deploy') or explain how to turn deployment
-// on. manifest_path names the file in the disabled hint; meta supplies the '@envy version'
-// the stamp is checked against.
+// `install`'s bin-dir step: verify the bin dir, refresh the bootstrap script for each
+// platform, then either deploy product scripts ('@envy deploy') or explain how to turn
+// deployment on. manifest_path names the file in the disabled hint; meta supplies the
+// '@envy version' the stamp is checked against.
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
                      bool strict,
                      std::filesystem::path const &manifest_path,
-                     envy_meta const &meta);
+                     envy_meta const &meta,
+                     bool prune);
 
 }  // namespace envy

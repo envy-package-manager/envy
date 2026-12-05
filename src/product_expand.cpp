@@ -5,9 +5,12 @@
 #include "manifest.h"
 #include "pkg.h"
 #include "pkg_env.h"
+#include "platform.h"
 #include "product_util.h"
 #include "trace.h"
 #include "tui_actions.h"
+
+#include "picojson.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -20,6 +23,7 @@
 #include <unordered_set>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace envy {
 
@@ -460,14 +464,7 @@ std::vector<std::string> phase_argv(pkg *consumer,
   if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
 
   // Resolve as `--run` does: past aliases, builtins and the product's own wrapper.
-  manifest const *const m{ consumer->eng ? consumer->eng->get_manifest() : nullptr };
-  std::filesystem::path const bin{ [&]() -> std::filesystem::path {
-    if (!m || !m->meta.bin) { return {}; }
-    std::error_code ec;
-    auto dir{ std::filesystem::canonical(consumer->eng->project_root() / *m->meta.bin,
-                                         ec) };
-    return ec ? std::filesystem::path{} : dir;
-  }() };
+  std::filesystem::path const bin{ product_bin_dir(consumer, false) };
   if (auto found{ product_util_find_program(argv.front(),
                                             program,
                                             path(),
@@ -648,7 +645,8 @@ product_grant product_authorize(pkg *consumer,
       if (it != consumer->product_dependencies.end()) { return it->second; }
     }
 
-    // Else the registry's provider, through a direct edge (which drove its install).
+    // Else the registry's provider, anywhere in the closure: the hash covers every
+    // dependency's, at any depth. Granted at the first edge that reaches it.
     pkg *const provider{ consumer->eng ? consumer->eng->find_product_provider(name)
                                        : nullptr };
     if (!provider) {
@@ -657,19 +655,27 @@ product_grant product_authorize(pkg *consumer,
                      std::string{ hint });
     }
 
-    // The edge must reach the registry's exact package; option variants share an identity.
     auto const edge{ [&]() -> std::optional<pkg_phase> {
-      std::lock_guard const deps_lock(consumer->deps_mutex);
-      auto const it{ consumer->dependencies.find(provider->cfg->identity) };
-      return it == consumer->dependencies.end() || it->second.p != provider
-                 ? std::nullopt
-                 : std::optional{ it->second.needed_by };
+      std::vector<pkg::dependency_info> const direct{ [&] {
+        std::lock_guard const deps_lock(consumer->deps_mutex);
+        std::vector<pkg::dependency_info> out;
+        for (auto const &[_, dep] : consumer->dependencies) { out.push_back(dep); }
+        return out;
+      }() };
+      std::optional<pkg_phase> first;
+      for (auto const &dep : direct) {  // option variants share an identity: by pointer
+        if ((!first || dep.needed_by < *first) &&
+            product_util_closure_provider(dep.p, name) == provider) {
+          first = dep.needed_by;
+        }
+      }
+      return first;
     }() };
     if (!edge) {
       a.grant.provider = provider;
       throw a.refuse("'" + provider->cfg->identity + "' provides product '" + name +
-                     "', but pkg '" + consumer->cfg->identity +
-                     "' does not depend on it — declare it as a dependency: "
+                     "', but nothing pkg '" + consumer->cfg->identity +
+                     "' depends on reaches it — declare it as a dependency: "
                      "{ product = \"" +
                      name + "\" }");
     }
@@ -702,6 +708,65 @@ product_grant product_authorize(pkg *consumer,
     }
   } catch (std::exception const &e) { throw a.refuse(e.what()); }
   return a.grant;
+}
+
+std::filesystem::path product_bin_dir(pkg const *p, bool deployed) {
+  manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
+  if (!m || !m->meta.bin || (deployed && !m->meta.deploy.value_or(false))) { return {}; }
+  std::error_code ec;
+  auto dir{ std::filesystem::canonical(p->eng->project_root() / *m->meta.bin, ec) };
+  return ec ? std::filesystem::path{} : dir;
+}
+
+std::string product_phase_table(pkg *p,
+                                pkg_phase phase,
+                                std::vector<pkg *> const &members,
+                                std::filesystem::path const &state_root,
+                                lua_State *held,
+                                shell_env_t const &env,
+                                std::filesystem::path const &bin) {
+  std::vector<std::string> const names{ [&] {  // those with a script that runs here
+    std::vector<std::string> out;
+    for (pkg *q : members) {
+      std::lock_guard const deps_lock(q->deps_mutex);
+      for (auto const &[name, entry] : q->products) {
+        if (entry.script &&
+            util_platform_matches(
+                util_platform_intersect(entry.platforms, q->resolved_platforms),
+                platform::os_name(),
+                platform::arch_name())) {
+          out.push_back(name);
+        }
+      }
+    }
+    return out;
+  }() };
+
+  std::string const what{ p->cfg->identity + " during " +
+                          std::string{ pkg_phase_name(phase) } };
+  auto const path{ [&] {
+    std::string const *const v{ env_get(env, "PATH") };
+    return v ? *v : std::string{};
+  } };
+  picojson::object products;
+  for (auto const &name : names) {  // a failure is the tool's error, not the phase's
+    products[name] = [&] {
+      try {
+        pkg *const provider{ product_authorize(p, phase, name, what, false).provider };
+        picojson::array argv;
+        for (auto &arg :
+             phase_argv(p, provider, name, phase, state_root, held, path, state_root)) {
+          argv.emplace_back(std::move(arg));
+        }
+        return picojson::value{ std::move(argv) };
+      } catch (std::exception const &e) { return picojson::value{ e.what() }; }
+    }();
+  }
+  picojson::object table;
+  table["bin"] = picojson::value{ util_path_to_utf8(bin) };
+  table["for"] = picojson::value{ what };
+  table["products"] = picojson::value{ std::move(products) };
+  return picojson::value{ std::move(table) }.serialize();
 }
 
 std::filesystem::path product_payload_dir(pkg *consumer, pkg *provider) {
@@ -744,7 +809,7 @@ void product_run_phase_script(pkg *p,
                               tui::section_handle section,
                               std::filesystem::path const &cache_root) {
   resolved_shell const shell{ pkg_default_shell(p) };
-  shell_env_t env{ pkg_env_for_phase(p, phase, state_root) };
+  shell_env_t env{ pkg_env_for_phase(p, phase, state_root, held) };
   std::string const what{ p->cfg->identity + " " + std::string{ verb } };
   std::string const text{ product_expand(script,
                                          { .p = p,

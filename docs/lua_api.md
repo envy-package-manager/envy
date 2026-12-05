@@ -371,12 +371,10 @@ end
 ### envy.product(name) → string
 
 Get a named product value from the spec's own `PRODUCTS` (before INSTALL, where INSTALL
-will put it) or from a provider you depend on. A provider's name resolves either from an
-explicit `product =` on a dependency entry or, failing that, from the project-wide
-product registry — but a dependency edge is required either way, and its `needed_by` must
-already have been reached. The edge is what drove the provider
-through install; the registry only answers *who* provides the name. A provider you
-reach only transitively is refused.
+will put it) or from a provider in its dependency closure. A provider's name resolves
+from an explicit `product =` on a dependency entry or, failing that, from the
+project-wide product registry; the provider must sit behind an edge whose `needed_by`
+has been reached — the edge drove it through install, and its hash is in yours.
 
 ```lua
 DEPENDENCIES = {

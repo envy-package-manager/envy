@@ -22,7 +22,7 @@ constraint is its intersection with the spec's resolved platforms (spec `PLATFOR
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
 script. `script = false`
-suppresses the deployed wrapper (see `docs/commands.md` for `deploy`).
+suppresses the deployed wrapper (see `docs/commands.md` for `install`).
 
 ## Commands
 
@@ -62,7 +62,7 @@ PRODUCTS = {
   `{{x}}` (see below). Validation walks each command once, however often it is spliced.
 - Rendered at each use, never at install: nothing lands in the provider's payload, and
   its cache root can move. A consumer that bakes a command's output into its own payload
-  is keyed only by its own references (see Cache key), as with any transitive tool.
+  is keyed by every provider it reaches (see Cache key).
 - The program: absolute as is; bare is searched on `PATH` (relative entries from where it
   will run), past the bin-dir wrapper of the product that supplied it — so user-managed
   products take arguments too, and a PowerShell alias (`curl`) never shadows the program. A literal
@@ -84,9 +84,10 @@ docker ps --format '{{{{.ID}}}}'
 ]]
 ```
 
-- A name resolves as `envy.product` resolves it: a product dependency or direct edge whose
-  `needed_by` the phase has reached, or the spec's own product — before INSTALL, where
-  INSTALL will put it. Transitive-only is refused, naming the `{ product = "x" }` to add.
+- A name resolves as `envy.product` resolves it: the spec's own product — before INSTALL,
+  where INSTALL will put it — or any provider in its closure, behind an edge whose
+  `needed_by` the phase has reached. Outside the closure is refused, naming the
+  `{ product = "x" }` to add.
 - A path product is its text, unquoted, so it reads alike in a word, quotes or a heredoc;
   a trailing separator is dropped. A payload path may hold only letters, digits and
   `/ : . _ + @ ~ -`, plus `\` outside POSIX; non-ASCII only outside cmd, never a
@@ -108,10 +109,12 @@ docker ps --format '{{{{.ID}}}}'
   SETUP strings before any pair runs; the rest as they run. Hits, activation and listings
   never check. A function `DEFAULT_SHELL`'s rules wait until it runs; a bootstrap closure
   member reaches `check` before its dependencies load, so is checked only as it runs.
-- Only text envy runs expands. A Makefile or script calling `yarn` finds whatever `PATH`
-  holds; a provider whose tool must be found that way prepends its dir in `ENV`.
-- Scope differs by place: `PRODUCTS.command` names the provider's closure; phase text its
-  own products and direct edges; `ENV` reaches a phase from the whole closure.
+- Only text envy runs expands. A Makefile or script calling `yarn` finds it on `PATH`: with
+  `@envy deploy`, the bin dir sits there behind closure `ENV`, its script running the
+  argv `{{yarn}}` would (`docs/architecture.md`, Environment). A build that records where
+  it found a program records that dir; hand it a path product instead (`PERL={{perl}}`).
+- One scope everywhere: the closure — a provider's for `PRODUCTS.command`, a phase's (its
+  edges `needed_by` has reached, and everything behind them) for phase text and `ENV`.
 
 ## Depending on a product
 
@@ -156,9 +159,10 @@ map itself), checks the identity constraint, then wires the edge through
 outcome is traced `product_resolved{product, provider, via}` with `via` = `registry` or
 `fallback`.
 
-`envy.product(name)` requires a *direct* edge to the provider whose `needed_by` the
-current phase has reached, or names the spec's own product; a provider reachable only
-transitively is refused. The value is the provider's package path joined with the product
+`envy.product(name)` names the spec's own product, or a provider in its closure behind an
+edge whose `needed_by` the current phase has reached; the grant's `needed_by` is the
+earliest such edge's. Every dependency's hash is in the consumer's (see Cache key), so
+reaching a provider through others is as keyed as depending on it. The value is the provider's package path joined with the product
 value (cache-managed) or the raw string (user-managed); a command product is refused —
 phase text runs it as `{{name}}`, authorized the same way. Allowed or not, each attempt
 is traced `lua_ctx_product_access{target, provider, current_phase, needed_by, allowed,
@@ -166,12 +170,12 @@ reason}`.
 
 ## Cache key
 
-A resolved weak or reference-only edge decides *which* provider a package was built
-against, so it belongs in that package's hash: `BLAKE3("identity{opts}|key1|key2|…")`
-over the provider keys, sorted, appended as each reference resolves (not swept
-afterwards, so a closure member that hashes mid-resolution already has them). Strong
-edges contribute nothing — the entry itself named the provider, and it is already in the
-spec text.
+A package's hash folds in its dependencies' hashes, sorted:
+`BLAKE3("identity{opts}|dep_hash1|dep_hash2|…")`. Whatever a weak or reference-only
+edge resolved to, at any depth, reaches every dependent: `c → mid → { product = "word" }`
+splits `c`'s entry when two projects pick different `word` providers. Strong edges count
+too — their spec is fixed, their references are not. So check waits for each
+dependency's check, needed or not (`kDependencyHashedWatermark`).
 
 ## `envy product`
 

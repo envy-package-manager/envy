@@ -365,7 +365,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest)
+        result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         pkg_dir = self.cache_root / "packages" / "local.cached@v1"
         self.assertFalse(pkg_dir.exists(), "Non-host package should not be installed")
@@ -391,7 +391,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest)
+        result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         self.assertTrue(
             (self.cache_root / "packages" / "local.cached@v1").exists(),
@@ -420,7 +420,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest, args=["local.cached@v1"])
+        result = self.run_cmd("install", manifest, args=["local.cached@v1"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not available on this platform", result.stderr)
 
@@ -491,7 +491,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("deploy", manifest, args=["--platform", "all"])
+        result = self.run_cmd("install", manifest, args=["--sync-only", "--platform", "all"])
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -513,7 +513,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("deploy", manifest, args=["local.withtool@v1"])
+        result = self.run_cmd("install", manifest, args=["--sync-only", "local.withtool@v1"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not available on this platform", result.stderr)
 
@@ -693,7 +693,7 @@ PACKAGES = {{
         self.assertTrue((self.cache_root / "packages" / "local.cached@v1").exists())
         self.assertFalse((self.cache_root / "packages" / "local.b@v1").exists())
 
-    def test_install_then_sync_consistent(self):
+    def test_install_never_installs_another_platforms_package(self):
         """install and sync agree on what gets installed for platform-constrained packages."""
         host_path = self.write_spec("cached", SPEC_CACHE_MANAGED)
 
@@ -723,7 +723,7 @@ PACKAGES = {{
         self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
 
         # sync on same manifest should also succeed and not install the non-host package
-        result_sync = self.run_cmd("sync", manifest)
+        result_sync = self.run_cmd("install", manifest)
         self.assertEqual(result_sync.returncode, 0, f"stderr: {result_sync.stderr}")
         self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
 
@@ -742,12 +742,12 @@ PACKAGES = {{
 class TestProductPlatformFilter(PlatformFilterBase):
     """Per-product platforms field controls which scripts are generated."""
 
-    def _run_deploy(self, manifest: Path, platform: str = "all"):
+    def _run_sync_only(self, manifest: Path, platform: str = "all"):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "deploy",
+            "install", "--sync-only",
             "--platform",
             platform,
             "--manifest",
@@ -768,7 +768,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -792,7 +792,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -816,7 +816,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -845,7 +845,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -860,7 +860,7 @@ PACKAGES = {{
         # Byte-stable across runs: a writer that compares LF content against the CRLF on
         # disk churns the file every deploy and never reports it unchanged.
         before = {p.name: p.read_bytes() for p in scripts}
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         after = {p.name: p.read_bytes() for p in bin_dir.iterdir() if p.is_file()}
         self.assertEqual(before, after)
@@ -877,7 +877,7 @@ PACKAGES = {{
             deploy=True,
         )
         # Deploy once
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -885,7 +885,7 @@ PACKAGES = {{
         self.assertTrue((bin_dir / "win_only.bat").exists())
 
         # Deploy again — cleanup should NOT remove the other-platform scripts
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         self.assertTrue(
@@ -918,7 +918,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"

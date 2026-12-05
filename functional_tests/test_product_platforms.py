@@ -106,7 +106,7 @@ class TestProductPlatforms(EnvyTestCase):
                 str(self.envy),
                 "--cache-root",
                 str(self.cache_root),
-                "deploy",
+                "install", "--sync-only",
                 "--platform",
                 "all",
                 "--manifest",

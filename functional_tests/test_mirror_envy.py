@@ -595,7 +595,7 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
         name = "envy.bat" if sys.platform == "win32" else "envy"
         return self._temp / "tools" / name
 
-    def test_init_mirror_is_written_to_manifest_and_survives_sync(self) -> None:
+    def test_init_mirror_is_written_to_manifest_and_survives_install(self) -> None:
         mirror = "s3://my-envy-mirror/releases"
 
         init = self._run(["init", ".", "./tools", f"--mirror={mirror}"])
@@ -604,7 +604,7 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
         manifest = (self._temp / "envy.lua").read_text()
         self.assertIn(f'-- @envy mirror "{mirror}"', manifest)
 
-        sync = self._run(["sync"])
+        sync = self._run(["install"])
         self.assertEqual(0, sync.returncode, f"stderr: {sync.stderr}")
 
         # The manifest is the only home for the mirror. A stamped copy in the script is

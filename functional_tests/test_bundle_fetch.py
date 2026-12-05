@@ -102,13 +102,13 @@ class TestBundleFetchLocal(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_sync(self, manifest: Path, install_all: bool = True):
-        """Run 'envy sync' or 'envy install' command and return result."""
+    def run_install(self, manifest: Path, install_all: bool = True):
+        """Run 'envy install' and return the result."""
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -136,7 +136,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -162,7 +162,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -192,7 +192,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         pkg_path = self.cache_root / "packages" / "test.spec_a@v1"
@@ -255,7 +255,7 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_sync(self, manifest: Path):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -294,7 +294,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("identity mismatch", result.stderr.lower())
@@ -346,7 +346,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("identity mismatch", result.stderr.lower())
@@ -371,7 +371,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("not found in bundle", result.stderr.lower())
@@ -400,7 +400,7 @@ class TestBundleAliasResolution(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_sync(self, manifest: Path):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -426,7 +426,7 @@ PACKAGES = {
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("nonexistent", result.stderr.lower())
@@ -453,7 +453,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("source", result.stderr.lower())
@@ -514,7 +514,7 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_sync(self, manifest: Path):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -550,7 +550,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -608,7 +608,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         self.assertIn("local bundle spec executed successfully", result.stderr)
@@ -683,7 +683,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 

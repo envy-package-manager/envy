@@ -190,11 +190,11 @@ class TestVendorPlacement(VendorTestCase):
         self.assertEqual({}, self.results(run))
         self.assertFalse((self.project / "vendor").exists())
 
-    def test_sync_vendors_the_same_way_install_does(self):
+    def test_install_vendors_a_copy_of_the_payload(self):
         manifest = self.manifest(
             self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"))
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
         self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
         self.assertEqual(
             self.tree_of(self.payload), self.tree_of(self.project / "vendor" / "nanocobs")

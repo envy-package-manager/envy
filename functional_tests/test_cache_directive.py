@@ -96,7 +96,7 @@ end
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_sync(
+    def run_install(
         self,
         manifest: Path,
         cache_root: str | None = None,
@@ -142,7 +142,7 @@ PACKAGES = {{
             env = test_config.get_test_env()
             env.pop("ENVY_CACHE_ROOT", None)
 
-            result = self.run_sync(
+            result = self.run_install(
                 manifest, cache_root=str(cli_cache), env_override=env
             )
 
@@ -183,7 +183,7 @@ PACKAGES = {{
             env = test_config.get_test_env()
             env["ENVY_CACHE_ROOT"] = str(env_cache)
 
-            result = self.run_sync(manifest, env_override=env)
+            result = self.run_install(manifest, env_override=env)
 
             self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
             # Env cache should be used
@@ -224,7 +224,7 @@ PACKAGES = {{
         env.pop("ENVY_CACHE_ROOT", None)
 
         for cwd in subdirs:
-            result = self.run_sync(manifest, env_override=env, cwd=cwd)
+            result = self.run_install(manifest, env_override=env, cwd=cwd)
             self.assertEqual(result.returncode, 0, f"cwd={cwd} stderr: {result.stderr}")
 
         pkg_path = expected_cache / "packages" / "local.cache_test_pkg@v1"
@@ -251,7 +251,7 @@ PACKAGES = {{}}
         )
         env = test_config.get_test_env()
         env.pop("ENVY_CACHE_ROOT", None)
-        result = self.run_sync(manifest, env_override=env)
+        result = self.run_install(manifest, env_override=env)
         self.assertNotEqual(0, result.returncode, f"'{value}' was accepted")
         return result.stderr
 
@@ -301,7 +301,7 @@ PACKAGES = {{}}
         manifest = self.create_manifest("PACKAGES = {}\n")
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = "relative-cache"
-        result = self.run_sync(manifest, env_override=env)
+        result = self.run_install(manifest, env_override=env)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("absolute", result.stderr)
 
@@ -318,7 +318,7 @@ PACKAGES = {}
         )
         env = test_config.get_test_env()
         env.pop("ENVY_CACHE_ROOT", None)
-        result = self.run_sync(manifest, env_override=env)
+        result = self.run_install(manifest, env_override=env)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("nest", result.stderr)
 

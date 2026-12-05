@@ -818,7 +818,7 @@ class TestInitPathAnchoring(EnvyTestCase):
 
     # -- what the project does next -----------------------------------------
 
-    def test_sync_from_outside_deploys_into_the_projects_bin_dir(self) -> None:
+    def test_install_from_outside_deploys_into_the_projects_bin_dir(self) -> None:
         """End to end: init and sync both run from elsewhere, both write to proj/bin."""
         self.assertEqual(0, self.init(os.path.join(self.up, "proj"), "bin").returncode)
 
@@ -847,7 +847,7 @@ class TestInitPathAnchoring(EnvyTestCase):
         )
 
         before = self.snapshot()
-        run = self.run_envy("--project", self.proj, "sync", cwd=self.elsewhere)
+        run = self.run_envy("--project", self.proj, "install", cwd=self.elsewhere)
         self.assertEqual(0, run.returncode, run.stderr)
 
         bin_dir = self.proj / "bin"

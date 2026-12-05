@@ -14,9 +14,10 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
-#include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace envy {
 
@@ -46,21 +47,32 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p) {
       tui_actions::lock_wait_spinner(p->tui_section, p->cfg->identity, p->cfg->identity));
 }
 
+// BLAKE3("identity{opts}|dep_hash|..."), dependency hashes sorted: whatever any edge
+// resolved to, however deep, reaches every dependent. `memo` spares diamonds a rewalk.
+std::string const &cache_hash(pkg const &p,
+                              std::unordered_map<pkg const *, std::string> &memo) {
+  if (auto const it{ memo.find(&p) }; it != memo.end()) { return it->second; }
+  std::vector<pkg const *> const deps{ [&] {  // snapshot: never nest two deps_mutexes
+    std::vector<pkg const *> out;
+    std::lock_guard const deps_lock(p.deps_mutex);
+    for (auto const &[_, dep] : p.dependencies) { out.push_back(dep.p); }
+    return out;
+  }() };
+  std::vector<std::string> dep_hashes;
+  for (pkg const *d : deps) { dep_hashes.push_back(cache_hash(*d, memo)); }
+  util_sort(dep_hashes);
+
+  std::string key{ p.cfg->format_key() };
+  for (auto const &h : dep_hashes) { key += '|' + h; }
+  auto const digest{ blake3_hash(key.data(), key.size()) };
+  return memo.emplace(&p, util_bytes_to_hex(digest.data(), 32)).first->second;
+}
+
 }  // namespace
 
 std::string pkg_cache_hash(pkg const &p) {
-  std::string const key_for_hash{ [&] {
-    std::ostringstream key;
-    key << p.cfg->format_key();
-    {  // deps_mutex guards the dependency maps; keep the scope to just the read
-      std::lock_guard const deps_lock(p.deps_mutex);
-      for (auto const &wk : p.resolved_weak_dependency_keys) { key << '|' << wk; }
-    }
-    return key.str();
-  }() };
-
-  auto const digest{ blake3_hash(key_for_hash.data(), key_for_hash.size()) };
-  return util_bytes_to_hex(digest.data(), 32);
+  std::unordered_map<pkg const *, std::string> memo;
+  return cache_hash(p, memo);
 }
 
 namespace {

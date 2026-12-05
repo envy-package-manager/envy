@@ -3,7 +3,6 @@
 #include "cmds/cmd_activate.h"
 #include "cmds/cmd_cache.h"
 #include "cmds/cmd_deactivate.h"
-#include "cmds/cmd_deploy.h"
 #include "cmds/cmd_export.h"
 #include "cmds/cmd_extract.h"
 #include "cmds/cmd_fetch.h"
@@ -20,7 +19,6 @@
 #include "cmds/cmd_run.h"
 #include "cmds/cmd_shell.h"
 #include "cmds/cmd_state.h"
-#include "cmds/cmd_sync.h"
 #include "cmds/cmd_use.h"
 #include "cmds/cmd_vendor.h"
 #include "cmds/cmd_version.h"
@@ -38,7 +36,6 @@ struct cli_args {
                                  cmd_activate::cfg,
                                  cmd_cache::cfg,
                                  cmd_deactivate::cfg,
-                                 cmd_deploy::cfg,
                                  cmd_export::cfg,
                                  cmd_extract::cfg,
                                  cmd_fetch::cfg,
@@ -55,7 +52,6 @@ struct cli_args {
                                  cmd_shell::cfg,
                                  cmd_state::cfg,
                                  cmd_state_clean::cfg,
-                                 cmd_sync::cfg,
                                  cmd_use::cfg,
                                  cmd_vendor::cfg,
                                  cmd_version::cfg>;

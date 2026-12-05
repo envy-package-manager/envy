@@ -380,7 +380,7 @@ void cmd_init::execute() {
             (cfg_.project_dir / "envy.lua").string().c_str());
   auto const native_name{ (platform::native() == platform_id::WINDOWS) ? "envy.bat"
                                                                        : "envy" };
-  tui::info("  2. Run %s sync", (bin_dir / native_name).string().c_str());
+  tui::info("  2. Run %s install", (bin_dir / native_name).string().c_str());
 }
 
 }  // namespace envy

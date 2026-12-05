@@ -50,6 +50,9 @@ namespace {
 constexpr int kDependencySatisfiedWatermark{ static_cast<int>(pkg_phase::pkg_setup) + 1 };
 constexpr int kDependencyRunThroughWatermark{ static_cast<int>(pkg_phase::pkg_export) +
                                               1 };
+// A package's hash folds in its dependencies' (pkg_cache_hash), so check waits for every
+// dependency's check, needed or not: by induction its whole closure has loaded.
+constexpr int kDependencyHashedWatermark{ static_cast<int>(pkg_phase::pkg_check) + 1 };
 static_assert(kDependencySatisfiedWatermark == static_cast<int>(pkg_phase::pkg_export) &&
                   kDependencySatisfiedWatermark < static_cast<int>(pkg_phase::completion),
               "pkg_setup must be followed by pkg_export before completion");
@@ -268,19 +271,11 @@ void merge_setup_selection(pkg *dep,
   }
 }
 
-// Record `provider` as the answer to `wr`, under `p`'s lock: the provider's key
-// joins the hash input here rather than in a post-resolution sweep, so a closure
-// member that hashes mid-resolution already sees it.
+// Record `provider` as the answer to `wr`, under `p`'s lock. The hash needs nothing
+// here: the edge wire_dependency adds carries the provider's hash into p's.
 void record_resolution(pkg *p, pkg::weak_reference *wr, pkg *provider) {
   std::lock_guard const deps_lock(p->deps_mutex);
   wr->resolved = provider;
-
-  auto const key{ provider->key.canonical() };
-  auto &keys{ p->resolved_weak_dependency_keys };
-  if (auto const at{ std::ranges::lower_bound(keys, key) };
-      at == keys.end() || *at != key) {
-    keys.insert(at, key);
-  }
 
   if (!wr->is_product) { return; }
   auto const it{ p->product_dependencies.find(wr->query) };
@@ -526,6 +521,10 @@ task_engine::task_config engine::make_pkg_task_config(pkg *p) {
         edges.push_back({ dep_info.p->key.canonical(),
                           kDependencySatisfiedWatermark,
                           kDependencyRunThroughWatermark });
+      } else if (step >= static_cast<int>(pkg_phase::pkg_check)) {
+        edges.push_back({ dep_info.p->key.canonical(),
+                          kDependencyHashedWatermark,
+                          kDependencyHashedWatermark });
       }
     }
     return edges;
@@ -1454,6 +1453,10 @@ void engine::run_full(std::vector<pkg_cfg const *> const &roots) {
     throw;
   }
 
+  run_to_completion();
+}
+
+void engine::run_to_completion() {
   core_.extend_all_to_done();  // Launch all tasks running to completion
   core_.join_all();            // Tolerates pair tasks spawned while joining
 
@@ -1711,9 +1714,7 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
 
     // No registry sweep here: register_products publishes at each package's own
     // spec_fetch completion, so by this barrier the registry already holds
-    // everything a sweep would have found. Nor a resolved-weak-key sweep:
-    // record_resolution appends each key the moment the reference resolves, which
-    // is what a closure member hashing mid-resolution needs.
+    // everything a sweep would have found.
     weak_resolution_result const resolution{ resolve_weak_references() };
 
     if (resolution.resolved || resolution.fallbacks_started) { continue; }

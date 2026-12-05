@@ -812,10 +812,10 @@ class TestReexecAcrossCommands(_ReexecTestBase):
         result = self._run_envy(["install"], cwd=self._project, env=env)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
-    def test_reexec_with_sync(self) -> None:
+    def test_reexec_with_install_sync_only(self) -> None:
         self._setup_reexec_project("1.2.3")
         env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
-        result = self._run_envy(["sync"], cwd=self._project, env=env)
+        result = self._run_envy(["install", "--sync-only"], cwd=self._project, env=env)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
     @unittest.skipIf(sys.platform == "win32", "POSIX run tests")

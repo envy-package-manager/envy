@@ -1,6 +1,5 @@
 #include "cli.h"
 #include "cmds/cmd_cache.h"
-#include "cmds/cmd_deploy.h"
 #include "cmds/cmd_export.h"
 #include "cmds/cmd_extract.h"
 #include "cmds/cmd_fetch.h"
@@ -17,7 +16,6 @@
 #include "cmds/cmd_run.h"
 #include "cmds/cmd_shell.h"
 #include "cmds/cmd_state.h"
-#include "cmds/cmd_sync.h"
 #include "cmds/cmd_use.h"
 #include "cmds/cmd_vendor.h"
 #include "cmds/cmd_version.h"
@@ -983,8 +981,7 @@ TEST_CASE("cli_parse: global --project") {
     };
 
     CHECK(anchor_of({ "envy", "--project", ".", "install" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "sync" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "deploy" }).has_value());
+    CHECK(anchor_of({ "envy", "--project", ".", "install", "--sync-only" }).has_value());
     CHECK(anchor_of({ "envy", "--project", ".", "package", "a.b@v1" }).has_value());
     CHECK(anchor_of({ "envy", "--project", ".", "export" }).has_value());
     CHECK(anchor_of({ "envy", "--project", ".", "import", "--dir", "." }).has_value());
@@ -1238,8 +1235,10 @@ TEST_CASE("cli_parse: global cache-root flag") {
     CHECK(*parsed.cache_root == std::filesystem::path("/tmp/cache"));
   }
 
-  SUBCASE("cache-root works with sync command") {
-    std::vector<std::string> args{ "envy", "--cache-root", "/my/cache", "sync" };
+  SUBCASE("cache-root works with install --sync-only") {
+    std::vector<std::string> args{
+      "envy", "--cache-root", "/my/cache", "install", "--sync-only"
+    };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1247,8 +1246,9 @@ TEST_CASE("cli_parse: global cache-root flag") {
     REQUIRE(parsed.cmd_cfg.has_value());
     REQUIRE(parsed.cache_root.has_value());
     CHECK(*parsed.cache_root == std::filesystem::path("/my/cache"));
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
+    CHECK(cfg->sync_only);
   }
 }
 
@@ -1335,86 +1335,6 @@ TEST_CASE("cli_parse: cmd_install") {
     auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK_FALSE(cfg->ignore_depot);
-  }
-}
-
-TEST_CASE("cli_parse: cmd_deploy flags") {
-  SUBCASE("default flags") {
-    std::vector<std::string> args{ "envy", "deploy" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK_FALSE(cfg->strict);
-    CHECK_FALSE(cfg->subproject);
-  }
-
-  SUBCASE("--strict flag") {
-    std::vector<std::string> args{ "envy", "deploy", "--strict" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->strict);
-  }
-
-  SUBCASE("--subproject flag") {
-    std::vector<std::string> args{ "envy", "deploy", "--subproject" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->subproject);
-  }
-
-  SUBCASE("with identities") {
-    std::vector<std::string> args{ "envy", "deploy", "pkg1", "pkg2" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    REQUIRE(cfg->identities.size() == 2);
-    CHECK(cfg->identities[0] == "pkg1");
-    CHECK(cfg->identities[1] == "pkg2");
-  }
-
-  SUBCASE("--manifest flag") {
-    std::vector<std::string> args{ "envy", "deploy", "--manifest", "/path/to/envy.lua" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    REQUIRE(cfg->manifest_path.has_value());
-    CHECK(*cfg->manifest_path == std::filesystem::path("/path/to/envy.lua"));
-  }
-
-  SUBCASE("--subproject with --manifest rejected") {
-    std::vector<std::string> args{ "envy",
-                                   "deploy",
-                                   "--subproject",
-                                   "--manifest",
-                                   "/path/to/envy.lua" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    CHECK_FALSE(parsed.cmd_cfg.has_value());
-    CHECK_FALSE(parsed.cli_output.empty());
   }
 }
 
@@ -1559,76 +1479,64 @@ TEST_CASE("cli_parse: cmd_run") {
   }
 }
 
-TEST_CASE("cli_parse: cmd_sync") {
-  SUBCASE("no arguments (sync all)") {
-    std::vector<std::string> args{ "envy", "sync" };
+TEST_CASE("cli_parse: cmd_install bin-dir flags") {
+  SUBCASE("defaults") {
+    std::vector<std::string> args{ "envy", "install" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->queries.empty());
     CHECK_FALSE(cfg->strict);
     CHECK_FALSE(cfg->subproject);
     CHECK(cfg->platform_flag.empty());
+    CHECK_FALSE(cfg->sync_only);
   }
 
-  SUBCASE("with queries") {
-    std::vector<std::string> args{ "envy", "sync", "gcc", "binutils" };
+  SUBCASE("--sync-only flag") {
+    std::vector<std::string> args{ "envy", "install", "--sync-only", "gcc" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
-    REQUIRE(cfg->queries.size() == 2);
+    CHECK(cfg->sync_only);
+    REQUIRE(cfg->queries.size() == 1);
     CHECK(cfg->queries[0] == "gcc");
-    CHECK(cfg->queries[1] == "binutils");
-  }
-
-  SUBCASE("--manifest flag") {
-    std::vector<std::string> args{ "envy", "sync", "--manifest", "/path/to/envy.lua" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    REQUIRE(cfg->manifest_path.has_value());
-    CHECK(*cfg->manifest_path == std::filesystem::path("/path/to/envy.lua"));
   }
 
   SUBCASE("--strict flag") {
-    std::vector<std::string> args{ "envy", "sync", "--strict" };
+    std::vector<std::string> args{ "envy", "install", "--strict" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->strict);
   }
 
   SUBCASE("--subproject flag") {
-    std::vector<std::string> args{ "envy", "sync", "--subproject" };
+    std::vector<std::string> args{ "envy", "install", "--subproject" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->subproject);
   }
 
   SUBCASE("--subproject with --manifest rejected") {
     std::vector<std::string> args{ "envy",
-                                   "sync",
+                                   "install",
                                    "--subproject",
                                    "--manifest",
                                    "/path/to/envy.lua" };
@@ -1641,43 +1549,43 @@ TEST_CASE("cli_parse: cmd_sync") {
   }
 
   SUBCASE("--platform posix") {
-    std::vector<std::string> args{ "envy", "sync", "--platform", "posix" };
+    std::vector<std::string> args{ "envy", "install", "--platform", "posix" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->platform_flag == "posix");
   }
 
   SUBCASE("--platform windows") {
-    std::vector<std::string> args{ "envy", "sync", "--platform", "windows" };
+    std::vector<std::string> args{ "envy", "install", "--platform", "windows" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->platform_flag == "windows");
   }
 
   SUBCASE("--platform all") {
-    std::vector<std::string> args{ "envy", "sync", "--platform", "all" };
+    std::vector<std::string> args{ "envy", "install", "--platform", "all" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
 
     REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
+    auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->platform_flag == "all");
   }
 
   SUBCASE("invalid --platform value rejected") {
-    std::vector<std::string> args{ "envy", "sync", "--platform", "linux" };
+    std::vector<std::string> args{ "envy", "install", "--platform", "linux" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1686,89 +1594,6 @@ TEST_CASE("cli_parse: cmd_sync") {
     CHECK_FALSE(parsed.cli_output.empty());
   }
 
-  SUBCASE("--ignore-depot flag") {
-    std::vector<std::string> args{ "envy", "sync", "--ignore-depot" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->ignore_depot);
-  }
-
-  SUBCASE("ignore_depot defaults to false") {
-    std::vector<std::string> args{ "envy", "sync" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_sync::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK_FALSE(cfg->ignore_depot);
-  }
-}
-
-TEST_CASE("cli_parse: cmd_deploy --platform") {
-  SUBCASE("default (no --platform)") {
-    std::vector<std::string> args{ "envy", "deploy" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->platform_flag.empty());
-  }
-
-  SUBCASE("--platform posix") {
-    std::vector<std::string> args{ "envy", "deploy", "--platform", "posix" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->platform_flag == "posix");
-  }
-
-  SUBCASE("--platform windows") {
-    std::vector<std::string> args{ "envy", "deploy", "--platform", "windows" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->platform_flag == "windows");
-  }
-
-  SUBCASE("--platform all") {
-    std::vector<std::string> args{ "envy", "deploy", "--platform", "all" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    REQUIRE(parsed.cmd_cfg.has_value());
-    auto const *cfg{ std::get_if<envy::cmd_deploy::cfg>(&*parsed.cmd_cfg) };
-    REQUIRE(cfg != nullptr);
-    CHECK(cfg->platform_flag == "all");
-  }
-
-  SUBCASE("invalid --platform value rejected") {
-    std::vector<std::string> args{ "envy", "deploy", "--platform", "linux" };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    CHECK_FALSE(parsed.cmd_cfg.has_value());
-    CHECK_FALSE(parsed.cli_output.empty());
-  }
 }
 
 TEST_CASE("cli_parse: cmd_init --platform") {
@@ -3061,13 +2886,6 @@ TEST_CASE("cli_parse: --name=value form lands the value for every option kind") 
     CHECK(parse_argv({ "envy", "--trace=stderr", "version" }).trace_outputs.size() == 1);
   }
 
-  SUBCASE("deploy") {
-    auto const cfg{ accepts<envy::cmd_deploy::cfg>(
-        { "envy", "deploy", "--manifest=/m/envy.lua", "--platform=posix" }) };
-    CHECK(*cfg.manifest_path == std::filesystem::path{ "/m/envy.lua" });
-    CHECK(cfg.platform_flag == "posix");
-  }
-
   SUBCASE("export") {
     auto const cfg{ accepts<envy::cmd_export::cfg>({ "envy",
                                                      "export",
@@ -3132,8 +2950,10 @@ TEST_CASE("cli_parse: --name=value form lands the value for every option kind") 
   }
 
   SUBCASE("install") {
-    CHECK(*accepts<envy::cmd_install::cfg>({ "envy", "install", "--manifest=/m/envy.lua" })
-               .manifest_path == std::filesystem::path{ "/m/envy.lua" });
+    auto const cfg{ accepts<envy::cmd_install::cfg>(
+        { "envy", "install", "--manifest=/m/envy.lua", "--platform=posix" }) };
+    CHECK(*cfg.manifest_path == std::filesystem::path{ "/m/envy.lua" });
+    CHECK(cfg.platform_flag == "posix");
   }
 
   SUBCASE("merge-depot") {
@@ -3176,13 +2996,6 @@ TEST_CASE("cli_parse: --name=value form lands the value for every option kind") 
                .manifest_path == std::filesystem::path{ "/m/envy.lua" });
   }
 
-  SUBCASE("sync") {
-    auto const cfg{ accepts<envy::cmd_sync::cfg>(
-        { "envy", "sync", "--manifest=/m/envy.lua", "--platform=windows" }) };
-    CHECK(*cfg.manifest_path == std::filesystem::path{ "/m/envy.lua" });
-    CHECK(cfg.platform_flag == "windows");
-  }
-
   SUBCASE("use") {
     auto const cfg{ accepts<envy::cmd_use::cfg>(
         { "envy", "use", "1.2.3", "--manifest=/m/envy.lua", "--mirror=https://m/" }) };
@@ -3201,9 +3014,9 @@ TEST_CASE("cli_parse: --name value form lands the same values") {
           1);
   }
 
-  SUBCASE("deploy") {
-    auto const cfg{ accepts<envy::cmd_deploy::cfg>(
-        { "envy", "deploy", "--manifest", "/m/envy.lua", "--platform", "posix" }) };
+  SUBCASE("install") {
+    auto const cfg{ accepts<envy::cmd_install::cfg>(
+        { "envy", "install", "--manifest", "/m/envy.lua", "--platform", "posix" }) };
     CHECK(*cfg.manifest_path == std::filesystem::path{ "/m/envy.lua" });
     CHECK(cfg.platform_flag == "posix");
   }
@@ -3420,15 +3233,15 @@ TEST_CASE("cli_parse: options that need a value must get one") {
   rejects({ "envy", "--project" });
   rejects({ "envy", "package", "a", "--manifest" });
   rejects({ "envy", "install", "--manifest" });
-  rejects({ "envy", "deploy", "--platform" });
+  rejects({ "envy", "install", "--platform" });
   rejects({ "envy", "init", "a", "b", "--deploy" });
   rejects({ "envy", "merge-depot", kOtherFile, "--retain" });
   SUBCASE("an empty '=' value counts as no value at all") {
     rejects({ "envy", "install", "--manifest=" });
-    rejects({ "envy", "deploy", "--platform=" });
+    rejects({ "envy", "install", "--platform=" });
   }
   SUBCASE("an empty argument is a value, and validators still see it") {
-    rejects({ "envy", "deploy", "--platform", "" });
+    rejects({ "envy", "install", "--platform", "" });
     rejects({ "envy", "shell", "" });
   }
 }
@@ -3474,7 +3287,7 @@ TEST_CASE("cli_parse: repeated options") {
     rejects({ "envy", "--cache-root", "a", "--cache-root", "b", "version" });
     rejects({ "envy", "--trace=stderr", "--trace=stderr", "version" });
     rejects({ "envy", "package", "a", "--manifest", "x", "--manifest", "y" });
-    rejects({ "envy", "deploy", "--platform", "posix", "--platform", "all" });
+    rejects({ "envy", "install", "--platform", "posix", "--platform", "all" });
     rejects({ "envy", "export", "-o", "a", "-o", "b" });
     rejects({ "envy", "fetch", "s", "d", "--ref", "a", "--ref", "b" });
     rejects({ "envy", "init", "a", "b", "--deploy", "true", "--deploy", "false" });
@@ -3495,7 +3308,7 @@ TEST_CASE("cli_parse: repeated options") {
     CHECK(accepts<envy::cmd_install::cfg>(
               { "envy", "install", "--ignore-depot", "--ignore-depot" })
               .ignore_depot);
-    CHECK(accepts<envy::cmd_deploy::cfg>({ "envy", "deploy", "--strict", "--strict" })
+    CHECK(accepts<envy::cmd_install::cfg>({ "envy", "install", "--strict", "--strict" })
               .strict);
     CHECK(parse_argv({ "envy", "--verbose", "--verbose", "version" }).verbosity ==
           envy::tui::level::TUI_DEBUG);
@@ -3510,8 +3323,8 @@ TEST_CASE("cli_parse: repeated options") {
     CHECK(
         accepts<envy::cmd_install::cfg>({ "envy", "install", "a", "b" }).queries.size() ==
         2);
-    CHECK(accepts<envy::cmd_deploy::cfg>({ "envy", "deploy", "a", "b", "c" })
-              .identities.size() == 3);
+    CHECK(accepts<envy::cmd_install::cfg>({ "envy", "install", "a", "b", "c" })
+              .queries.size() == 3);
   }
 }
 
@@ -3651,7 +3464,6 @@ TEST_CASE("cli_parse: environment variables stand in for absent flags") {
     CHECK(accepts<envy::cmd_export::cfg>({ "envy", "export" }).ignore_depot);
     CHECK(accepts<envy::cmd_install::cfg>({ "envy", "install" }).ignore_depot);
     CHECK(accepts<envy::cmd_package::cfg>({ "envy", "package", "a" }).ignore_depot);
-    CHECK(accepts<envy::cmd_sync::cfg>({ "envy", "sync" }).ignore_depot);
   }
 
   SUBCASE("a false-y value leaves the flag off") {
@@ -3746,10 +3558,8 @@ TEST_CASE("cli_parse: every mutually exclusive pair rejects both orders") {
   }
 
   SUBCASE("--subproject and --manifest") {
-    rejects({ "envy", "deploy", "--subproject", "--manifest", "m" });
-    rejects({ "envy", "deploy", "--manifest", "m", "--subproject" });
-    rejects({ "envy", "sync", "--subproject", "--manifest", "m" });
-    rejects({ "envy", "sync", "--manifest", "m", "--subproject" });
+    rejects({ "envy", "install", "--subproject", "--manifest", "m" });
+    rejects({ "envy", "install", "--manifest", "m", "--subproject" });
     rejects({ "envy", "use", "1.2.3", "--subproject", "--manifest", "m" });
     rejects({ "envy", "use", "1.2.3", "--manifest", "m", "--subproject" });
   }
@@ -3814,14 +3624,12 @@ TEST_CASE("cli_parse: value validators") {
   }
 
   SUBCASE("--platform must name a known script platform") {
-    for (char const *cmd : { "deploy", "sync" }) {
-      for (char const *p : { "posix", "windows", "all" }) {
-        INFO(cmd, " --platform ", p);
-        CHECK(parse_argv({ "envy", cmd, "--platform", p }).cmd_cfg.has_value());
-      }
-      rejects({ "envy", cmd, "--platform", "linux" });
-      rejects({ "envy", cmd, "--platform", "POSIX" });
+    for (char const *p : { "posix", "windows", "all" }) {
+      INFO("install --platform ", p);
+      CHECK(parse_argv({ "envy", "install", "--platform", p }).cmd_cfg.has_value());
     }
+    rejects({ "envy", "install", "--platform", "linux" });
+    rejects({ "envy", "install", "--platform", "POSIX" });
     for (char const *p : { "posix", "windows", "all" }) {
       CHECK(parse_argv({ "envy", "init", "p", "b", "--platform", p }).cmd_cfg.has_value());
     }
@@ -3853,10 +3661,10 @@ TEST_CASE("cli_parse: help is available everywhere and runs nothing") {
 
   SUBCASE("every subcommand") {
     for (char const *name :
-         { "cache",       "deploy",  "export",  "extract", "fetch", "git-resolve",
-           "hash",        "import",  "init",    "install", "lua",   "merge-depot",
-           "mirror-envy", "package", "product", "run",     "shell", "state",
-           "sync",        "use",     "version" }) {
+         { "cache",   "export",      "extract", "fetch",   "git-resolve",
+           "hash",    "import",      "init",    "install", "lua",
+           "merge-depot", "mirror-envy", "package", "product", "run",
+           "shell",   "state",       "use",     "version" }) {
       prints_help({ "envy", name, "--help" }, std::string{ "envy " } + name);
       prints_help({ "envy", name, "-h" }, std::string{ "envy " } + name);
     }

@@ -133,7 +133,8 @@ void deploy_verify_bin_dir(fs::path const &bin_dir,
 void deploy_product_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             bool strict,
-                            std::vector<platform_id> const &platforms) {
+                            std::vector<platform_id> const &platforms,
+                            bool prune) {
   // Check if a product is expected for a given platform
   auto const product_expected_for_platform = [&](std::string const &name,
                                                  platform_id plat) {
@@ -195,16 +196,17 @@ void deploy_product_scripts(fs::path const &bin_dir,
   }
 
   // Build set of platform-relevant extensions for cleanup
-  bool const clean_posix{
-    std::find(platforms.begin(), platforms.end(), platform_id::POSIX) != platforms.end()
-  };
-  bool const clean_windows{
-    std::find(platforms.begin(), platforms.end(), platform_id::WINDOWS) != platforms.end()
-  };
+  bool const clean_posix{ prune && std::find(platforms.begin(),
+                                             platforms.end(),
+                                             platform_id::POSIX) != platforms.end() };
+  bool const clean_windows{ prune && std::find(platforms.begin(),
+                                               platforms.end(),
+                                               platform_id::WINDOWS) != platforms.end() };
 
   size_t removed{ 0 };
   std::error_code ec;
-  for (auto const &entry : fs::directory_iterator(bin_dir, ec)) {
+  for (auto const &entry : prune ? fs::directory_iterator(bin_dir, ec)
+                                 : fs::directory_iterator{}) {
     if (!entry.is_regular_file()) { continue; }
 
     std::string filename{ entry.path().filename().string() };
@@ -265,7 +267,8 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<platform_id> const &platforms,
                      bool strict,
                      std::filesystem::path const &manifest_path,
-                     envy_meta const &meta) {
+                     envy_meta const &meta,
+                     bool prune) {
   // Before anything is written: the launcher deployed here injects --project with this
   // directory, so a bin dir that resolves elsewhere poisons every script in it.
   deploy_verify_bin_dir(bin_dir, manifest_path, meta);
@@ -291,7 +294,7 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   }
 
   if (meta.deploy.has_value() && *meta.deploy) {
-    deploy_product_scripts(bin_dir, products, strict, platforms);
+    deploy_product_scripts(bin_dir, products, strict, platforms, prune);
   } else {
     tui::warn("deployment is disabled in %s", manifest_path.string().c_str());
     tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");

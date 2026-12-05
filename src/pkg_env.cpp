@@ -8,6 +8,7 @@
 #include "pkg.h"
 #include "pkg_state.h"
 #include "platform.h"
+#include "product_expand.h"
 #include "sol_util.h"
 #include "tui.h"
 #include "util.h"
@@ -76,7 +77,10 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
   return env_ops_parse(result, context);
 }
 
-shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
+shell_env_t pkg_env_for_phase(pkg *p,
+                              pkg_phase phase,
+                              std::filesystem::path const &root,
+                              lua_State *held) {
   shell_env_t env{ env_pristine() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
@@ -100,6 +104,15 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
     frontier = std::move(next);
   }
 
+  // Product scripts land behind every ENV edit below: a provider's own PATH wins.
+  std::filesystem::path const bin{ product_bin_dir(p, true) };
+  if (!bin.empty()) {
+    env_ops_apply(env,
+                  { { .name = "PATH",
+                      .op = env_edit{ .prepend = { bin.string() },
+                                      .sep = std::string(1, env_path_sep()) } } });
+  }
+
   std::vector<std::pair<int, pkg *>> order;
   for (auto const &[q, d] : depth) {
     if (q->has_env) { order.emplace_back(d, q); }
@@ -120,12 +133,20 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
       env_ops_apply(env, *ops);
     }
   }
+
+  if (!bin.empty()) {  // the scripts' `product --run` reads this instead of activating
+    std::vector<pkg *> members{ p };
+    for (auto const &[q, _] : depth) { members.push_back(q); }
+    env_put(env, kEnvPhaseProducts,
+            product_phase_table(p, phase, members, root, held, env, bin));
+    env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->eng->cache_root()));  // its envy
+  }
   return env;
 }
 
-shell_env_t pkg_env_for_context(phase_context const *ctx) {
+shell_env_t pkg_env_for_context(phase_context const *ctx, lua_State *held) {
   auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
+  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, held)
               : env_pristine();
 }
 

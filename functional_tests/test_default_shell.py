@@ -417,7 +417,7 @@ PACKAGES = {{
         """Resolve-only commands never run a string verb, so no shell is ever needed."""
         manifest = self._manifest(SHELL_FN, deploy=True)
         run = self.run_envy(
-            "deploy", "local.ds_consumer@v1", "--manifest", manifest, timeout=90
+            "install", "--sync-only", "local.ds_consumer@v1", "--manifest", manifest, timeout=90
         )
         self.assertEqual(0, run.returncode, run.stderr)
         # Interned (DEPENDS is validated during resolution) but never started: no

@@ -144,7 +144,7 @@ DEFAULT_SHELL = {
 **Semantics:**
 - Value forms (constant, custom table) resolve at manifest load; a function is evaluated once, by a single-step `#default_shell` engine task mirroring `#depot`—it starts on the first request that needs it, its edges hold it until `DEPENDS` is installed, and it publishes the result for the run. Evaluating at load is impossible—no package exists yet to own the interpreter dependency.
 - **Bootstrap-shell rule:** the platform built-in is used wherever the manifest shell cannot exist yet—no package context at all, a package in *any* bootstrap closure (`DEFAULT_SHELL` `DEPENDS`, `PACKAGE_DEPOTS` `DEPENDS`, `source.dependencies`), and any Lua running in the manifest state (a manifest bundle's `source.fetch`, a depot `FETCH`, the `SHELL` function itself). One rule, not three carve-outs: bootstrap work runs before the shell exists, and evaluating the shell needs the manifest's single non-recursive Lua lock, so it can never nest inside itself. Bootstrap specs need no annotation—membership is enough.
-- Lazy: `DEPENDS` starts on the first request for a shell, so a run that executes no string verb never fetches the interpreter—`envy deploy` and a bare `envy product` listing resolve only, and ask for one just if a custom fetch runs a string verb. `DEPENDS` is interned during resolution regardless, so a bad identity still fails early.
+- Lazy: `DEPENDS` starts on the first request for a shell, so a run that executes no string verb never fetches the interpreter—`envy install --sync-only` and a bare `envy product` listing resolve only, and ask for one just if a custom fetch runs a string verb. `DEPENDS` is interned during resolution regardless, so a bad identity still fails early.
 - `DEPENDS` is a strong-only closure, like `source.dependencies`; a weak reference in it is an error. `DEPENDS` without a function `SHELL` is rejected.
 - Root manifest only: a subproject that declares `DEFAULT_SHELL` is an error unless the root adopts the value—see the bootstrap boundary in `docs/commands.md`.
 - The function authorizes against a synthetic consumer, `envy.DEFAULT_SHELL@v1`, holding one edge per `DEPENDS` entry—wired through the same `wire_dependency` path as every other edge, so it appears in the access traces and in errors.
@@ -363,9 +363,9 @@ Two consumers, one syntax:
 
 - **Shell:** `envy activate` applies every installed package's `ENV` with `<root>` = the project root (depth-first from `PACKAGES`, a package before its dependencies, earlier wins), then the bin dir on `PATH` and `ENVY_PROJECT_ROOT`. See `docs/shell-integration.md`.
 - **Wrappers:** `envy product --run` (every deployed product script) runs the tool in that activation, built from the engine that installed the provider. A caller already in it keeps its env, plus any closure `ENV` it lacks. `./tools/go` sees `GOTOOLCHAIN` in CI as in an activated shell.
-- **Phases:** a package's verbs (string forms, `envy.run`, SETUP pairs) name products as `{{name}}` (`docs/products.md`) and see the `ENV` of everything reached through the edges their phase waits on, with `<root>` = that package's tmp dir (a SETUP pair's: a scratch dir gone when it returns); deepest applies first, so nearer dependencies win, ties by key. A's INSTALL running B's tool that runs C's cargo gets C's `CARGO_HOME`, sandboxed under A's build.
+- **Phases:** a package's verbs (string forms, `envy.run`, SETUP pairs) name products as `{{name}}` (`docs/products.md`) and see the `ENV` of everything reached through the edges their phase waits on, with `<root>` = that package's tmp dir (a SETUP pair's: a scratch dir gone when it returns); deepest applies first, so nearer dependencies win, ties by key. A's INSTALL running B's tool that runs C's cargo gets C's `CARGO_HOME`, sandboxed under A's build. With `@envy deploy`, the bin dir sits behind that `ENV`'s `PATH` and ahead of the host's, so a Makefile's bare `yarn` runs the pinned one: `ENVY_PHASE_PRODUCTS` holds the phase's products rendered (own, and its closure's at this phase), and a script's `product --run` execs that argv in the phase env—no activation, no nested install. A name outside it is an error naming the `{ product = … }` to add.
 
-**Same hash, same bytes:** nothing project- or shell-specific reaches a phase. Phases and Lua `os.getenv` see the pre-activation environment—an activated shell's variables are undone before envy runs any verb—and `pkg_state_dir` in a phase is never the project's. A dependency's `ENV` derives only from its own path, options and spec, all already behind the dependent's key. Project layout (e.g. `CARGO_HOME` under `out/`) belongs in no package's `options`.
+**Same hash, same bytes:** nothing project- or shell-specific reaches a phase but the bin dir's path on `PATH`, whose scripts run the phase's own argv; a build that records where it found a tool records that dir—pass a path product instead (`PERL={{perl}}`). Phases and Lua `os.getenv` see the pre-activation environment—an activated shell's variables are undone before envy runs any verb—and `pkg_state_dir` in a phase is never the project's. A dependency's `ENV` derives only from its own path, options and spec, all already behind the dependent's key. Project layout (e.g. `CARGO_HOME` under `out/`) belongs in no package's `options`.
 
 ## Unified DAG Execution Model
 
@@ -397,7 +397,7 @@ ratchets it through `export`, so export overlaps dependents' builds.
 
 A manifest can ask for a package's payload to be copied out of the cache and into the
 project tree, for an IDE or a non-envy build that cannot consult the cache. `envy install`
-and `envy sync` do it as part of the ladder; `envy vendor` is the same ladder run for the
+does it as part of the ladder; `envy vendor` is the same ladder run for the
 sake of that one step, and the only way to override `auto_sync` or to ask what would
 happen without it happening.
 
@@ -646,8 +646,9 @@ void cmd_install::execute() {
   eng.run_full(targets);  // spawns workers, joins them, throws on any failure
 }
 ```
-`run_full` runs the whole ladder; `resolve_graph` stops at `spec_fetch`, which is what
-the query commands (`deploy`, `product`, `package`, `export`) build on.
+`run_full` runs the whole ladder: `resolve_graph`, which stops at `spec_fetch` and is
+what the query commands (`product`, `package`, `export`) build on, then
+`run_to_completion`. `install` acts between the two: it stamps the bin dir phases read.
 
 **Parallelism:** Each task (package or SETUP pair) gets its own `std::thread` worker. Workers block on dependency watermarks via condition variables — legal because workers are plain threads, not pooled. Dependency edges wait to "setup complete" while ratcheting the dependency through export, so export overlaps dependents' builds.
 

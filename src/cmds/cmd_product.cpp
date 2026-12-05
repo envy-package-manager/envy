@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string_view>
@@ -225,11 +226,64 @@ exec_request plan_run(cmd_product::cfg const &cfg,
            .to = std::move(plan.to) };
 }
 
+// Under a phase of this project (kEnvPhaseProducts names our bin dir), run what the phase
+// would: its own table's argv, in its own env -- no manifest, no activation, no install,
+// so a package mid-build can run its own products and nothing re-enters its lock.
+std::optional<exec_request> plan_phase_run(cmd_product::cfg const &cfg) {
+  shell_env_t live{ shell_getenv() };
+  std::string const *const raw{ env_get(live, kEnvPhaseProducts) };
+  if (!raw || !cfg.project_dir) { return std::nullopt; }
+
+  picojson::value table;
+  if (std::string const err{ picojson::parse(table, *raw) }; !err.empty()) {
+    throw_runtime_error({ "product: unreadable ", kEnvPhaseProducts, ": ", err });
+  }
+  auto const field{ [&](char const *key) -> picojson::value const & {
+    return table.get(key);
+  } };
+  std::error_code ec;
+  if (!field("bin").is<std::string>() ||
+      !std::filesystem::equivalent(util_path_from_utf8(field("bin").get<std::string>()),
+                                   *cfg.project_dir,
+                                   ec)) {
+    return std::nullopt;  // another project's tool, run from inside a phase
+  }
+
+  std::string const &name{ cfg.product_name };
+  std::string const who{ field("for").to_str() };
+  auto const &products{ field("products") };
+  if (!products.is<picojson::object>() || !products.contains(name)) {
+    throw_runtime_error({ "product: '", name, "' is not available to ", who,
+                          "; declare it: { product = \"", name, "\" }" });
+  }
+  auto const &entry{ products.get(name) };
+  if (!entry.is<picojson::array>()) {
+    throw_runtime_error({ "product: '", name, "' for ", who, ": ", entry.to_str() });
+  }
+
+  std::vector<std::string> argv;
+  for (auto const &arg : entry.get<picojson::array>()) { argv.push_back(arg.to_str()); }
+  if (argv.empty() || !util_path_from_utf8(argv.front()).has_parent_path()) {
+    throw_runtime_error({ "product: '",  // a bare program would find this script again
+                          name,
+                          "' runs '",
+                          argv.empty() ? "" : argv.front(),
+                          "', not found on ",
+                          who,
+                          "'s PATH" });
+  }
+  for (auto const &arg : cfg.args) {  // main's argv is the native encoding
+    argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
+  }
+  return exec_request{ .argv = std::move(argv), .from = live, .to = std::move(live) };
+}
+
 }  // namespace
 
 // The tool owns stdout: anything envy or a spec's Lua prints meanwhile goes to stderr.
 // main runs the request once the tui is down.
 void cmd_product::run() const {
+  if (auto phase{ plan_phase_run(cfg_) }) { throw std::move(*phase); }
   auto request{ [&] {
     stdout_to_stderr redirect;
     try {

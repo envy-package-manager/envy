@@ -119,11 +119,16 @@ class engine : unmovable {
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
 
-  // High-level execution: resolve, run every package to completion, throw the
-  // aggregated failures. The engine's own state is the record of what happened.
+  // High-level execution: resolve the host roots, then run_to_completion. The engine's
+  // own state is the record of what happened.
   void run_full(std::vector<pkg_cfg const *> const &roots);
 
   void resolve_graph(std::vector<pkg_cfg const *> const &roots);
+
+  // run_full's second half: run every resolved package to completion, throw the
+  // aggregated failures. A caller acts on the resolved graph in between (install stamps
+  // the bin dir its phases will find).
+  void run_to_completion();
 
   struct weak_resolution_result {
     size_t resolved{ 0 };
@@ -318,7 +323,7 @@ std::vector<pkg_cfg const *> engine_filter_host_platform(
 // Resolve manifest packages against optional query list.
 // Empty queries = all packages (unfiltered — callers handle platform filtering).
 // Non-empty queries = match each query, throw if not found or wrong platform.
-// cmd_name used in error messages (e.g. "deploy", "sync").
+// cmd_name used in error messages (e.g. "install").
 std::vector<pkg_cfg const *> engine_resolve_targets(
     std::vector<pkg_cfg *> const &packages,
     std::vector<std::string> const &queries,

@@ -499,7 +499,7 @@ class TestState(EnvyTestCase):
         self.assertIn(f"({LAUNCHER} state clean <name> removes one)", r.stderr)
         self.assertTrue(used.exists() and gone.exists())
 
-    def test_install_and_sync_report_another_platforms_state_as_unused(self):
+    def test_install_reports_another_platforms_state_as_unused(self):
         dep = self.write_spec("dep.lua", _spec("local.dep@v1"))
         self.tool_manifest(
             self.non_host_entry(
@@ -509,28 +509,25 @@ class TestState(EnvyTestCase):
         self.state_dir("local.other")
         self.state_dir("local.dep")
 
-        for cmd in ("install", "sync"):
-            with self.subTest(cmd=cmd):
-                unused = self.unused(self.ok(cmd).stderr)
-                self.assertEqual(unused, ["local.dep", "local.other"])
+        unused = self.unused(self.ok("install").stderr)
+        self.assertEqual(unused, ["local.dep", "local.other"])
 
-    def test_sync_reports_unused_state(self):
+    def test_install_reports_unused_state(self):
         self.tool_manifest()
         self.state_dir("acme.gone")
 
-        self.assertEqual(self.unused(self.ok("sync").stderr), ["acme.gone"])
+        self.assertEqual(self.unused(self.ok("install").stderr), ["acme.gone"])
 
     def test_partial_runs_skip_the_report(self):
         """A query, --manifest or --subproject resolves a graph other than the top's."""
         m = self.tool_manifest()
         self.state_dir("acme.gone")
 
-        for args in (("install", "local.tool"), ("sync", "local.tool"),
-                     ("install", "--manifest", m), ("sync", "--manifest", m)):
+        for args in (("install", "local.tool"), ("install", "--manifest", m)):
             with self.subTest(args=args):
                 self.assertIsNone(self.unused(self.ok(*args).stderr))
 
-        r = self.run_envy("sync", "--subproject", cwd=self.work)
+        r = self.run_envy("install", "--subproject", cwd=self.work)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIsNone(self.unused(r.stderr))
 

@@ -88,12 +88,12 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_sync(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path, install_all: bool = True):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -156,7 +156,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -210,7 +210,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -263,7 +263,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -312,7 +312,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(
             result.returncode, 0, "Expected error for global scope call"
@@ -352,7 +352,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(
             result.returncode, 0, "Expected error for undeclared dependency"
@@ -408,7 +408,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertNotEqual(result.returncode, 0, "escaping module path must be refused")
         self.assertIn("invalid module path '.etc.passwd'", result.stderr)
@@ -463,7 +463,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(
             result.returncode, 0, f"Fuzzy matching should work. stderr: {result.stderr}"
@@ -487,12 +487,12 @@ class TestRequireInBundle(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_sync(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path, install_all: bool = True):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -569,7 +569,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest=manifest)
+        result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -621,7 +621,7 @@ PACKAGES = {{
 }}
 """
         )
-        return self.run_sync(manifest=manifest)
+        return self.run_install(manifest=manifest)
 
     def test_a_module_that_returns_a_table_hands_that_table_back(self):
         result = self.run_consumer(

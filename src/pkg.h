@@ -174,7 +174,6 @@ struct pkg {
   std::vector<weak_reference> weak_references;
   std::unordered_map<std::string, product_entry> products;
   std::vector<std::string> resolved_platforms;
-  std::vector<std::string> resolved_weak_dependency_keys;
 
   // SETUP selection: union of explicit `setup` lists from all referring cfgs
   // (manifest or dependency entries). Explicit-only — unselected pairs never

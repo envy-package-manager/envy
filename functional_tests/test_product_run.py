@@ -154,7 +154,7 @@ class _ProductRunBase(EnvyTestCase):
             encoding="utf-8",
         )
         # deploy, not sync: the wrappers without the installs, which tests do themselves
-        run = self.run_envy("deploy", "--manifest", root / "envy.lua", env=self.env)
+        run = self.run_envy("install", "--sync-only", "--manifest", root / "envy.lua", env=self.env)
         self.assertEqual(0, run.returncode, run.stderr)
         return root
 

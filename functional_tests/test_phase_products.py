@@ -59,12 +59,12 @@ class TestPhaseProducts(EnvyTestCase):
         )
 
     def manifest(self, *specs: tuple[str, Path], setup: list[str] | None = None,
-                 header: str = "") -> Path:
+                 header: str = "", deploy: bool = False) -> Path:
         entries = [("local.py@v1", self.py_spec), ("local.tool@v1", self.tool_spec)]
         lines = [test_config.spec_entry(*e) for e in entries]
         for identity, path in specs:
             lines.append(test_config.spec_entry(identity, path, setup=setup))
-        m = test_config.write_spec_manifest(self.work, lines)
+        m = test_config.write_spec_manifest(self.work, lines, deploy=deploy)
         if header:
             m.write_text(m.read_text(encoding="utf-8") + header, encoding="utf-8")
         return m
@@ -406,9 +406,75 @@ class TestPhaseProducts(EnvyTestCase):
                    "local.c@v1 BUILD: pkg 'local.c@v1' does not declare product "
                    "dependency on '.ID'; for the braces themselves write '{{{{.ID}}}}'")
 
-    def test_transitive_product_is_refused_with_a_hint(self):
-        c = self.consumer('BUILD = "{{py}} -c 1"\n')
-        self.fails(self.manifest(("local.c@v1", c)), '{ product = "py" }')
+    def test_transitive_product_resolves(self):  # py reaches c only through tool
+        c = self.consumer('BUILD = "{{py}} {{rec.py}} out.json t"\n')
+        self.assertEqual(["t"], self.recorded(self.manifest(("local.c@v1", c))))
+
+    def test_transitive_product_waits_for_its_edge(self):
+        c = self.consumer('BUILD = "{{py}} -c 1"\n',
+                          deps='{ product = "rec", needed_by = "install" }')
+        self.fails(self.manifest(("local.c@v1", c)),
+                   "product 'py' needed_by 'install' but accessed during 'build'")
+
+    def test_product_outside_the_closure_is_refused_with_a_hint(self):
+        other = self.write_spec(
+            "other.lua",
+            'IDENTITY = "local.other@v1"\nUSER_MANAGED = true\n'
+            'PRODUCTS = { zz = "zz" }\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        c = self.consumer('BUILD = "{{zz}}"\n')
+        self.fails(self.manifest(("local.other@v1", other), ("local.c@v1", c)),
+                   "'local.other@v1' provides product 'zz'", '{ product = "zz" }')
+
+    # -- bare names: the bin dir on a phase's PATH --------------------------
+
+    def other_spec(self) -> Path:
+        """local.other@v1: a project product no consumer here depends on."""
+        return self.write_spec(
+            "other.lua",
+            'IDENTITY = "local.other@v1"\nUSER_MANAGED = true\n'
+            'PRODUCTS = { zz = "zz" }\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+
+    def test_bare_command_product_runs_from_the_bin_dir(self):
+        c = self.consumer('BUILD = "rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["a", "b"], self.recorded(m))
+
+    def test_bare_product_runs_in_the_phase_env(self):
+        """No activation: the tool sees the phase's sandboxed ENV, not the project's."""
+        envtool = self.write_spec(
+            "envtool.lua",
+            'IDENTITY = "local.envtool@v1"\n'
+            'DEPENDENCIES = { { product = "py" } }\n'
+            "FETCH = function() end\n"
+            "ENV = function(pkg_dir, pkg_state_dir) return { PHASE_STATE = pkg_state_dir } end\n"
+            "PRODUCTS = { envrec = { command = { \"{{py}}\", \"-c\",\n"
+            "  \"import json, os, sys; json.dump([os.environ['PHASE_STATE']], "
+            "open(sys.argv[1], 'w'))\" } } }\n",
+        )
+        c = self.consumer('BUILD = "envrec out.json"\n', deps='{ product = "envrec" }')
+        m = self.manifest(("local.envtool@v1", envtool), ("local.c@v1", c), deploy=True)
+        [state] = self.recorded(m)
+        self.assertTrue(Path(state).is_relative_to(self.cache_root), state)
+
+    def test_bare_name_outside_the_phase_is_refused(self):
+        c = self.consumer('BUILD = "zz"\n')
+        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
+                          deploy=True)
+        self.fails(m, "'zz' is not available to local.c@v1 during build",
+                   '{ product = "zz" }')
+
+    def test_own_product_runs_by_bare_name(self):
+        """No nested install: the package is mid-build, holding its own lock."""
+        c = self.consumer('BUILD = "own out.json k"\n'
+                          'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["k"], self.recorded(m))
 
     def test_path_outside_the_safe_set_is_refused(self):
         self.cache_root = self.make_temp_dir("cache") / "with space"

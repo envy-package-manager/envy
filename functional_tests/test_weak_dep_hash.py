@@ -489,74 +489,54 @@ PACKAGES = {{
             f"Different ref-only providers should produce different hashes: {hash_1} vs {hash_2}",
         )
 
-    def test_strong_product_dep_does_not_contribute_to_hash(self):
-        """Strong product deps (with source) should NOT contribute additional hash input."""
-        # Consumer with strong product dep
-        consumer_path = self.write_spec(
-            "hash_consumer_strong.lua",
-            f"""-- Consumer with strong product dep (has source)
-IDENTITY = "local.hash_consumer_strong@v1"
-
-DEPENDENCIES = {{{{
-  {{{{
-    product = "tool",
-    spec = "local.hash_provider_a@v1",
-    source = "{self.lua_path("hash_provider_a.lua")}",
-  }}}},
-}}}}
-
-FETCH = {{{{
-  source = "{self.archive_path.as_posix()}",
-  sha256 = "{self.archive_hash}",
-}}}}
-
-INSTALL = function(ctx)
-end
+    def transitive_variants(self, edge: str) -> list:
+        """local.hash_consumer_chain@v1 -> (edge) local.hash_mid@v1 -> `tool`, installed
+        once with each `tool` provider into one shared cache; returns the consumer's
+        variant dirs."""
+        self.write_spec(
+            "hash_mid.lua",
+            """IDENTITY = "local.hash_mid@v1"
+DEPENDENCIES = {{ {{ product = "tool" }} }}
+PRODUCTS = {{ mid_tool = "bin/mid" }}
+FETCH = {{ source = "{ARCHIVE_PATH}", sha256 = "{ARCHIVE_HASH}" }}
+INSTALL = function() end
 """,
         )
-
-        manifest = self.manifest(
-            f"""
+        self.write_spec(
+            "hash_consumer_chain.lua",
+            'IDENTITY = "local.hash_consumer_chain@v1"\n'
+            "DEPENDENCIES = {{ " + edge + " }}\n"
+            'FETCH = {{ source = "{ARCHIVE_PATH}", sha256 = "{ARCHIVE_HASH}" }}\n'
+            "INSTALL = function() end\n",
+        )
+        for provider in ("a", "b"):
+            manifest = self.manifest(
+                f"""
 PACKAGES = {{
-  {{
-    spec = "local.hash_consumer_strong@v1",
-    source = "{consumer_path.as_posix()}",
-  }},
+  {{ spec = "local.hash_provider_{provider}@v1",
+     source = "{self.lua_path(f"hash_provider_{provider}.lua")}" }},
+  {{ spec = "local.hash_mid@v1", source = "{self.lua_path("hash_mid.lua")}" }},
+  {{ spec = "local.hash_consumer_chain@v1",
+     source = "{self.lua_path("hash_consumer_chain.lua")}" }},
 }}
 """
+            )
+            result = self.run_envy(["install", "--manifest", str(manifest)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(2, len(self.get_cache_variant_dirs("local.hash_mid@v1")))
+        return self.get_cache_variant_dirs("local.hash_consumer_chain@v1")
+
+    def test_transitive_provider_contributes_to_hash(self):
+        """A provider two hops away splits the consumer's cache entry: the hello/bye case."""
+        variants = self.transitive_variants('{{ product = "mid_tool" }}')
+        self.assertEqual(2, len(variants), variants)
+
+    def test_strong_dep_contributes_its_hash(self):
+        """A strong edge names its spec, not what that spec's own references resolved to."""
+        variants = self.transitive_variants(
+            '{{ spec = "local.hash_mid@v1", source = "hash_mid.lua" }}'
         )
-
-        result = self.run_envy(["install", "--manifest", str(manifest)])
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        cache_dirs = self.get_cache_variant_dirs("local.hash_consumer_strong@v1")
-        self.assertEqual(len(cache_dirs), 1)
-
-        # Consumer with NO deps (just base identity)
-        self.write_spec(
-            "hash_consumer_nodeps.lua",
-            """-- Consumer with no deps for baseline
-IDENTITY = "local.hash_consumer_nodeps@v1"
-
-FETCH = {{
-  source = "{ARCHIVE_PATH}",
-  sha256 = "{ARCHIVE_HASH}",
-}}
-
-INSTALL = function(ctx)
-end
-""",
-        )
-
-        # The hash format is: BLAKE3(identity|resolved_weak1|resolved_weak2|...)
-        # Strong deps have no weak_references, so they contribute nothing beyond base identity
-        # We can't directly compare hashes across different identities, but we can verify
-        # that changing the strong dep's provider doesn't change consumer's hash
-        # This is implicitly tested by the fact that strong deps don't create weak_references
-        # so no additional hash input is added. The test passes if sync succeeds.
-        self.assertTrue(
-            True, "Strong deps don't add weak_references, verified by code inspection"
-        )
+        self.assertEqual(2, len(variants), variants)
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ class TestSubproject(EnvyTestCase):
 
     def test_a_subproject_entry_resolves_its_own_relative_source(self):
         self.write_sub()
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("local.subtool@v1", run.outcomes())
@@ -113,14 +113,14 @@ class TestSubproject(EnvyTestCase):
 
     def test_is_subproject_gates_the_standalone_only_entry(self):
         self.write_sub()
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("local.standalone@v1", run.outcomes())
 
     def test_the_same_manifest_run_on_its_own_takes_the_standalone_branch(self):
         sub = self.write_sub()
-        run = self.sync(sub)  # named outright: the walk would find the superproject
+        run = self.install(sub)  # named outright: the walk would find the superproject
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("local.standalone@v1", run.outcomes())
@@ -140,7 +140,7 @@ class TestSubproject(EnvyTestCase):
             'PACKAGES = envy.subproject("mid").PACKAGES\n',
             encoding="utf-8",
         )
-        run = self.sync(top)
+        run = self.install(top)
 
         self.assertEqual(0, run.returncode, run.stderr)
         parents = {
@@ -153,7 +153,7 @@ class TestSubproject(EnvyTestCase):
 
     def test_discovery_never_resolves_the_subproject_manifest(self):
         self.write_sub()
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         resolved = [e.raw["path"] for e in run.events("manifest_resolved")]
@@ -163,7 +163,7 @@ class TestSubproject(EnvyTestCase):
 
     def test_deploy_writes_into_the_superproject_bin_only(self):
         self.write_sub()
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         deployed = [e.raw["product"] for e in run.events("deploy_script")]
@@ -204,7 +204,7 @@ class TestSubproject(EnvyTestCase):
             with self.subTest(label):
                 marker.unlink(missing_ok=True)
                 run = self.run_envy(
-                    "sync", *args, cwd=self.tree if label == "top" else self.sub
+                    "install", *args, cwd=self.tree if label == "top" else self.sub
                 )
                 self.assertEqual(0, run.returncode, run.stderr)
                 self.assertEqual(self.sub, Path(marker.read_text(encoding="utf-8")))
@@ -226,7 +226,7 @@ class TestSubproject(EnvyTestCase):
             encoding="utf-8",
         )
         self.write_sub()
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual(self.tree, Path(marker.read_text(encoding="utf-8")))
@@ -245,7 +245,7 @@ class TestSubproject(EnvyTestCase):
         return manifest
 
     def test_a_spec_the_subproject_only_hosts_installs_through_its_root(self):
-        run = self.sync(
+        run = self.install(
             self._super_with(
                 '  { spec = "local.standalone@v1",\n'
                 '    source = sub.PROJECT_ROOT .. "/specs/standalone.lua" },\n'
@@ -257,7 +257,7 @@ class TestSubproject(EnvyTestCase):
 
     def test_one_spec_by_relative_and_project_root_paths_is_one_source(self):
         """The subproject's relative path and the superproject's spelling must agree."""
-        run = self.sync(
+        run = self.install(
             self._super_with(
                 '  { spec = "local.subtool@v1",\n'
                 '    source = sub.PROJECT_ROOT .. "/specs/subtool.lua" },\n'
@@ -269,14 +269,14 @@ class TestSubproject(EnvyTestCase):
 
     def test_a_subproject_requiring_a_newer_envy_is_an_error(self):
         self.write_sub(version="99.0.0")
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("requires envy 99.0.0", run.stderr)
 
     def test_a_subproject_pinning_an_older_envy_only_warns(self):
         self.write_sub(version=OLDER_VERSION)
-        run = self.sync(self.write_super())
+        run = self.install(self.write_super())
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn(f"pins envy {OLDER_VERSION}", run.stderr)
@@ -290,7 +290,7 @@ class TestSubproject(EnvyTestCase):
 
     def test_a_subproject_default_shell_is_refused(self):
         """Only the root manifest's DEFAULT_SHELL is ever read; say so, do not drop it."""
-        run = self.sync(
+        run = self.install(
             self._super_over("DEFAULT_SHELL = ENVY_SHELL.SH\n")
         )
 
@@ -332,7 +332,7 @@ class TestSubproject(EnvyTestCase):
             "}\n",
             encoding="utf-8",
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertTrue(self.pkg_complete("local.subtool@v1"))
@@ -369,7 +369,7 @@ class TestSubproject(EnvyTestCase):
             '                       envy.subproject("two").PACKAGES)\n',
             encoding="utf-8",
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("conflicting sources", run.stderr)
@@ -382,7 +382,7 @@ class TestSubproject(EnvyTestCase):
             '-- @envy bin "envy-bin"\nPACKAGES = envy.subproject("nope").PACKAGES\n',
             encoding="utf-8",
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("'nope' not found (resolved to ", run.stderr)
