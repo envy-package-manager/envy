@@ -50,7 +50,8 @@ bool copy_binary(path const &src, path const &dst) {
 
   // Atomic deploy: copy to temp, set permissions, then rename. Avoids ETXTBSY on
   // Linux when another process is executing the destination binary concurrently.
-  auto const tmp{ dst.parent_path() / (".envy-tmp-" + dst.filename().string()) };
+  auto const tmp{ dst.parent_path() /
+                  (std::string{ kUtilTempPrefix } + dst.filename().string()) };
 
   std::filesystem::copy_file(src,
                              tmp,

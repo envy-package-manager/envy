@@ -1,5 +1,5 @@
 """`envy state` lists and cleans .envy/state/<ns.name> entries, read-only trees included;
-a whole-manifest install or sync names the unused ones."""
+a whole-manifest install names the unused ones."""
 
 from __future__ import annotations
 

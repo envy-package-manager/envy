@@ -140,6 +140,14 @@ file_ptr_t util_open_file(std::filesystem::path const &path, char const *mode) {
 #endif
 }
 
+std::string util_read_file_or_empty(std::filesystem::path const &path) {
+  std::ifstream in{ path, std::ios::binary };
+  if (!in) { return {}; }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path) {
   auto file{ util_open_file(path, "rb") };
   if (!file) { throw_runtime_error({ "util_load_file: failed to open file: ", path }); }
@@ -181,7 +189,7 @@ void util_write_file(std::filesystem::path const &path,
     std::string const pid{ std::to_string(platform::get_process_id()) };
     for (int attempt{ 0 }; attempt < 64; ++attempt) {
       fs::path p{ path.parent_path() /
-                  (".envy-tmp-" + pid + "." + std::to_string(s_seq++)) };
+                  (std::string{ kUtilTempPrefix } + pid + "." + std::to_string(s_seq++)) };
       if (file_ptr_t f{ util_open_file(p, "wbx") }) {
         return std::pair{ p, std::move(f) };
       }
@@ -669,17 +677,17 @@ script_write util_write_script(std::filesystem::path const &path,
                                platform_id plat) {
   util_apply_script_eol(content, plat);
 
-  auto const existing{ [&]() -> std::string {
-    std::ifstream in{ path, std::ios::binary };
-    if (!in) { return {}; }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-  }() };
-  // Same bytes can still be the wrong file: git on Windows can't record +x, so a POSIX
-  // script committed from there checks out 0644.
-  if (existing == content &&
-      (plat == platform_id::WINDOWS || platform::can_execute_file(path))) {
+  auto const existing{ util_read_file_or_empty(path) };
+  // Same bytes, no +x: a POSIX script committed from Windows. Mode bits, not access(2),
+  // which a deny ACL or noexec mount fails on every run.
+  auto const has_exec_bit{ [&] {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto const perms{ fs::status(path, ec).permissions() };
+    auto const x{ fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec };
+    return !ec && (perms & x) != fs::perms::none;
+  } };
+  if (existing == content && (plat == platform_id::WINDOWS || has_exec_bit())) {
     return script_write::UNCHANGED;
   }
 

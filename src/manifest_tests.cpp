@@ -1,6 +1,5 @@
 #include "manifest.h"
 
-#include "platform.h"
 #include "util.h"
 
 #include "sol/sol.hpp"
@@ -1199,26 +1198,14 @@ PACKAGES = {}
 // @envy platforms directive tests
 // ============================================================================
 
-TEST_CASE("parse_envy_meta extracts platforms") {
-  using envy::platform_id;
-  auto const meta{ [](char const *v) {
-    return envy::parse_envy_meta(std::string{ "-- @envy platforms \"" } + v +
-                                 "\"\nPACKAGES = {}\n");
-  } };
-  CHECK(meta("posix").platforms == std::vector{ platform_id::POSIX });
-  CHECK(meta("windows").platforms == std::vector{ platform_id::WINDOWS });
-  CHECK(meta("all").platforms == std::vector{ platform_id::POSIX, platform_id::WINDOWS });
-}
-
-TEST_CASE("parse_envy_meta platforms absent yields nullopt") {
-  CHECK_FALSE(envy::parse_envy_meta("-- @envy bin \"tools\"\nPACKAGES = {}\n")
-                  .platforms.has_value());
-}
-
-TEST_CASE("parse_envy_meta rejects an unknown platforms value") {
-  // Unlike deploy's bool, never ignored: the value decides which scripts sync deletes.
-  CHECK_THROWS_WITH(envy::parse_envy_meta("-- @envy platforms \"linux\"\nPACKAGES = {}\n"),
-                    doctest::Contains("'@envy platforms' must be"));
+TEST_CASE("parse_envy_meta keeps platforms verbatim, unknown values included") {
+  for (char const *v : { "posix", "all", "linux" }) {  // install validates, not parsing
+    CAPTURE(v);
+    CHECK(envy::parse_envy_meta(std::string{ "-- @envy platforms \"" } + v +
+                                "\"\nPACKAGES = {}\n")
+              .platforms == v);
+  }
+  CHECK_FALSE(envy::parse_envy_meta("PACKAGES = {}\n").platforms.has_value());
 }
 
 // ============================================================================

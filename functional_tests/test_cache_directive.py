@@ -103,7 +103,7 @@ end
         env_override: dict | None = None,
         cwd: Path | None = None,
     ):
-        """Run 'envy sync' command and return result."""
+        """Run 'envy install' command and return result."""
         cmd = [str(self.envy)]
         if cache_root:
             cmd.extend(["--cache-root", cache_root])

@@ -28,7 +28,7 @@ Commands that load a manifest walk upward looking for `envy.lua`, honoring `@env
 
 Every command that loads a manifest honors `--project`, and it goes before the subcommand: `envy --project ~/proj install`. Which project won is a trace event — `manifest_resolved{path, anchor, mode, nearest}` — not a log line.
 
-The launcher `install` writes into `@envy bin`—one per OS `@envy platforms` declares, envy's own for any other deleted (see `docs/envy-init.md`)—injects `--project` with its own directory ahead of your argv. That is what makes a project's tools work from any working directory: the bin dir decides the project, not the CWD. A hand-typed `--project` still wins, because the option takes the last value.
+The launcher `install` writes into `@envy bin` injects `--project` with its own directory ahead of your argv. That is what makes a project's tools work from any working directory: the bin dir decides the project, not the CWD. A hand-typed `--project` still wins, because the option takes the last value.
 
 ```bash
 cd ~/other-project
@@ -45,7 +45,7 @@ Because those scripts resolve their project by walking up from the bin dir, `ins
 
 ### Bootstrap boundary
 
-The root manifest's header is the sole bootstrap authority. A subproject pulled in with `envy.subproject` is a manifest the root *reads*, not a project envy joins: its `version`, `sha256sums`, `mirror`, `cache-local`, `cache-mode`, `state-dir`, `bin`, `deploy` and `root` are inert—never read by the launchers, never re-exec, never pick a cache tree, never deploy. One tree, one cache root, one envy binary per run, all decided from the root header before any Lua runs.
+The root manifest's header is the sole bootstrap authority. A subproject pulled in with `envy.subproject` is a manifest the root *reads*, not a project envy joins: its `version`, `sha256sums`, `mirror`, `cache-local`, `cache-mode`, `state-dir`, `bin`, `deploy`, `platforms` and `root` are inert—never read by the launchers, never re-exec, never pick a cache tree, never deploy. One tree, one cache root, one envy binary per run, all decided from the root header before any Lua runs.
 
 The one exception is advisory and in-binary: a subproject's `@envy version` above the root pin is an error (bootstrap already chose the binary from the root header), and any other mismatch warns. Subprojects are visible as `subproject_loaded{path, parent}`; discovery never sees the file, so no `manifest_resolved` names it.
 
@@ -70,7 +70,7 @@ envy install --sync-only                # restamps scripts + .luarc.json as the 
 
 A manifest `DEFAULT_SHELL` function is evaluated on the first string verb that needs it, and its `DEPENDS` interpreter is installed no earlier. `install --sync-only` and a bare `envy product` listing resolve the graph and run no payload phase, so they normally never fetch it; `package`, `product <name>` and `export` install what they name, and pay for the shell only if that work runs a string verb. See `docs/architecture.md` for the bootstrap-shell rule.
 
-**`envy install [query…] [--manifest=...|--subproject] [--sync-only] [--strict] [--ignore-depot]`** — Install every package (or each query and its closure), then stamp `@envy bin` when `@envy deploy "true"`: the launcher and product scripts for each OS `@envy platforms` declares—required whenever install stamps—with envy's own for any other OS deleted. A whole-manifest run also removes envy-managed scripts no product names, other platforms' packages resolved for the purpose; a query only adds. `--sync-only` installs nothing and takes no query: it stamps the launcher, `.luarc.json` and every script whatever `@envy deploy` says, warning when deployment is off. `--strict` errors on a non-envy file where a script goes.
+**`envy install [query…] [--manifest=...|--subproject] [--sync-only] [--strict] [--ignore-depot]`** — Install every host package (or each query and its closure); under `@envy deploy "true"`, then stamp `@envy bin`: launcher and product scripts per OS in `@envy platforms` (required to stamp), envy's own for other OSs deleted. A whole run of `envy.lua` also deletes envy-managed scripts no product names, resolving—and fetching—other platforms' specs to decide; a query or variant `--manifest` only adds. `--sync-only` installs nothing and takes no query: it stamps launchers and `.luarc.json` regardless of `@envy deploy`, product scripts only when it is on (else warns). `--strict` errors on a non-envy file where a script goes; a `.bat`-suffixed product name is refused, since it would be another product's Windows script.
 
 ```bash
 envy install                 # install everything, then stamp the bin dir

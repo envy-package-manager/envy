@@ -418,7 +418,7 @@ PACKAGES = {{
         manifest = self._manifest(SHELL_FN, deploy=True)
         run = self.run_envy("install", "--sync-only", "--manifest", manifest, timeout=90)
         self.assertEqual(0, run.returncode, run.stderr)
-        # A manifest root, so its spec resolves; no payload phase of its ladder runs, so
+        # A PACKAGES entry, so --sync-only resolves its spec; no payload phase runs, so
         # nothing is fetched, built, or installed.
         started = {e.raw["phase"] for e in run.events("phase_start", spec="local.ds_interp@v1")}
         self.assertLessEqual(started, {"spec_fetch"})

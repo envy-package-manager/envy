@@ -6,6 +6,9 @@
 
 namespace envy {
 
+std::filesystem::path bootstrap_script_path(std::filesystem::path const &bin_dir,
+                                            platform_id platform);  // envy or envy.bat
+
 // Check if file contains "envy-managed" marker
 bool bootstrap_is_envy_managed(std::filesystem::path const &path);
 
@@ -19,9 +22,5 @@ bool bootstrap_is_envy_managed(std::filesystem::path const &path);
 // all read out of the manifest at run time by the script itself. Only envy's own upstream
 // URLs are stamped, so a script is identical across every project on a given envy version.
 bool bootstrap_write_script(std::filesystem::path const &bin_dir, platform_id platform);
-
-// Delete bin_dir's launcher for a platform the project no longer serves. Only an
-// envy-managed one: a user's own file of that name stays. Returns whether one was removed.
-bool bootstrap_remove_script(std::filesystem::path const &bin_dir, platform_id platform);
 
 }  // namespace envy

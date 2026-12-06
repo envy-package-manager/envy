@@ -558,11 +558,11 @@ class MirrorEnvyFunctionalTest(EnvyTestCase):
         self.assertIn(f'-- @envy sha256sums "{expected}"', result.stderr)
 
 
-class InitMirrorSurvivesSyncTest(EnvyTestCase):
+class InitMirrorSurvivesInstallTest(EnvyTestCase):
     """`envy init --mirror` must record the mirror in the manifest.
 
     Before this, the mirror was stamped only into the bootstrap script, and the first
-    `envy sync` re-stamped it from the manifest's (absent) @envy mirror -- silently
+    `envy install` re-stamped it from the manifest's (absent) @envy mirror -- silently
     reverting a configured mirror back to envy's GitHub releases.
     """
 
@@ -604,8 +604,8 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
         manifest = (self._temp / "envy.lua").read_text()
         self.assertIn(f'-- @envy mirror "{mirror}"', manifest)
 
-        sync = self._run(["install"])
-        self.assertEqual(0, sync.returncode, f"stderr: {sync.stderr}")
+        install = self._run(["install"])
+        self.assertEqual(0, install.returncode, f"stderr: {install.stderr}")
 
         # The manifest is the only home for the mirror. A stamped copy in the script is
         # unreachable (the parsed directive outranks it) except when the directive is

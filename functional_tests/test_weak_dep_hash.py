@@ -553,7 +553,7 @@ end
         # We can't directly compare hashes across different identities, but we can verify
         # that changing the strong dep's provider doesn't change consumer's hash
         # This is implicitly tested by the fact that strong deps don't create weak_references
-        # so no additional hash input is added. The test passes if sync succeeds.
+        # so no additional hash input is added. The test passes if install succeeds.
         self.assertTrue(
             True, "Strong deps don't add weak_references, verified by code inspection"
         )

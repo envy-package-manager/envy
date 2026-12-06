@@ -21,6 +21,7 @@
 #include "vendor.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <map>
 #include <sstream>
@@ -773,6 +774,20 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
       throw_runtime_error({ "PRODUCTS key '",
                             key_str,
                             "' contains shell-unsafe character in spec '",
+                            id,
+                            "'" });
+    }
+
+    if (script && key_str.size() > 4 &&
+        std::ranges::equal(std::string_view{ key_str }.substr(key_str.size() - 4),
+                           std::string_view{ ".bat" },
+                           [](char a, char b) {
+                             return std::tolower(static_cast<unsigned char>(a)) == b;
+                           })) {
+      throw_runtime_error({ "PRODUCTS key '",
+                            key_str,
+                            "' ends in '.bat', the bin-dir name of another product's "
+                            "Windows script, in spec '",
                             id,
                             "'" });
     }

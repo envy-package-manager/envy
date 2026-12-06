@@ -152,7 +152,7 @@ std::string stamp_manifest_placeholders(std::string_view content,
 // later commands never touch a tracked file the user owns.
 //
 // Deliberately more careful than write_luarc, which simply refuses to touch an existing
-// file. Appending has failure modes they do not: a .gitignore whose last line
+// file. Appending has failure modes it does not: a .gitignore whose last line
 // lacks a newline would fuse with the appended entry into one broken rule that silently
 // stops ignoring two things, and `.envy/` is only one of several spellings git treats as
 // equivalent.
@@ -273,13 +273,12 @@ cmd_init::cmd_init(cmd_init::cfg cfg,
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_init::execute() {
-  // One-shot. What a later run could refresh, 'install --sync-only' and 'envy use' do from
-  // what the manifest declares; a second init could only contradict it.
+  // One-shot: refresh an existing project with 'install --sync-only' or 'envy use'.
   if (fs::path const manifest{ cfg_.project_dir / "envy.lua" }; fs::exists(manifest)) {
     throw_runtime_error({ "init: ",
                           manifest,
-                          " already exists. 'envy install --sync-only' restamps its bin "
-                          "dir and .luarc.json; 'envy use' retargets its version" });
+                          " already exists; restamp with 'envy install --sync-only', "
+                          "retarget with 'envy use'" });
   }
 
   // Before creating any directories: the mirror is written verbatim into a quoted manifest
@@ -364,15 +363,11 @@ void cmd_init::execute() {
     }
   }
 
-  // one_of() vets the value at parse time; this only refuses a caller that skipped it.
-  auto const platforms{ util_parse_platforms(cfg_.platform_flag) };
-  if (!platforms) {
-    throw_runtime_error({ "init: invalid --platform '", cfg_.platform_flag, "'" });
-  }
-  for (auto const plat : *platforms) {
+  // one_of() vetted the value at parse time.
+  auto const platforms{ util_parse_platforms(cfg_.platform_flag).value() };
+  for (auto const plat : platforms) {
     bootstrap_write_script(bin_dir, plat);
-    auto const name{ (plat == platform_id::WINDOWS) ? "envy.bat" : "envy" };
-    tui::info("Created %s", (bin_dir / name).string().c_str());
+    tui::info("Created %s", bootstrap_script_path(bin_dir, plat).string().c_str());
   }
 
   write_manifest(cfg_.project_dir,
@@ -391,9 +386,11 @@ void cmd_init::execute() {
   tui::info("Next steps:");
   tui::info("  1. Edit %s to add packages",
             (cfg_.project_dir / "envy.lua").string().c_str());
-  auto const native_name{ (platform::native() == platform_id::WINDOWS) ? "envy.bat"
-                                                                       : "envy" };
-  tui::info("  2. Run %s install", (bin_dir / native_name).string().c_str());
+  auto const launcher{ std::ranges::find(platforms, platform::native()) != platforms.end()
+                           ? platform::native()
+                           : platforms.front() };  // one this init wrote
+  tui::info("  2. Run %s install",
+            bootstrap_script_path(bin_dir, launcher).string().c_str());
 }
 
 }  // namespace envy

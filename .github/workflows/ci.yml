@@ -165,7 +165,7 @@ jobs:
           ./build.sh $BUILD_ARGS
 
       # The version assert is the publish gate: an artifact that reports 0.0.0 stamps
-      # 0.0.0 into everything `deploy` writes, forever disagreeing with a stamped peer.
+      # 0.0.0 into everything `install` writes, forever disagreeing with a stamped peer.
       - name: Smoke test
         if: ${{ !matrix.sanitizer }}
         run: |
@@ -348,7 +348,7 @@ jobs:
           ./build.sh $BUILD_ARGS
 
       # The version assert is the publish gate: an artifact that reports 0.0.0 stamps
-      # 0.0.0 into everything `deploy` writes, forever disagreeing with a stamped peer.
+      # 0.0.0 into everything `install` writes, forever disagreeing with a stamped peer.
       - name: Smoke test
         run: |
           ls -al out/build/envy
@@ -527,7 +527,7 @@ jobs:
           & ./build.bat @Arguments
 
       # The version assert is the publish gate: an artifact that reports 0.0.0 stamps
-      # 0.0.0 into everything `deploy` writes, forever disagreeing with a stamped peer.
+      # 0.0.0 into everything `install` writes, forever disagreeing with a stamped peer.
       - name: Smoke test
         run: |
           dir out\build\envy.exe

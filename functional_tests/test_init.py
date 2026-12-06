@@ -43,6 +43,8 @@ class TestEnvyInit(EnvyTestCase):
             cmd.append(f"--root={kwargs['root']}")
         if (platform := kwargs.get("platform", test_config.HOST_PLATFORMS)) is not None:
             cmd.append(f"--platform={platform}")
+        if "envy_version" in kwargs:
+            cmd.append(f"--envy-version={kwargs['envy_version']}")
         if kwargs.get("pin_sums"):
             cmd.append("--pin-sums")
 
@@ -110,12 +112,17 @@ class TestEnvyInit(EnvyTestCase):
         self.assertIn("@envy version", content)
 
     def test_init_refuses_an_existing_project(self) -> None:
-        """One-shot: every flag would contradict the manifest, so touch nothing."""
+        """Refused before the re-exec, the sums fetch or any project write."""
         self._project_dir.mkdir(parents=True)
         manifest = self._project_dir / "envy.lua"
         manifest.write_text("-- Existing manifest\nPACKAGES = {}\n")
 
-        result = self._run_init(platform="windows", mirror="https://elsewhere.invalid")
+        result = self._run_init(
+            platform="windows",
+            mirror="https://elsewhere.invalid",
+            envy_version="9.9.9",
+            pin_sums=True,
+        )
         self.assertNotEqual(0, result.returncode)
         self.assertIn("already exists", result.stderr)
         self.assertIn("install --sync-only", result.stderr)
@@ -348,7 +355,7 @@ class TestEnvyInit(EnvyTestCase):
         self.assertIn('@envy root "false"', content)
 
     def test_init_requires_platform(self) -> None:
-        """No default: the OSs a project serves are the owner's call, never the host's."""
+        """--platform has no default; omitting it fails before any write."""
         result = self._run_init(platform=None)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("--platform", result.stderr)
@@ -831,7 +838,7 @@ class TestInitPathAnchoring(EnvyTestCase):
     # -- what the project does next -----------------------------------------
 
     def test_sync_from_outside_deploys_into_the_projects_bin_dir(self) -> None:
-        """End to end: init and sync both run from elsewhere, both write to proj/bin."""
+        """End to end: init and install both run from elsewhere, both write to proj/bin."""
         self.assertEqual(0, self.init(os.path.join(self.up, "proj"), "bin").returncode)
 
         spec = self.write_spec(

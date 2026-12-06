@@ -63,7 +63,7 @@ class _AnchorTestBase(EnvyTestCase):
         spec = self.write_spec(f"{name}.lua", _spec(f"local.{name}@v1", products),
                                directory=root)
         (root / "envy.lua").write_text(
-            f'-- @envy bin "{bin_value}"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
+            f'-- @envy bin "{bin_value}"\n'
             f'-- @envy deploy "true"\n'
             f'-- @envy platforms "{platforms}"\n'
             f'-- @envy version "{version}"\n'
@@ -101,8 +101,8 @@ class _AnchorTestBase(EnvyTestCase):
 
     # -- deployed script names ----------------------------------------------
     #
-    # A plain `sync` deploys the host platform only, so a test that names 'tool' finds
-    # nothing on Windows, where deploy writes 'tool.bat'.
+    # A host-platforms manifest deploys this host's scripts only, so a test that names
+    # 'tool' finds nothing on Windows, where install writes 'tool.bat'.
 
     @staticmethod
     def product_name(name: str) -> str:
@@ -222,7 +222,7 @@ class TestAnchoredCommands(_AnchorTestBase):
     def test_install_anchors_on_project(self):
         self.assert_anchored("--project", self.b, "install", expect=self.b)
 
-    def test_deploy_anchors_on_project(self):
+    def test_sync_only_anchors_on_project(self):
         self.assert_anchored("--project", self.b, "install", "--sync-only", expect=self.b)
         self.assertTrue(self.product(self.b / "tools", "tool").exists())
         self.assertFalse(self.product(self.a / "tools", "tool").exists())

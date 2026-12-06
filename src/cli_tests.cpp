@@ -1530,19 +1530,6 @@ TEST_CASE("cli_parse: cmd_run") {
   }
 }
 
-TEST_CASE("cli_parse: sync and deploy are gone; install covers both") {
-  for (char const *cmd : { "deploy", "sync" }) {
-    INFO(cmd);
-    std::vector<std::string> args{ "envy", cmd };
-    auto argv{ make_argv(args) };
-
-    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-
-    CHECK_FALSE(parsed.cmd_cfg.has_value());
-    CHECK_FALSE(parsed.cli_output.empty());
-  }
-}
-
 TEST_CASE("cli_parse: cmd_init --platform") {
   SUBCASE("required: no default, the host included") {
     std::vector<std::string> args{ "envy", "init", "/tmp/proj", "/tmp/bin" };
@@ -3172,12 +3159,12 @@ TEST_CASE("cli_parse: options that need a value must get one") {
   rejects({ "envy", "--project" });
   rejects({ "envy", "package", "a", "--manifest" });
   rejects({ "envy", "install", "--manifest" });
-  rejects({ "envy", "init", "a", "b", "--platform" });
+  rejects({ "envy", "init", "a", "b", "--platform", "all", "--mirror" });
   rejects({ "envy", "init", "a", "b", "--platform", "all", "--deploy" });
   rejects({ "envy", "merge-depot", kOtherFile, "--retain" });
   SUBCASE("an empty '=' value counts as no value at all") {
     rejects({ "envy", "install", "--manifest=" });
-    rejects({ "envy", "init", "a", "b", "--platform=" });
+    rejects({ "envy", "init", "a", "b", "--platform", "all", "--mirror=" });
   }
   SUBCASE("an empty argument is a value, and validators still see it") {
     rejects({ "envy", "init", "a", "b", "--platform", "" });

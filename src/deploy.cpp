@@ -13,9 +13,9 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace envy {
 
@@ -39,20 +39,6 @@ void replace_all(std::string &s, std::string_view from, std::string_view to) {
     s.replace(pos, from.length(), to);
     pos += to.length();
   }
-}
-
-std::string read_file_content(fs::path const &path) {
-  if (!fs::exists(path)) { return {}; }
-  std::ifstream in{ path, std::ios::binary };
-  if (!in) { return {}; }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
-
-bool has_envy_marker(fs::path const &path) {
-  std::string const content{ read_file_content(path) };
-  return content.find("envy-managed") != std::string::npos;
 }
 
 bool declares(std::vector<platform_id> const &platforms, platform_id plat) {
@@ -134,29 +120,19 @@ void deploy_verify_bin_dir(fs::path const &bin_dir,
         "       '@envy root \"false\"'." });
 }
 
-void deploy_product_scripts(fs::path const &bin_dir,
-                            std::vector<product_info> const &products,
-                            bool strict,
-                            std::vector<platform_id> const &platforms,
-                            bool prune) {
-  // An undeclared platform's script is stale whatever the graph; any other only when the
-  // whole graph is here to say no product names it.
-  auto const stale = [&](std::string const &name, platform_id plat) {
-    if (!declares(platforms, plat)) { return true; }
-    if (!prune) { return false; }
-    for (auto const &p : products) {
-      if (p.product_name == name && p.script &&
-          util_platform_matches_platform_id(p.platforms, plat)) {
-        return false;
-      }
-    }
-    return true;
-  };
+namespace {
 
-  size_t created{ 0 };
-  size_t updated{ 0 };
-  size_t unchanged{ 0 };
+struct script_counts {
+  size_t created{};
+  size_t updated{};
+  size_t unchanged{};
+};
 
+script_counts write_product_scripts(fs::path const &bin_dir,
+                                    std::vector<product_info> const &products,
+                                    bool strict,
+                                    std::vector<platform_id> const &platforms) {
+  script_counts counts;
   for (auto const &product : products) {
     if (!product.script) { continue; }
     for (auto const plat : platforms) {
@@ -165,7 +141,7 @@ void deploy_product_scripts(fs::path const &bin_dir,
         product_script_path(bin_dir, product.product_name, plat)
       };
 
-      if (fs::exists(script_path) && !has_envy_marker(script_path)) {
+      if (fs::exists(script_path) && !bootstrap_is_envy_managed(script_path)) {
         if (strict) {
           throw_runtime_error(
               { "deploy: file '",
@@ -181,17 +157,17 @@ void deploy_product_scripts(fs::path const &bin_dir,
         switch (util_write_script(script_path,
                                   deploy_stamp_product_script(product.product_name, plat),
                                   plat)) {
-          case script_write::UNCHANGED: ++unchanged; return "unchanged";
+          case script_write::UNCHANGED: ++counts.unchanged; return "unchanged";
           case script_write::CREATED:
-            ++created;
+            ++counts.created;
             tui::debug("Created product script: %s", script_path.string().c_str());
             return "created";
           case script_write::UPDATED:
-            ++updated;
+            ++counts.updated;
             tui::debug("Updated product script: %s", script_path.string().c_str());
             return "updated";
         }
-        throw std::logic_error("unhandled script_write in deploy_product_scripts");
+        throw std::logic_error("unhandled script_write in write_product_scripts");
       }() };
       ENVY_TRACE(deploy_script,
                  "",
@@ -200,67 +176,92 @@ void deploy_product_scripts(fs::path const &bin_dir,
                  .action = action);
     }
   }
-
-  size_t removed{ 0 };
-  std::error_code ec;
-  for (auto const &entry : fs::directory_iterator(bin_dir, ec)) {
-    if (!entry.is_regular_file()) { continue; }
-
-    std::string filename{ entry.path().filename().string() };
-    if (filename == "envy" || filename == "envy.bat") { continue; }
-
-    bool const is_batch{ filename.size() > 4 &&
-                         filename.substr(filename.size() - 4) == ".bat" };
-    std::string const product_name{ is_batch ? filename.substr(0, filename.size() - 4)
-                                             : filename };
-    platform_id const file_plat{ is_batch ? platform_id::WINDOWS : platform_id::POSIX };
-
-    if (stale(product_name, file_plat) && has_envy_marker(entry.path())) {
-      std::error_code rm_ec;
-      fs::remove(entry.path(), rm_ec);
-      if (rm_ec) {
-        tui::warn("Failed to remove obsolete script %s: %s",
-                  entry.path().string().c_str(),
-                  rm_ec.message().c_str());
-      } else {
-        ++removed;
-        tui::debug("Removed obsolete product script: %s", entry.path().string().c_str());
-        ENVY_TRACE(deploy_script,
-                   "",
-                   .product = product_name,
-                   .platform = file_plat == platform_id::WINDOWS ? "windows" : "posix",
-                   .action = "removed");
-      }
-    }
-  }
-
-  if (ec) {
-    tui::warn("Failed to iterate bin directory %s: %s",
-              bin_dir.string().c_str(),
-              ec.message().c_str());
-    return;
-  }
-
-  if (created > 0 || updated > 0 || removed > 0) {
-    size_t const script_count{ created + updated + unchanged };
-    tui::info(
-        "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
-        "removed)",
-        script_count,
-        created,
-        updated,
-        unchanged,
-        removed);
-  }
+  return counts;
 }
 
-std::vector<platform_id> deploy_platforms(envy_meta const &meta, std::string_view cmd) {
-  if (meta.platforms) { return *meta.platforms; }
-  throw_runtime_error({ cmd,
-                        ": manifest missing '@envy platforms' directive (required for ",
-                        cmd,
-                        "); declare the OSs its bin dir serves: "
-                        "'-- @envy platforms \"all\"' (or \"posix\", \"windows\")" });
+// Deletes envy's launcher and scripts for undeclared platforms and, with `prune`, scripts
+// no product names. Returns the product scripts removed.
+size_t remove_stale_scripts(fs::path const &bin_dir,
+                            std::vector<product_info> const &products,
+                            std::vector<platform_id> const &platforms,
+                            bool prune) {
+  auto const named{ [&](std::string_view name, platform_id plat) {
+    return std::ranges::any_of(products, [&](product_info const &p) {
+      return p.product_name == name && p.script &&
+             util_platform_matches_platform_id(p.platforms, plat);
+    });
+  } };
+
+  struct stale_file {
+    fs::path path;
+    std::string product;  // empty for a launcher
+    platform_id plat;
+  };
+
+  // Collected first: deleting entries mid-iteration can skip others.
+  std::vector<stale_file> const stale{ [&] {
+    std::vector<stale_file> found;
+    std::error_code ec;
+    for (fs::directory_iterator it{ bin_dir, ec }, end; !ec && it != end;
+         it.increment(ec)) {
+      std::string const name{ it->path().filename().string() };
+      std::error_code type_ec;
+      if (!it->is_regular_file(type_ec) || name.starts_with(kUtilTempPrefix)) { continue; }
+
+      bool const bat{ name.size() > 4 && name.ends_with(".bat") };
+      platform_id const plat{ bat ? platform_id::WINDOWS : platform_id::POSIX };
+      std::string const product{ bat ? name.substr(0, name.size() - 4) : name };
+      bool const launcher{ product == "envy" };
+      if ((!declares(platforms, plat) || (prune && !launcher && !named(product, plat))) &&
+          bootstrap_is_envy_managed(it->path())) {
+        found.push_back({ it->path(), launcher ? std::string{} : product, plat });
+      }
+    }
+    if (ec) {
+      tui::warn("Failed to iterate bin directory %s: %s",
+                bin_dir.string().c_str(),
+                ec.message().c_str());
+    }
+    return found;
+  }() };
+
+  size_t removed{ 0 };
+  for (auto const &f : stale) {
+    std::error_code ec;
+    fs::remove(f.path, ec);
+    if (ec) {
+      tui::warn("Failed to remove obsolete script %s: %s",
+                f.path.string().c_str(),
+                ec.message().c_str());
+    } else if (f.product.empty()) {
+      tui::info("Removed %s: its platform is not in '@envy platforms'",
+                f.path.string().c_str());
+    } else {
+      ++removed;
+      tui::debug("Removed obsolete product script: %s", f.path.string().c_str());
+      ENVY_TRACE(deploy_script,
+                 "",
+                 .product = f.product,
+                 .platform = f.plat == platform_id::WINDOWS ? "windows" : "posix",
+                 .action = "removed");
+    }
+  }
+  return removed;
+}
+
+}  // namespace
+
+std::vector<platform_id> deploy_platforms(envy_meta const &meta) {
+  if (!meta.platforms) {
+    throw_runtime_error({ "manifest lacks '@envy platforms'; declare the OSs its bin dir "
+                          "serves: '-- @envy platforms \"all\"' (or \"posix\", "
+                          "\"windows\")" });
+  }
+  if (auto platforms{ util_parse_platforms(*meta.platforms) }) { return *platforms; }
+  throw_runtime_error({ "'@envy platforms' must be \"posix\", \"windows\" or \"all\", "
+                        "got: '",
+                        *meta.platforms,
+                        "'" });
 }
 
 void deploy_finalize(std::filesystem::path const &bin_dir,
@@ -270,10 +271,6 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::filesystem::path const &manifest_path,
                      envy_meta const &meta,
                      bool prune) {
-  // Before anything is written: the launcher deployed here injects --project with this
-  // directory, so a bin dir that resolves elsewhere poisons every script in it.
-  deploy_verify_bin_dir(bin_dir, manifest_path, meta);
-
   // The launcher stamped below hands the binary options only its own generation accepts,
   // and it execs whatever the manifest pins -- so stamping from a build the manifest does
   // not name leaves every './bin/envy' failing on an unrecognized option. Reachable only
@@ -283,28 +280,38 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
     tui::warn(
         "deploy: bin scripts stamped from envy %s, but %s pins %s -- './bin/envy' "
         "execs %s, which can reject options these scripts pass. Retarget the pin "
-        "with 'envy use', or restamp with 'install --sync-only' as the pinned release",
+        "with 'envy use', or restamp with 'envy install --sync-only' as the pinned "
+        "release",
         std::string{ reexec_self_version() }.c_str(),
         manifest_path.filename().string().c_str(),
         meta.version->c_str(),
         meta.version->c_str());
   }
 
-  for (auto const plat : { platform_id::POSIX, platform_id::WINDOWS }) {
-    if (!declares(platforms, plat)) {
-      if (bootstrap_remove_script(bin_dir, plat)) {
-        tui::info("Removed bootstrap script for undeclared platform");
-      }
-    } else if (bootstrap_write_script(bin_dir, plat)) {
-      tui::info("Updated bootstrap script");
-    }
+  for (auto const plat : platforms) {
+    if (bootstrap_write_script(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
   }
 
-  if (meta.deploy.has_value() && *meta.deploy) {
-    deploy_product_scripts(bin_dir, products, strict, platforms, prune);
-  } else {
+  bool const deploy{ meta.deploy.value_or(false) };
+  auto const counts{ deploy ? write_product_scripts(bin_dir, products, strict, platforms)
+                            : script_counts{} };
+  // Deletions last, so a refusal above (a user's launcher, --strict) deletes nothing.
+  size_t const removed{
+    remove_stale_scripts(bin_dir, products, platforms, deploy && prune)
+  };
+
+  if (!deploy) {
     tui::warn("deployment is disabled in %s", manifest_path.string().c_str());
     tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
+  } else if (counts.created > 0 || counts.updated > 0 || removed > 0) {
+    tui::info(
+        "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
+        "removed)",
+        counts.created + counts.updated + counts.unchanged,
+        counts.created,
+        counts.updated,
+        counts.unchanged,
+        removed);
   }
 }
 

@@ -153,7 +153,7 @@ class _ProductRunBase(EnvyTestCase):
             "PACKAGES = {\n" + "".join(f"  {p},\n" for p in packages) + "}\n",
             encoding="utf-8",
         )
-        # deploy, not sync: the wrappers without the installs, which tests do themselves
+        # --sync-only: the wrappers without the installs, which tests do themselves
         run = self.run_envy("install", "--sync-only", "--manifest", root / "envy.lua", env=self.env)
         self.assertEqual(0, run.returncode, run.stderr)
         return root

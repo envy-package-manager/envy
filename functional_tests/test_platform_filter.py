@@ -1,8 +1,8 @@
 """Functional tests for platform-based package filtering.
 
 Verifies that packages with non-matching platform constraints are skipped
-by install/sync (run_full), that explicit queries for mismatched platforms
-error, and that deploy (resolve_graph only) still sees all packages.
+by install (run_full), that explicit queries for mismatched platforms
+error, and that install --sync-only (resolve_graph only) still sees all packages.
 """
 
 import hashlib
@@ -346,15 +346,15 @@ PACKAGES = {{
 
 
 # =========================================================================
-# sync: bulk platform filtering
+# install with deployment on: bulk platform filtering
 # =========================================================================
 
 
-class TestSyncPlatformFilter(PlatformFilterBase):
-    """envy sync filters non-host packages from the build pipeline."""
+class TestDeployOnInstallPlatformFilter(PlatformFilterBase):
+    """With deployment on, install resolves non-host packages for scripts, never installs them."""
 
     def test_non_host_package_skipped(self):
-        """Non-host package: sync succeeds, nothing installed."""
+        """Non-host package: install succeeds, nothing installed."""
         spec_path = self.write_spec("cached", SPEC_CACHE_MANAGED)
         manifest = self.create_manifest(
             f"""
@@ -371,7 +371,7 @@ PACKAGES = {{
         self.assertFalse(pkg_dir.exists(), "Non-host package should not be installed")
 
     def test_mixed_packages_only_host_installed(self):
-        """Sync with mixed platforms installs only host packages."""
+        """Install with mixed platforms installs only host packages."""
         host_path = self.write_spec("cached", SPEC_CACHE_MANAGED)
 
         non_host_spec = SPEC_CACHE_MANAGED.replace(
@@ -399,30 +399,6 @@ PACKAGES = {{
         self.assertFalse(
             (self.cache_root / "packages" / "local.other@v1").exists(),
         )
-
-
-# =========================================================================
-# sync: explicit query errors on platform mismatch
-# =========================================================================
-
-
-class TestSyncExplicitQueryPlatformError(PlatformFilterBase):
-    """envy sync <query> errors when the queried package is non-host."""
-
-    def test_explicit_query_non_host_errors(self):
-        spec_path = self.write_spec("cached", SPEC_CACHE_MANAGED)
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.cached@v1", source = "{spec_path}",
-       platforms = {{ "{_non_host_platform()}" }} }},
-}}
-""",
-            deploy=True,
-        )
-        result = self.run_cmd("install", manifest, args=["local.cached@v1"])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not available on this platform", result.stderr)
 
 
 # =========================================================================
@@ -476,11 +452,11 @@ PACKAGES = {{
 # =========================================================================
 
 
-class TestDeploySeesAllPlatforms(PlatformFilterBase):
-    """envy deploy resolves non-host packages for cross-platform script gen."""
+class TestSyncOnlySeesAllPlatforms(PlatformFilterBase):
+    """--sync-only resolves non-host packages for cross-platform script gen."""
 
-    def test_deploy_resolves_non_host_package(self):
-        """deploy with platforms "all" generates scripts for non-host packages."""
+    def test_sync_only_resolves_non_host_package(self):
+        """--sync-only with platforms "all" stamps scripts for non-host packages."""
         spec_path = self.write_spec("withtool", SPEC_WITH_PRODUCT)
         manifest = self.create_manifest(
             f"""
@@ -496,11 +472,8 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        # Non-host package's product should have a POSIX script
-        # (the product generation respects resolved_platforms, but the package
-        # must be in the graph for this to happen)
-        # The product comes from a non-host package so posix or windows
-        # depending on the mapping. Just verify deploy completed.
+        script = "tool.bat" if _non_host_platform() == "windows" else "tool"
+        self.assertTrue((bin_dir / script).exists(), "non-host product got no script")
 
 
 # =========================================================================
@@ -678,40 +651,6 @@ PACKAGES = {{
         self.assertTrue((self.cache_root / "packages" / "local.cached@v1").exists())
         self.assertFalse((self.cache_root / "packages" / "local.b@v1").exists())
 
-    def test_install_then_sync_consistent(self):
-        """install and sync agree on what gets installed for platform-constrained packages."""
-        host_path = self.write_spec("cached", SPEC_CACHE_MANAGED)
-
-        non_host_spec = SPEC_CACHE_MANAGED.replace(
-            'IDENTITY = "local.cached@v1"', 'IDENTITY = "local.other@v1"'
-        )
-        non_host_path = self.write_spec("other", non_host_spec)
-
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.cached@v1", source = "{host_path}",
-       platforms = {{ "{_host_platform()}" }} }},
-    {{ spec = "local.other@v1", source = "{non_host_path}",
-       platforms = {{ "{_non_host_platform()}" }} }},
-}}
-""",
-            deploy=True,
-        )
-
-        # install
-        result_install = self.run_cmd("install", manifest)
-        self.assertEqual(
-            result_install.returncode, 0, f"stderr: {result_install.stderr}"
-        )
-        self.assertTrue((self.cache_root / "packages" / "local.cached@v1").exists())
-        self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
-
-        # sync on same manifest should also succeed and not install the non-host package
-        result_sync = self.run_cmd("install", manifest)
-        self.assertEqual(result_sync.returncode, 0, f"stderr: {result_sync.stderr}")
-        self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
-
     def test_empty_manifest_succeeds(self):
         """Empty manifest with no packages succeeds."""
         manifest = self.create_manifest("PACKAGES = {}")
@@ -727,7 +666,7 @@ PACKAGES = {{
 class TestProductPlatformFilter(PlatformFilterBase):
     """Per-product platforms field controls which scripts are generated."""
 
-    def _run_deploy(self, manifest: Path, platforms: str = "all"):
+    def _run_sync_only(self, manifest: Path, platforms: str = "all"):
         test_config.set_manifest_platforms(manifest, platforms)
         cmd = [
             str(self.envy),
@@ -752,7 +691,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -776,7 +715,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -800,7 +739,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -829,7 +768,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -844,7 +783,7 @@ PACKAGES = {{
         # Byte-stable across runs: a writer that compares LF content against the CRLF on
         # disk churns the file every deploy and never reports it unchanged.
         before = {p.name: p.read_bytes() for p in scripts}
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         after = {p.name: p.read_bytes() for p in bin_dir.iterdir() if p.is_file()}
         self.assertEqual(before, after)
@@ -861,7 +800,7 @@ PACKAGES = {{
             deploy=True,
         )
         # Deploy once
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -869,7 +808,7 @@ PACKAGES = {{
         self.assertTrue((bin_dir / "win_only.bat").exists())
 
         # Deploy again — cleanup should NOT remove the other-platform scripts
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         self.assertTrue(
@@ -902,7 +841,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self._run_deploy(manifest)
+        result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"

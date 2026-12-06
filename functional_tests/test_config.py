@@ -167,18 +167,18 @@ def popen_on_controlling_tty(cmd, tty: int, **kwargs) -> subprocess.Popen:
     )
 
 
-# '@envy platforms' for this host: what a test that doesn't care which OSs it serves declares.
+# This host's '@envy platforms' value, for tests indifferent to which OSs they serve.
 HOST_PLATFORMS = "windows" if sys.platform == "win32" else "posix"
 
-# Required manifest header: sync and deploy refuse a bin dir without declared platforms.
+# Required manifest header: install refuses to stamp a bin dir without '@envy platforms'.
 MANIFEST_HEADER = f'-- @envy bin "envy-bin"\n-- @envy platforms "{HOST_PLATFORMS}"\n'
 
-# Manifest header with deployment enabled (for sync tests)
+# Manifest header with deployment enabled (for bin-dir tests)
 MANIFEST_HEADER_DEPLOY = MANIFEST_HEADER + '-- @envy deploy "true"\n'
 
 
 def set_manifest_platforms(manifest: Path, platforms: str) -> None:
-    """Rewrite a manifest's '@envy platforms' in place: the project now declares these."""
+    """Replace the manifest's single '@envy platforms' line with `platforms`."""
     lines = manifest.read_text(encoding="utf-8").splitlines(keepends=True)
     hits = [i for i, l in enumerate(lines) if l.startswith("-- @envy platforms ")]
     assert len(hits) == 1, f"{manifest} declares platforms {len(hits)} times"

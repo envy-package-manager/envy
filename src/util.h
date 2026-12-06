@@ -219,6 +219,12 @@ file_ptr_t util_open_file(std::filesystem::path const &path, char const *mode);
 // Throws std::runtime_error if file cannot be opened or read.
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path);
 
+// A file's bytes as text; empty when it is absent or unreadable.
+std::string util_read_file_or_empty(std::filesystem::path const &path);
+
+// Names util_write_file's temp files, which sit beside the target until renamed over it.
+inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };
+
 // How util_write_file sets a file's POSIX mode before it appears (no-op on Windows).
 enum class util_file_mode { DEFAULT, EXECUTABLE, OWNER_ONLY };  // umask; +x; 0600
 

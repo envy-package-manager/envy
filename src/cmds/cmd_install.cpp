@@ -31,9 +31,8 @@ cli_cmd &cmd_install::register_cli(cli_cmd &app, cfg &c) {
   };
   sub.flag("--subproject", c.subproject, "Use nearest manifest instead of walking to root")
       .excludes(manifest_opt);
-  // A query would stamp part of the bin dir, and only the whole graph knows what is stale.
   sub.flag("--sync-only", c.sync_only, "Stamp the bin dir; install nothing")
-      .excludes(queries);
+      .excludes(queries);  // pruning stale scripts needs the whole graph
   sub.flag("--strict", c.strict, "Error on non-envy-managed product script conflicts");
   sub.flag("--ignore-depot", c.ignore_depot, "Ignore package depot; rebuild from source")
       .envname("ENVY_IGNORE_DEPOT");
@@ -52,70 +51,65 @@ void cmd_install::execute() {
                                    subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
-  // The bin dir this run stamps: always under --sync-only, else only with '@envy deploy'.
   fs::path const manifest_dir{ m->manifest_path.parent_path() };
-  auto const bin_dir{ [&]() -> std::optional<fs::path> {
-    if (!m->meta.bin) {
-      if (cfg_.sync_only) {
-        throw_runtime_error({ "install: --sync-only needs an '@envy bin' directive" });
-      }
-      return std::nullopt;
-    }
-    if (!cfg_.sync_only && !m->meta.deploy.value_or(false)) { return std::nullopt; }
-    return manifest_dir / *m->meta.bin;
-  }() };
+  fs::path const bin_dir{ manifest_dir / *m->meta.bin };  // manifest::load requires it
+  bool const stamp{ cfg_.sync_only || m->meta.deploy.value_or(false) };
 
-  // Before any package runs, so a manifest missing it fails having changed nothing.
-  auto const platforms{ bin_dir ? deploy_platforms(m->meta, "install")
-                                : std::vector<platform_id>{} };
+  // Before any package runs: a bad declaration or layout fails with nothing installed.
+  auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
+  if (stamp) {
+    std::error_code ec;
+    fs::create_directories(bin_dir, ec);
+    if (ec) {
+      throw_runtime_error(
+          { "install: failed to create bin directory ", bin_dir, ": ", ec.message() });
+    }
+    deploy_verify_bin_dir(bin_dir, m->manifest_path, m->meta);
+  }
 
   auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "install") };
-  // An empty manifest still owns its bin dir: launchers, .luarc.json, stale scripts.
-  if (targets.empty() && !bin_dir) { return; }
+  if (targets.empty() && !stamp) { return; }  // an empty manifest's bin dir still stamps
 
   engine eng{ *c, m.get() };
   if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
 
-  bool const whole{ cfg_.queries.empty() };  // only the whole graph knows what is stale
   if (cfg_.sync_only) {
-    eng.resolve_graph(targets);  // no payload phase runs, so every platform's resolves
+    eng.resolve_graph(targets);  // no payload phase, so every platform's packages resolve
   } else if (!targets.empty()) {
-    eng.set_vendor_plan(m->resolve_vendor_plan());  // before the run: fail, copy nothing
-    eng.run_full(targets);  // host packages only; throws on any failure
+    eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
+    eng.run_full(targets);  // host packages only; throws on failure
 
     // Activation keeps state under the top project; the report reads this host's graph.
-    if (whole && !cfg_.manifest_path && !cfg_.subproject) {
+    if (cfg_.queries.empty() && !cfg_.manifest_path && !cfg_.subproject) {
       pkg_state_report_unused(eng, *m);
     }
 
-    // Other platforms' packages still own scripts here: resolve them, or a whole run
-    // would prune a linux-only tool's script on macOS.
-    if (bin_dir && whole) {
+    // Other platforms' packages have scripts here too (a query names host packages only).
+    if (stamp) {
       auto const host{ engine_filter_host_platform(targets) };
-      std::vector<pkg_cfg const *> other;
-      std::ranges::copy_if(targets, std::back_inserter(other), [&](auto const *t) {
-        return std::ranges::find(host, t) == host.end();
-      });
+      auto const other{ [&] {
+        std::vector<pkg_cfg const *> v;
+        std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
+          return std::ranges::find(host, t) == host.end();
+        });
+        return v;
+      }() };
       if (!other.empty()) { eng.resolve_graph(other); }
     }
   }
 
-  if (!bin_dir) { return; }
+  if (!stamp) { return; }
 
   update_luarc_types_path(manifest_dir, m->meta);
-  std::error_code ec;
-  fs::create_directories(*bin_dir, ec);
-  if (ec) {
-    throw_runtime_error(
-        { "install: failed to create bin directory ", *bin_dir, ": ", ec.message() });
-  }
-  deploy_finalize(*bin_dir,
+  // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
+  bool const prune{ cfg_.queries.empty() && m->manifest_path.filename() == "envy.lua" };
+  deploy_finalize(bin_dir,
                   eng.collect_all_products(),
                   platforms,
                   cfg_.strict,
                   m->manifest_path,
                   m->meta,
-                  whole);
+                  prune);
 }
 
 }  // namespace envy

@@ -16,7 +16,7 @@ PRODUCTS = {                        -- or function(options) returning the same t
 ```
 
 Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces — they become
-deployed script names. Values are non-empty, and for a cache-managed spec must be a
+deployed script names, so a scripted one may not end in `.bat` (another key's Windows script). Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:

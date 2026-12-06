@@ -7,8 +7,6 @@
 
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -54,24 +52,14 @@ std::string stamp_bootstrap(platform_id platform) {
   return result;  // LF as embedded; util_write_script owns the newline policy
 }
 
-std::string read_file_content(fs::path const &path) {
-  if (!fs::exists(path)) { return {}; }
-  std::ifstream in{ path, std::ios::binary };
-  if (!in) { return {}; }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
+}  // namespace
 
 fs::path bootstrap_script_path(fs::path const &bin_dir, platform_id platform) {
   return (platform == platform_id::WINDOWS) ? bin_dir / "envy.bat" : bin_dir / "envy";
 }
 
-}  // namespace
-
 bool bootstrap_is_envy_managed(fs::path const &path) {
-  std::string const content{ read_file_content(path) };
-  return content.find(kEnvyManagedMarker) != std::string::npos;
+  return util_read_file_or_empty(path).find(kEnvyManagedMarker) != std::string::npos;
 }
 
 bool bootstrap_write_script(fs::path const &bin_dir, platform_id platform) {
@@ -87,20 +75,6 @@ bool bootstrap_write_script(fs::path const &bin_dir, platform_id platform) {
 
   return util_write_script(script_path, stamp_bootstrap(platform), platform) !=
          script_write::UNCHANGED;
-}
-
-bool bootstrap_remove_script(fs::path const &bin_dir, platform_id platform) {
-  fs::path const script_path{ bootstrap_script_path(bin_dir, platform) };
-  if (!bootstrap_is_envy_managed(script_path)) { return false; }  // absent reads as ""
-
-  std::error_code ec;
-  fs::remove(script_path, ec);
-  if (ec) {
-    throw_system_error(ec.value(),
-                       ec.category(),
-                       { "bootstrap: failed to remove ", script_path });
-  }
-  return true;
 }
 
 }  // namespace envy
