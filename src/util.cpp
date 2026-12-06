@@ -718,8 +718,7 @@ void scoped_path_cleanup::reset(std::filesystem::path path) {
 
 void scoped_path_cleanup::cleanup() {
   if (path_.empty()) { return; }
-  std::error_code ec;
-  std::filesystem::remove(path_, ec);
+  static_cast<void>(platform::remove_all_with_retry(path_));  // a file or a whole tree
   path_.clear();
 }
 

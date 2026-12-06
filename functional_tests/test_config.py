@@ -1,5 +1,6 @@
 """Shared configuration for functional tests."""
 
+import atexit
 import os
 import shlex
 import shutil
@@ -8,10 +9,67 @@ import socketserver
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+
+def rmtree(path: Path) -> None:
+    """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine."""
+
+    def retry_writable(fn, failed, _exc):
+        for p in (os.path.dirname(failed), failed):
+            try:
+                os.chmod(p, stat.S_IRWXU)
+            except OSError:
+                pass
+        try:
+            fn(failed)
+        except FileNotFoundError:
+            pass
+
+    if os.path.lexists(path):
+        shutil.rmtree(path, onexc=retry_writable)
+
+
+_RUN_ROOT_PREFIX = "envy-ft-"
+
+
+def _run_root_is_live(root: Path) -> bool:
+    """Whether the run that made `root` may still be using it."""
+    try:
+        pid = int(root.name[len(_RUN_ROOT_PREFIX):].split("-", 1)[0])
+    except ValueError:
+        return True  # not a name this module wrote
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":  # no cheap liveness probe: os.kill would terminate it
+        return time.time() - root.stat().st_mtime < 12 * 3600
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _contain_temp() -> Path:
+    """One temp root per run, for Python and every child: envy's own downloads (the
+    launcher's, re-exec's) land there too. Removed at exit; a killed run's, next run."""
+    for stale in Path(tempfile.gettempdir()).glob(f"{_RUN_ROOT_PREFIX}*"):
+        if not _run_root_is_live(stale):
+            rmtree(stale)
+    root = Path(tempfile.mkdtemp(prefix=f"{_RUN_ROOT_PREFIX}{os.getpid()}-"))
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        os.environ[var] = str(root)
+    tempfile.tempdir = str(root)
+    atexit.register(rmtree, root)
+    return root
+
+
+RUN_TEMP_ROOT = _contain_temp()
 
 # Subprocess text mode kwargs - use UTF-8 to avoid cp1252 decode errors on Windows
 SUBPROCESS_TEXT_MODE = {"text": True, "encoding": "utf-8", "errors": "replace"}

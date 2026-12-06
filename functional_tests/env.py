@@ -24,7 +24,6 @@ manifest strings); this builds the environment on top of it.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -145,7 +144,7 @@ class EnvyTestCase(unittest.TestCase):
     def make_temp_dir(self, label: str = "dir") -> Path:
         """A temp directory removed when the test ends, however it ends."""
         path = Path(tempfile.mkdtemp(prefix=f"envy-test-{label}-"))
-        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        self.addCleanup(test_config.rmtree, path)
         return path
 
     @staticmethod

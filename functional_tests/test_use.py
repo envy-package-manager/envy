@@ -10,6 +10,7 @@ import hashlib
 import unittest
 from pathlib import Path
 
+from . import test_config
 from .env import EnvyTestCase
 
 _STALE_PIN = "0" * 64
@@ -45,6 +46,15 @@ class UseTests(EnvyTestCase):
         return self.run_envy("use", "0.1.6", "--manifest", manifest, *extra, **kwargs)
 
     # -- the happy paths ----------------------------------------------------
+
+    def test_leaves_nothing_in_temp(self):
+        """The SHA256SUMS download dir goes with the run, file and all."""
+        tmp = self.make_temp_dir("tmp")
+        path = self.manifest('-- @envy version "0.1.5"\n')
+        run = self.use(path, "--mirror", self.mirror_url,
+                       env={**test_config.get_test_env(), "TMPDIR": str(tmp)})
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], [p.name for p in tmp.iterdir()])
 
     def test_retargets_an_unpinned_manifest(self):
         path = self.manifest('-- @envy version "0.1.5"\n')

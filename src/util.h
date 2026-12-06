@@ -359,6 +359,7 @@ struct parsed_archive_filename {
 // Returns nullopt on invalid format.
 std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_view stem);
 
+// Removes a file or directory tree when destroyed; best effort, errors ignored.
 class scoped_path_cleanup : public unmovable {
  public:
   explicit scoped_path_cleanup(std::filesystem::path path);
