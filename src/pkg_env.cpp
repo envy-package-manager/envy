@@ -106,8 +106,9 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
 
   // Product scripts land behind every ENV edit below: a provider's own PATH wins. Not for
   // bootstrap members: they build mid-resolution, which a script's resolve would await.
-  bool const bootstrap{ std::ranges::any_of(
-      kAllClosures, [&](pkg_closure k) { return p->in_closure(k); }) };
+  bool const bootstrap{ std::ranges::any_of(kAllClosures, [&](pkg_closure k) {
+    return p->in_closure(k);
+  }) };
   std::filesystem::path const bin{ bootstrap ? std::filesystem::path{}
                                              : product_bin_dir(p, true) };
   if (!bin.empty()) {
