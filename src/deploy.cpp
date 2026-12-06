@@ -253,15 +253,17 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
 
 std::vector<platform_id> deploy_platforms(envy_meta const &meta) {
   if (!meta.platforms) {
-    throw_runtime_error({ "manifest lacks '@envy platforms'; declare the OSs its bin dir "
-                          "serves: '-- @envy platforms \"all\"' (or \"posix\", "
-                          "\"windows\")" });
+    throw_runtime_error(
+        { "manifest lacks '@envy platforms'; declare the OSs its bin dir "
+          "serves: '-- @envy platforms \"all\"' (or \"posix\", "
+          "\"windows\")" });
   }
   if (auto platforms{ util_parse_platforms(*meta.platforms) }) { return *platforms; }
-  throw_runtime_error({ "'@envy platforms' must be \"posix\", \"windows\" or \"all\", "
-                        "got: '",
-                        *meta.platforms,
-                        "'" });
+  throw_runtime_error(
+      { "'@envy platforms' must be \"posix\", \"windows\" or \"all\", "
+        "got: '",
+        *meta.platforms,
+        "'" });
 }
 
 void deploy_finalize(std::filesystem::path const &bin_dir,
