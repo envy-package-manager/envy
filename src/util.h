@@ -222,6 +222,9 @@ std::vector<unsigned char> util_load_file(std::filesystem::path const &path);
 // A file's bytes as text; empty when it is absent or unreadable.
 std::string util_read_file_or_empty(std::filesystem::path const &path);
 
+// ASCII case-insensitive equality: Windows file names, and macOS's by default.
+bool util_iequals_ascii(std::string_view a, std::string_view b);
+
 // Names util_write_file's temp files, which sit beside the target until renamed over it.
 inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };
 

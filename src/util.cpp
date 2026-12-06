@@ -140,6 +140,13 @@ file_ptr_t util_open_file(std::filesystem::path const &path, char const *mode) {
 #endif
 }
 
+bool util_iequals_ascii(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) {
+    return std::tolower(static_cast<unsigned char>(x)) ==
+           std::tolower(static_cast<unsigned char>(y));
+  });
+}
+
 std::string util_read_file_or_empty(std::filesystem::path const &path) {
   std::ifstream in{ path, std::ios::binary };
   if (!in) { return {}; }
@@ -678,14 +685,13 @@ script_write util_write_script(std::filesystem::path const &path,
   util_apply_script_eol(content, plat);
 
   auto const existing{ util_read_file_or_empty(path) };
-  // Same bytes, no +x: a POSIX script committed from Windows. Mode bits, not access(2),
-  // which a deny ACL or noexec mount fails on every run.
+  // Same bytes, no owner +x: a POSIX script committed from Windows. Mode bits, not
+  // access(2), which a deny ACL or noexec mount fails on every run.
   auto const has_exec_bit{ [&] {
     namespace fs = std::filesystem;
     std::error_code ec;
     auto const perms{ fs::status(path, ec).permissions() };
-    auto const x{ fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec };
-    return !ec && (perms & x) != fs::perms::none;
+    return !ec && (perms & fs::perms::owner_exec) != fs::perms::none;
   } };
   if (existing == content && (plat == platform_id::WINDOWS || has_exec_bit())) {
     return script_write::UNCHANGED;

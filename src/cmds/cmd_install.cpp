@@ -31,7 +31,7 @@ cli_cmd &cmd_install::register_cli(cli_cmd &app, cfg &c) {
   };
   sub.flag("--subproject", c.subproject, "Use nearest manifest instead of walking to root")
       .excludes(manifest_opt);
-  sub.flag("--sync-only", c.sync_only, "Stamp the bin dir; install nothing")
+  sub.flag("--sync-only", c.sync_only, "Stamp the bin dir; install only what specs need")
       .excludes(queries);  // pruning stale scripts needs the whole graph
   sub.flag("--strict", c.strict, "Error on non-envy-managed product script conflicts");
   sub.flag("--ignore-depot", c.ignore_depot, "Ignore package depot; rebuild from source")
@@ -53,7 +53,8 @@ void cmd_install::execute() {
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };
   fs::path const bin_dir{ manifest_dir / *m->meta.bin };  // manifest::load requires it
-  bool const stamp{ cfg_.sync_only || m->meta.deploy.value_or(false) };
+  bool const deploy{ m->meta.deploy.value_or(false) };
+  bool const stamp{ cfg_.sync_only || deploy };
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
   auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
@@ -74,7 +75,8 @@ void cmd_install::execute() {
   if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
 
   if (cfg_.sync_only) {
-    eng.resolve_graph(targets);  // no payload phase, so every platform's packages resolve
+    // Products feed only product scripts: deployment off, launchers need no resolve.
+    if (deploy) { eng.resolve_graph(targets); }  // spec deps run; no package installs
   } else if (!targets.empty()) {
     eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
     eng.run_full(targets);  // host packages only; throws on failure

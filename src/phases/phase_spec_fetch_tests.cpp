@@ -862,6 +862,10 @@ TEST_CASE("product name validation") {
     expect_rejected("tool.bat", "'.bat'");
     expect_rejected("tool.BAT", "'.bat'");
   }
+
+  SUBCASE("a temp-file name is never swept, so it can't be a script") {
+    expect_rejected(".envy-tmp-tool", "'.envy-tmp-'");
+  }
 }
 
 TEST_CASE("PRODUCTS table syntax") {

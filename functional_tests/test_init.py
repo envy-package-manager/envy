@@ -111,6 +111,18 @@ class TestEnvyInit(EnvyTestCase):
         content = manifest.read_text()
         self.assertIn("@envy version", content)
 
+    def test_a_failed_init_leaves_no_manifest(self) -> None:
+        """envy.lua is written last, so an init that fails can be rerun, not refused."""
+        (self._project_dir / ".git").mkdir(parents=True)
+        (self._project_dir / ".gitignore").mkdir()  # appending to it fails
+        result = self._run_init()
+        self.assertNotEqual(0, result.returncode)
+        self.assertFalse((self._project_dir / "envy.lua").exists())
+
+        (self._project_dir / ".gitignore").rmdir()
+        result = self._run_init()
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+
     def test_init_refuses_an_existing_project(self) -> None:
         """Refused before the re-exec, the sums fetch or any project write."""
         self._project_dir.mkdir(parents=True)

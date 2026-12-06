@@ -2205,7 +2205,7 @@ class TestDeclaredPlatforms(EnvyTestCase):
     def plant(self, *names: str, managed: bool = True) -> None:
         self.bin.mkdir(exist_ok=True)
         for name in names:
-            (self.bin / name).write_text("envy-managed\n" if managed else "mine\n")
+            (self.bin / name).write_text("# envy-managed\n" if managed else "mine\n")
 
     def listing(self) -> list[str]:
         return sorted(p.name for p in self.bin.iterdir())
@@ -2392,23 +2392,75 @@ class TestDeclaredPlatforms(EnvyTestCase):
 
     @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
     def test_restores_exec_bit_on_unchanged_posix_scripts(self):
-        """A POSIX script committed from Windows checks out 0644; --sync-only restores +x."""
+        """A POSIX script committed from Windows checks out 0644; --sync-only restores +x.
+        0641's other-execute bit does not let the owner run it either."""
         manifest = self.manifest("all")
-        self.assertEqual(0, self.sync_only(manifest).returncode)
-        for name in ("envy", "tool"):
-            (self.bin / name).chmod(0o644)
+        for mode in (0o644, 0o641):
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(0, self.sync_only(manifest).returncode)
+                for name in ("envy", "tool"):
+                    (self.bin / name).chmod(mode)
 
+                run = self.sync_only(manifest)
+                self.assertEqual(0, run.returncode, run.stderr)
+                for name in ("envy", "tool"):
+                    self.assertTrue(os.access(self.bin / name, os.X_OK), name)
+                actions = {
+                    (e.raw["product"], e.raw["platform"]): e.raw["action"]
+                    for e in run.events("deploy_script")
+                }
+                self.assertEqual(
+                    {("tool", "posix"): "updated", ("tool", "windows"): "unchanged"},
+                    actions,
+                )
+
+    def test_a_mention_of_the_marker_is_not_ownership(self):
+        """With '@envy bin "."' the sweep walks the project root; a file that only mentions
+        envy-managed, envy.lua included, is not a script envy wrote."""
+        manifest = self.work / "envy.lua"
+        manifest.write_text(
+            '-- @envy bin "."\n-- @envy platforms "windows"\n-- @envy deploy "false"\n'
+            "-- not envy-managed\nPACKAGES = {}\n"
+        )
+        notes = self.work / "NOTES"
+        notes.write_text("scripts here are envy-managed\n")
         run = self.sync_only(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
-        for name in ("envy", "tool"):
-            self.assertTrue(os.access(self.bin / name, os.X_OK), name)
-        actions = {
-            (e.raw["product"], e.raw["platform"]): e.raw["action"]
-            for e in run.events("deploy_script")
-        }
-        self.assertEqual(
-            {("tool", "posix"): "updated", ("tool", "windows"): "unchanged"}, actions
+        self.assertTrue(manifest.exists() and notes.exists())
+
+    def test_a_differently_cased_bat_is_still_a_windows_script(self):
+        """On a case-insensitive filesystem an unchanged 'envy.BAT' keeps its case; the
+        sweep must not read it, or 'TOOL.BAT', as a POSIX file."""
+        self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
+        if not (self.bin / "ENVY.BAT").exists():
+            self.skipTest("case-sensitive filesystem")
+        (self.bin / "envy.bat").rename(self.bin / "envy.BAT")
+        (self.bin / "tool.bat").rename(self.bin / "TOOL.BAT")
+        run = self.sync_only(self.manifest("windows"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["TOOL.BAT", "envy.BAT"], self.listing())
+
+    def test_deployment_off_sync_only_resolves_nothing(self):
+        """Launchers and .luarc.json need no product, so an unresolvable spec can't block
+        their restamp."""
+        manifest = self.manifest("posix", deploy="false")
+        manifest.write_text(
+            manifest.read_text().replace(
+                self.lua_path(self.spec), self.lua_path(self.work / "missing.lua")
+            )
         )
+        run = self.sync_only(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy"], self.listing())
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX symlinks")
+    def test_a_users_symlink_to_a_script_survives(self):
+        """Only regular files envy wrote are swept, not links to them."""
+        self.assertEqual(0, self.install(self.manifest("posix")).returncode)
+        (self.bin / "alias").symlink_to("tool")
+        run = self.install(self.manifest("posix"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["alias", "envy", "tool"], self.listing())
 
 
 if __name__ == "__main__":

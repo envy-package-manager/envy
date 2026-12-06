@@ -370,6 +370,10 @@ void cmd_init::execute() {
     tui::info("Created %s", bootstrap_script_path(bin_dir, plat).string().c_str());
   }
 
+  extract_lua_ls_types(c->root());
+  write_luarc(cfg_.project_dir, envy_meta{});
+  ensure_gitignore_entries(cfg_.project_dir);
+  // Last: a failed init leaves no envy.lua for the one-shot check to refuse a rerun on.
   write_manifest(cfg_.project_dir,
                  relative_bin,
                  cfg_.platform_flag,
@@ -377,9 +381,6 @@ void cmd_init::execute() {
                  cfg_.deploy,
                  cfg_.root,
                  sums_pin);
-  extract_lua_ls_types(c->root());
-  write_luarc(cfg_.project_dir, envy_meta{});
-  ensure_gitignore_entries(cfg_.project_dir);
 
   tui::info("");
   tui::info("Initialized envy project.");

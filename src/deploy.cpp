@@ -179,15 +179,15 @@ script_counts write_product_scripts(fs::path const &bin_dir,
   return counts;
 }
 
-// Deletes envy's launcher and scripts for undeclared platforms and, with `prune`, scripts
-// no product names. Returns the product scripts removed.
+// Deletes envy's scripts for undeclared platforms, launchers too, and with `prune` any no
+// product names; returns product scripts removed. Case-blind: NTFS's 'TOOL.BAT' is tool's.
 size_t remove_stale_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             std::vector<platform_id> const &platforms,
                             bool prune) {
   auto const named{ [&](std::string_view name, platform_id plat) {
     return std::ranges::any_of(products, [&](product_info const &p) {
-      return p.product_name == name && p.script &&
+      return util_iequals_ascii(p.product_name, name) && p.script &&
              util_platform_matches_platform_id(p.platforms, plat);
     });
   } };
@@ -205,13 +205,18 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
     for (fs::directory_iterator it{ bin_dir, ec }, end; !ec && it != end;
          it.increment(ec)) {
       std::string const name{ it->path().filename().string() };
-      std::error_code type_ec;
-      if (!it->is_regular_file(type_ec) || name.starts_with(kUtilTempPrefix)) { continue; }
+      std::error_code type_ec;  // symlink_status: a user's link to a script is not envy's
+      if (it->symlink_status(type_ec).type() != fs::file_type::regular ||
+          name.starts_with(kUtilTempPrefix)) {
+        continue;
+      }
 
-      bool const bat{ name.size() > 4 && name.ends_with(".bat") };
+      bool const bat{ name.size() > 4 &&
+                      util_iequals_ascii(std::string_view{ name }.substr(name.size() - 4),
+                                         ".bat") };
       platform_id const plat{ bat ? platform_id::WINDOWS : platform_id::POSIX };
       std::string const product{ bat ? name.substr(0, name.size() - 4) : name };
-      bool const launcher{ product == "envy" };
+      bool const launcher{ util_iequals_ascii(product, "envy") };
       if ((!declares(platforms, plat) || (prune && !launcher && !named(product, plat))) &&
           bootstrap_is_envy_managed(it->path())) {
         found.push_back({ it->path(), launcher ? std::string{} : product, plat });
