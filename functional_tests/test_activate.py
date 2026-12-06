@@ -7,11 +7,13 @@ environment after leaving must be byte-for-byte what it was before entering.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 
@@ -149,6 +151,54 @@ class TestActivateBash(_ActivateBase):
         self.assertIn("BEFORE=unset", result.stdout)
         self.assertIn(f"AFTER={self.rust.resolve()}/.envy/state/local.rust/", result.stdout)
         self.assertIn("envy: refreshed rusty", result.stderr)
+
+    def test_cache_hits_say_nothing_on_cd(self) -> None:
+        """Every prompt in a project resolves its bundles; a hit is no news (0.7.x said
+        '[bundle] cache hit' per bundle per cd)."""
+        local = self.root / "local-bundle"
+        archived = self.root / "archived-bundle"
+        for d, ident in ((local, "lb"), (archived, "ab")):
+            (d / "specs").mkdir(parents=True)
+            (d / "envy-bundle.lua").write_text(
+                f'BUNDLE = "test.{ident}@v1"\nSPECS = {{ ["test.{ident}s@v1"] = "specs/s.lua" }}\n'
+            )
+            (d / "specs" / "s.lua").write_text(
+                f'IDENTITY = "test.{ident}s@v1"\nUSER_MANAGED = true\n'
+                "SETUP = { main = { CHECK = function() return true end, "
+                "INSTALL = function() end } }\n"
+            )
+        tarball = self.root / "ab.tar.gz"
+        with tarfile.open(tarball, "w:gz") as tar:
+            tar.add(archived, arcname=".")
+        sha = hashlib.sha256(tarball.read_bytes()).hexdigest()
+
+        proj = self.project("bundled", {}, [])
+        manifest = proj / "envy.lua"
+        header, _ = manifest.read_text().split("PACKAGES", 1)
+        manifest.write_text(
+            header
+            + "BUNDLES = {\n"
+            f'  lb = {{ identity = "test.lb@v1", source = "{local.as_posix()}" }},\n'
+            f'  ab = {{ identity = "test.ab@v1", source = "{tarball.as_posix()}", '
+            f'sha256 = "{sha}" }},\n'
+            "}\nPACKAGES = {\n"
+            '  { spec = "test.lbs@v1", bundle = "lb", setup = { "main" } },\n'
+            '  { spec = "test.abs@v1", bundle = "ab", setup = { "main" } },\n'
+            "}\n"
+        )
+        self.install(proj)
+        result = self.bash(
+            f'source "{self.hook}"\n'
+            f'cd "{proj}"; _envy_hook\n'
+            f'cd "{self.root}"; _envy_hook\n'
+            f'cd "{proj}"; _envy_hook\n'
+            'echo "ROOT=$ENVY_ACTIVATE_ROOT"\n'
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"ROOT={proj.resolve()}", result.stdout)
+        self.assertEqual(2, result.stderr.count("envy: entering bundled"), result.stderr)
+        self.assertNotIn("cache hit", result.stderr)
+        self.assertNotIn("local bundle", result.stderr)
 
     def test_lazy_install_refreshes_and_cache_hit_does_not(self) -> None:
         lazy = self.project(
