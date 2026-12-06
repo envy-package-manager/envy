@@ -40,21 +40,21 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     def _run_init(self) -> subprocess.CompletedProcess[str]:
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
-        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir)]
+        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS]
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def _run_sync(self) -> subprocess.CompletedProcess[str]:
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         manifest = self._project_dir / "envy.lua"
-        cmd = [str(self._envy), "sync", "--manifest", str(manifest)]
+        cmd = [str(self._envy), "install", "--manifest", str(manifest)]
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def _run_deploy(self) -> subprocess.CompletedProcess[str]:
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         manifest = self._project_dir / "envy.lua"
-        cmd = [str(self._envy), "deploy", "--manifest", str(manifest)]
+        cmd = [str(self._envy), "install", "--sync-only", "--manifest", str(manifest)]
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def _make_stale_luarc(self) -> None:

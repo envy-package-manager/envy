@@ -365,7 +365,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest)
+        result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         pkg_dir = self.cache_root / "packages" / "local.cached@v1"
         self.assertFalse(pkg_dir.exists(), "Non-host package should not be installed")
@@ -391,7 +391,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest)
+        result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         self.assertTrue(
             (self.cache_root / "packages" / "local.cached@v1").exists(),
@@ -420,7 +420,7 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("sync", manifest, args=["local.cached@v1"])
+        result = self.run_cmd("install", manifest, args=["local.cached@v1"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not available on this platform", result.stderr)
 
@@ -480,7 +480,7 @@ class TestDeploySeesAllPlatforms(PlatformFilterBase):
     """envy deploy resolves non-host packages for cross-platform script gen."""
 
     def test_deploy_resolves_non_host_package(self):
-        """deploy --platform all generates scripts for non-host packages."""
+        """deploy with platforms "all" generates scripts for non-host packages."""
         spec_path = self.write_spec("withtool", SPEC_WITH_PRODUCT)
         manifest = self.create_manifest(
             f"""
@@ -491,7 +491,8 @@ PACKAGES = {{
 """,
             deploy=True,
         )
-        result = self.run_cmd("deploy", manifest, args=["--platform", "all"])
+        test_config.set_manifest_platforms(manifest, "all")
+        result = self.run_cmd("install", manifest, args=["--sync-only"])
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -500,22 +501,6 @@ PACKAGES = {{
         # must be in the graph for this to happen)
         # The product comes from a non-host package so posix or windows
         # depending on the mapping. Just verify deploy completed.
-
-    def test_deploy_explicit_non_host_query_errors(self):
-        """deploy <query> for non-host package is an error."""
-        spec_path = self.write_spec("withtool", SPEC_WITH_PRODUCT)
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.withtool@v1", source = "{spec_path}",
-       platforms = {{ "{_non_host_platform()}" }} }},
-}}
-""",
-            deploy=True,
-        )
-        result = self.run_cmd("deploy", manifest, args=["local.withtool@v1"])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not available on this platform", result.stderr)
 
 
 # =========================================================================
@@ -723,7 +708,7 @@ PACKAGES = {{
         self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
 
         # sync on same manifest should also succeed and not install the non-host package
-        result_sync = self.run_cmd("sync", manifest)
+        result_sync = self.run_cmd("install", manifest)
         self.assertEqual(result_sync.returncode, 0, f"stderr: {result_sync.stderr}")
         self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
 
@@ -742,14 +727,13 @@ PACKAGES = {{
 class TestProductPlatformFilter(PlatformFilterBase):
     """Per-product platforms field controls which scripts are generated."""
 
-    def _run_deploy(self, manifest: Path, platform: str = "all"):
+    def _run_deploy(self, manifest: Path, platforms: str = "all"):
+        test_config.set_manifest_platforms(manifest, platforms)
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "deploy",
-            "--platform",
-            platform,
+            "install", "--sync-only",
             "--manifest",
             str(manifest),
         ]

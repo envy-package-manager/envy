@@ -598,13 +598,13 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
     def test_init_mirror_is_written_to_manifest_and_survives_sync(self) -> None:
         mirror = "s3://my-envy-mirror/releases"
 
-        init = self._run(["init", ".", "./tools", f"--mirror={mirror}"])
+        init = self._run(["init", ".", "./tools", f"--mirror={mirror}", "--platform", test_config.HOST_PLATFORMS])
         self.assertEqual(0, init.returncode, f"stderr: {init.stderr}")
 
         manifest = (self._temp / "envy.lua").read_text()
         self.assertIn(f'-- @envy mirror "{mirror}"', manifest)
 
-        sync = self._run(["sync"])
+        sync = self._run(["install"])
         self.assertEqual(0, sync.returncode, f"stderr: {sync.stderr}")
 
         # The manifest is the only home for the mirror. A stamped copy in the script is
@@ -623,7 +623,7 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
         behind, so the script falls back to envy upstream -- exactly what reexec.cpp does.
         """
         mirror = "s3://my-envy-mirror/releases"
-        init = self._run(["init", ".", "./tools", f"--mirror={mirror}"])
+        init = self._run(["init", ".", "./tools", f"--mirror={mirror}", "--platform", test_config.HOST_PLATFORMS])
         self.assertEqual(0, init.returncode, f"stderr: {init.stderr}")
 
         manifest_path = self._temp / "envy.lua"
@@ -648,7 +648,7 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
             "https://x/a\\b",
             "https://x/a!b",  # envy.bat runs under EnableDelayedExpansion
         ):
-            result = self._run(["init", ".", "./tools", f"--mirror={bad}"])
+            result = self._run(["init", ".", "./tools", f"--mirror={bad}", "--platform", test_config.HOST_PLATFORMS])
             self.assertNotEqual(0, result.returncode, f"accepted bad mirror: {bad!r}")
             self.assertIn("mirror contains", result.stderr)
             self.assertFalse(
@@ -657,7 +657,7 @@ class InitMirrorSurvivesSyncTest(EnvyTestCase):
             )
 
     def test_init_without_mirror_writes_no_directive(self) -> None:
-        init = self._run(["init", ".", "./tools"])
+        init = self._run(["init", ".", "./tools", "--platform", test_config.HOST_PLATFORMS])
         self.assertEqual(0, init.returncode, f"stderr: {init.stderr}")
 
         manifest = (self._temp / "envy.lua").read_text()

@@ -21,7 +21,7 @@ class cmd_init : public cmd {
     std::optional<bool> deploy{ true };       // @envy deploy directive value
     std::optional<bool> root{ true };         // @envy root directive value
     bool pin_sums{ false };     // fetch this release's SHA256SUMS and pin its hash
-    std::string platform_flag;  // "posix", "windows", "all", or empty (current OS)
+    std::string platform_flag;  // "posix", "windows" or "all"; stamped as @envy platforms
   };
 
   static cli_cmd &register_cli(cli_cmd &app, cfg &c);

@@ -20,4 +20,8 @@ bool bootstrap_is_envy_managed(std::filesystem::path const &path);
 // URLs are stamped, so a script is identical across every project on a given envy version.
 bool bootstrap_write_script(std::filesystem::path const &bin_dir, platform_id platform);
 
+// Delete bin_dir's launcher for a platform the project no longer serves. Only an
+// envy-managed one: a user's own file of that name stays. Returns whether one was removed.
+bool bootstrap_remove_script(std::filesystem::path const &bin_dir, platform_id platform);
+
 }  // namespace envy

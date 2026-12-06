@@ -22,7 +22,7 @@ constraint is its intersection with the spec's resolved platforms (spec `PLATFOR
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
 script. `script = false`
-suppresses the deployed wrapper (see `docs/commands.md` for `deploy`).
+suppresses the deployed wrapper (see `docs/commands.md` for `install`).
 
 ## Commands
 

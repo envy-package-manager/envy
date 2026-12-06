@@ -215,9 +215,6 @@ class EnvyTestCase(unittest.TestCase):
     def install(self, manifest: Path, *extra, **kwargs) -> EnvyRun:
         return self.run_envy("install", "--manifest", manifest, *extra, **kwargs)
 
-    def sync(self, manifest: Path, *extra, **kwargs) -> EnvyRun:
-        return self.run_envy("sync", "--manifest", manifest, *extra, **kwargs)
-
     def serve_directory(self, directory: Path, requests: list[str] | None = None) -> str:
         """Serve `directory` over HTTP for the test's lifetime; returns the base URL.
 

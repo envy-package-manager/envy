@@ -479,7 +479,7 @@ exit /b 0
 
 REM --project ahead of the caller's argv: this script belongs to one project; take_last
 REM means a hand-typed --project wins. The dot keeps %~dp0's backslash off the quote.
-REM envy sync may rewrite this script; single lines ensure cmd.exe never reads past them.
+REM envy install may rewrite this script; single lines ensure cmd.exe never reads past them.
 :run
 if /i "%~1"=="activate" goto :cmd_session
 if /i "%~1"=="deactivate" goto :cmd_session

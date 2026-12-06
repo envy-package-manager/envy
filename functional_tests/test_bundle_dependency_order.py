@@ -101,7 +101,7 @@ SETUP = {{
             "--cache-root",
             str(self.cache_root),
             f"--trace=file:{self.trace_file}",
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]

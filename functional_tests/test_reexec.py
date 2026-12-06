@@ -131,7 +131,7 @@ class _ReexecTestBase(EnvyTestCase):
             manifest += f'-- @envy sha256sums "{pin}"\n'
         elif sums is not None:
             manifest += f'-- @envy sha256sums "{published_pin or "a" * 64}"\n'
-        manifest += '-- @envy bin "tools"\n'
+        manifest += f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         manifest += "PACKAGES = {}\n"
         (self._project / "envy.lua").write_text(manifest)
 
@@ -435,7 +435,7 @@ class TestReexecErrors(_ReexecTestBase):
         """Bad mirror URL should produce a clear error mentioning the version."""
         manifest = '-- @envy version "1.2.3"\n'
         manifest += '-- @envy mirror "file:///nonexistent/path"\n'
-        manifest += '-- @envy bin "tools"\n'
+        manifest += f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         manifest += "PACKAGES = {}\n"
         (self._project / "envy.lua").write_text(manifest)
         (self._project / "tools").mkdir(exist_ok=True)
@@ -456,7 +456,7 @@ class TestReexecErrors(_ReexecTestBase):
 
         manifest = f'-- @envy version "{version}"\n'
         manifest += f'-- @envy mirror "file://{self._releases_dir}"\n'
-        manifest += '-- @envy bin "tools"\n'
+        manifest += f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         manifest += "PACKAGES = {}\n"
         (self._project / "envy.lua").write_text(manifest)
         (self._project / "tools").mkdir(exist_ok=True)
@@ -590,7 +590,7 @@ class TestReexecInit(_ReexecTestBase):
     def _init(self, *extra: str):
         target, tools = self._init_target()
         return target, self._run_envy(
-            ["init", target, tools, *extra], env=self._init_env()
+            ["init", target, tools, *extra, "--platform", test_config.HOST_PLATFORMS], env=self._init_env()
         )
 
     def test_unpublished_envy_version_fails(self) -> None:
@@ -685,7 +685,7 @@ class TestReexecInit(_ReexecTestBase):
         target, tools = self._init_target()
 
         result = self._run_envy(
-            ["init", target, tools, "--envy-version", ".."],
+            ["init", target, tools, "--envy-version", "..", "--platform", test_config.HOST_PLATFORMS],
             env=self._init_env(),
         )
 
@@ -724,7 +724,7 @@ class TestReexecCachePath(_ReexecTestBase):
         manifest = f'-- @envy version "{version}"\n'
         manifest += f'-- @envy mirror "file://{self._releases_dir}"\n'
         manifest += '-- @envy cache-local "out/.envy"\n'
-        manifest += '-- @envy bin "tools"\n'
+        manifest += f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         manifest += "PACKAGES = {}\n"
         (self._project / "envy.lua").write_text(manifest)
         (self._project / "tools").mkdir(exist_ok=True)
@@ -759,7 +759,7 @@ class TestReexecCachePath(_ReexecTestBase):
         manifest = f'-- @envy version "{version}"\n'
         manifest += f'-- @envy mirror "file:///nonexistent"\n'
         manifest += '-- @envy cache-local "out/bad-cache"\n'
-        manifest += '-- @envy bin "tools"\n'
+        manifest += f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         manifest += "PACKAGES = {}\n"
         (self._project / "envy.lua").write_text(manifest)
         (self._project / "tools").mkdir(exist_ok=True)
@@ -815,7 +815,7 @@ class TestReexecAcrossCommands(_ReexecTestBase):
     def test_reexec_with_sync(self) -> None:
         self._setup_reexec_project("1.2.3")
         env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
-        result = self._run_envy(["sync"], cwd=self._project, env=env)
+        result = self._run_envy(["install"], cwd=self._project, env=env)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
     @unittest.skipIf(sys.platform == "win32", "POSIX run tests")

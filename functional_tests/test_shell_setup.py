@@ -33,7 +33,7 @@ class TestShellCommand(EnvyTestCase):
 
     def _trigger_self_deploy(self) -> None:
         """Run init to trigger self-deploy (which writes hook files)."""
-        result = self._run_envy("init", str(self._project_dir), str(self._bin_dir))
+        result = self._run_envy("init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
     def test_shell_bash_prints_source_line(self) -> None:
@@ -121,7 +121,7 @@ class TestShellHookDeployment(EnvyTestCase):
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def _trigger_self_deploy(self) -> None:
-        result = self._run_envy("init", str(self._project_dir), str(self._bin_dir))
+        result = self._run_envy("init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
     def test_self_deploy_creates_all_hook_files(self) -> None:

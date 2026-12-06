@@ -41,8 +41,8 @@ class TestEnvyInit(EnvyTestCase):
             cmd.append(f"--deploy={kwargs['deploy']}")
         if "root" in kwargs:
             cmd.append(f"--root={kwargs['root']}")
-        if "platform" in kwargs:
-            cmd.append(f"--platform={kwargs['platform']}")
+        if (platform := kwargs.get("platform", test_config.HOST_PLATFORMS)) is not None:
+            cmd.append(f"--platform={platform}")
         if kwargs.get("pin_sums"):
             cmd.append("--pin-sums")
 
@@ -109,18 +109,18 @@ class TestEnvyInit(EnvyTestCase):
         content = manifest.read_text()
         self.assertIn("@envy version", content)
 
-    def test_init_does_not_overwrite_existing_manifest(self) -> None:
-        """Init does not overwrite existing manifest."""
+    def test_init_refuses_an_existing_project(self) -> None:
+        """One-shot: every flag would contradict the manifest, so touch nothing."""
         self._project_dir.mkdir(parents=True)
         manifest = self._project_dir / "envy.lua"
         manifest.write_text("-- Existing manifest\nPACKAGES = {}\n")
 
-        result = self._run_init()
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        content = manifest.read_text()
-        self.assertIn("Existing manifest", content)
+        result = self._run_init(platform="windows", mirror="https://elsewhere.invalid")
+        self.assertNotEqual(0, result.returncode)
         self.assertIn("already exists", result.stderr)
+        self.assertIn("install --sync-only", result.stderr)
+        self.assertEqual("-- Existing manifest\nPACKAGES = {}\n", manifest.read_text())
+        self.assertEqual(["envy.lua"], [p.name for p in self._project_dir.iterdir()])
 
     def test_init_bootstrap_is_executable(self) -> None:
         """Bootstrap script has executable permissions (Unix)."""
@@ -347,6 +347,22 @@ class TestEnvyInit(EnvyTestCase):
         self.assertIn('@envy deploy "true"', content)
         self.assertIn('@envy root "false"', content)
 
+    def test_init_requires_platform(self) -> None:
+        """No default: the OSs a project serves are the owner's call, never the host's."""
+        result = self._run_init(platform=None)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("--platform", result.stderr)
+        self.assertFalse(self._project_dir.exists())
+
+    def test_init_stamps_platforms_directive(self) -> None:
+        for platform in ("posix", "windows", "all"):
+            with self.subTest(platform=platform):
+                project = self._temp_dir / platform
+                result = self._run_init(project, project / "tools", platform=platform)
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                lines = (project / "envy.lua").read_text().splitlines()
+                self.assertIn(f'-- @envy platforms "{platform}"', lines)
+
     def test_init_platform_posix_creates_only_posix_bootstrap(self) -> None:
         """--platform=posix creates only POSIX bootstrap script."""
         result = self._run_init(platform="posix")
@@ -416,7 +432,7 @@ class TestSelfDeployment(EnvyTestCase):
         """Run an envy command that triggers self-deployment."""
         # Only commands that call cache::ensure() trigger self-deployment
         # init is a good choice as it requires cache but not manifest
-        return self._run_envy("init", str(self._project_dir), str(self._bin_dir))
+        return self._run_envy("init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS)
 
     def test_self_deploy_creates_binary_in_cache(self) -> None:
         """Running a cache-aware command deploys envy binary to cache."""
@@ -548,7 +564,7 @@ class TestLatestFileGuarding(EnvyTestCase):
         """Run envy init to trigger self-deployment."""
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
-        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir)]
+        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS]
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def test_latest_not_downgraded_by_older_version(self) -> None:
@@ -618,6 +634,8 @@ class TestEnvyInitGitignore(EnvyTestCase):
                 "init",
                 str(self._project_dir),
                 str(self._project_dir / "tools"),
+                "--platform",
+                test_config.HOST_PLATFORMS,
             ],
             capture_output=True,
             text=True,
@@ -665,12 +683,6 @@ class TestEnvyInitGitignore(EnvyTestCase):
         self._init()
         self.assertEqual(original, self._gitignore.read_text())
 
-    def test_reinit_does_not_duplicate_entries(self) -> None:
-        self._init()
-        first = self._gitignore.read_text()
-        self._init()
-        self.assertEqual(first, self._gitignore.read_text())
-
     def test_no_gitignore_outside_a_repo(self) -> None:
         """init into a plain directory should not conjure a .gitignore."""
         shutil.rmtree(self._project_dir / ".git")
@@ -712,7 +724,7 @@ class TestInitPathAnchoring(EnvyTestCase):
 
     def init(self, project_dir, bin_dir, *extra, cwd=None) -> EnvyRun:
         return self.run_envy(
-            "init", project_dir, bin_dir, *extra, cwd=cwd or self.elsewhere
+            "init", project_dir, bin_dir, "--platform", test_config.HOST_PLATFORMS, *extra, cwd=cwd or self.elsewhere
         )
 
     def bin_directive(self, project_dir: Path | None = None) -> str:
@@ -847,7 +859,7 @@ class TestInitPathAnchoring(EnvyTestCase):
         )
 
         before = self.snapshot()
-        run = self.run_envy("--project", self.proj, "sync", cwd=self.elsewhere)
+        run = self.run_envy("--project", self.proj, "install", cwd=self.elsewhere)
         self.assertEqual(0, run.returncode, run.stderr)
 
         bin_dir = self.proj / "bin"

@@ -48,7 +48,8 @@ cli_cmd &cmd_init::register_cli(cli_cmd &app, cfg &c) {
   sub.opt("--root", c.root, "Set @envy root directive (true/false)");
   sub.opt("--platform",
           c.platform_flag,
-          "Script platform: posix, windows, or all (default: current OS)")
+          "OSs the project serves, stamped as @envy platforms: posix, windows, or all")
+      .required()
       .one_of("posix,windows,all");
   return sub;
 }
@@ -101,12 +102,14 @@ std::string fetch_sums_pin(std::optional<std::string> const &mirror) {
 std::string stamp_manifest_placeholders(std::string_view content,
                                         std::optional<std::string> const &mirror,
                                         std::string_view bin_dir,
+                                        std::string_view platforms,
                                         std::optional<bool> deploy,
                                         std::optional<bool> root,
                                         std::optional<std::string> const &sums_pin) {
   std::string result{ content };
   replace_all(result, "@@ENVY_VERSION@@", ENVY_VERSION_STR);
   replace_all(result, "@@BIN_DIR@@", bin_dir);
+  replace_all(result, "@@PLATFORMS@@", platforms);
 
   if (sums_pin) {
     replace_all(result,
@@ -148,8 +151,8 @@ std::string stamp_manifest_placeholders(std::string_view content,
 // Adds envy's project-local state to .gitignore, creating the file when absent. Init-only:
 // later commands never touch a tracked file the user owns.
 //
-// Deliberately more careful than write_manifest/write_luarc, which simply refuse to touch
-// an existing file. Appending has failure modes they do not: a .gitignore whose last line
+// Deliberately more careful than write_luarc, which simply refuses to touch an existing
+// file. Appending has failure modes they do not: a .gitignore whose last line
 // lacks a newline would fuse with the appended entry into one broken rule that silently
 // stops ignoring two things, and `.envy/` is only one of several spellings git treats as
 // equivalent.
@@ -245,20 +248,16 @@ bool bin_dir_escapes_project(std::string_view relative_bin) {
 
 void write_manifest(fs::path const &project_dir,
                     std::string_view relative_bin,
+                    std::string_view platforms,
                     std::optional<std::string> const &mirror,
                     std::optional<bool> deploy,
                     std::optional<bool> root,
                     std::optional<std::string> const &sums_pin) {
   fs::path const manifest_path{ project_dir / "envy.lua" };
-
-  if (fs::exists(manifest_path)) {
-    tui::info("Manifest already exists: %s", manifest_path.string().c_str());
-    return;
-  }
-
   std::string const content{ stamp_manifest_placeholders(get_manifest_template(),
                                                          mirror,
                                                          relative_bin,
+                                                         platforms,
                                                          deploy,
                                                          root,
                                                          sums_pin) };
@@ -274,6 +273,15 @@ cmd_init::cmd_init(cmd_init::cfg cfg,
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_init::execute() {
+  // One-shot. What a later run could refresh, 'install --sync-only' and 'envy use' do from
+  // what the manifest declares; a second init could only contradict it.
+  if (fs::path const manifest{ cfg_.project_dir / "envy.lua" }; fs::exists(manifest)) {
+    throw_runtime_error({ "init: ",
+                          manifest,
+                          " already exists. 'envy install --sync-only' restamps its bin "
+                          "dir and .luarc.json; 'envy use' retargets its version" });
+  }
+
   // Before creating any directories: the mirror is written verbatim into a quoted manifest
   // directive that both bootstrap scripts parse back out.
   if (cfg_.mirror) { envy_release_validate_mirror(*cfg_.mirror, "init"); }
@@ -356,8 +364,12 @@ void cmd_init::execute() {
     }
   }
 
-  auto const platforms{ util_parse_platform_flag(cfg_.platform_flag) };
-  for (auto const plat : platforms) {
+  // one_of() vets the value at parse time; this only refuses a caller that skipped it.
+  auto const platforms{ util_parse_platforms(cfg_.platform_flag) };
+  if (!platforms) {
+    throw_runtime_error({ "init: invalid --platform '", cfg_.platform_flag, "'" });
+  }
+  for (auto const plat : *platforms) {
     bootstrap_write_script(bin_dir, plat);
     auto const name{ (plat == platform_id::WINDOWS) ? "envy.bat" : "envy" };
     tui::info("Created %s", (bin_dir / name).string().c_str());
@@ -365,6 +377,7 @@ void cmd_init::execute() {
 
   write_manifest(cfg_.project_dir,
                  relative_bin,
+                 cfg_.platform_flag,
                  cfg_.mirror,
                  cfg_.deploy,
                  cfg_.root,
@@ -380,7 +393,7 @@ void cmd_init::execute() {
             (cfg_.project_dir / "envy.lua").string().c_str());
   auto const native_name{ (platform::native() == platform_id::WINDOWS) ? "envy.bat"
                                                                        : "envy" };
-  tui::info("  2. Run %s sync", (bin_dir / native_name).string().c_str());
+  tui::info("  2. Run %s install", (bin_dir / native_name).string().c_str());
 }
 
 }  // namespace envy

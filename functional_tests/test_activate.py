@@ -66,7 +66,7 @@ class _ActivateBase(EnvyTestCase):
         """`envy init` a project, then give it local specs and PACKAGES entries."""
         proj = self.root / name
         result = test_config.run(
-            [str(self.envy), "init", str(proj), str(proj / "tools")],
+            [str(self.envy), "init", str(proj), str(proj / "tools"), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             text=True,
             env=self.env,
@@ -567,7 +567,7 @@ class TestActivateRoundTrip(EnvyTestCase):
         self.env["ENVY_SHELL_NO_ENTER_EXIT_ANNOUNCE"] = "1"
         self.append_dir = str(self.root / "append-dir")
         self.proj = self.root / "proj"
-        r = test_config.run([str(self.envy), "init", str(self.proj), str(self.proj / "tools")],
+        r = test_config.run([str(self.envy), "init", str(self.proj), str(self.proj / "tools"), "--platform", test_config.HOST_PLATFORMS],
                             capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(0, r.returncode, r.stderr)
         manifest = self.proj / "envy.lua"

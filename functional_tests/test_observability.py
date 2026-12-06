@@ -177,7 +177,7 @@ class TestObservability(EnvyTestCase):
         )
         manifest = self.test_dir / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             "PACKAGES = {\n"
             f'  {{ spec = "local.provider@v1", source = "{lua_path(provider)}" }},\n'
             f'  {{ spec = "local.consumer@v1", source = "{lua_path(consumer)}" }},\n'
@@ -192,7 +192,7 @@ class TestObservability(EnvyTestCase):
                 str(self.envy),
                 f"--cache-root={self.cache_root}",
                 f"--trace=file:{trace}",
-                "sync",
+                "install",
                 "--manifest",
                 str(manifest),
             ],
@@ -228,7 +228,7 @@ class TestDeployObservability(EnvyTestCase):
             encoding="utf-8",
         )
         (self.project / "envy.lua").write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy deploy "true"\n'
             f'PACKAGES = {{ {{ spec = "local.deploytool@v1", '
             f'source = "{lua_path(spec)}" }} }}\n',
@@ -243,7 +243,7 @@ class TestDeployObservability(EnvyTestCase):
                 str(self.envy),
                 f"--cache-root={self.cache_root}",
                 f"--trace=file:{trace}",
-                "sync",
+                "install",
                 "--manifest",
                 str(self.project / "envy.lua"),
             ],

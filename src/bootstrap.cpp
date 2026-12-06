@@ -89,4 +89,18 @@ bool bootstrap_write_script(fs::path const &bin_dir, platform_id platform) {
          script_write::UNCHANGED;
 }
 
+bool bootstrap_remove_script(fs::path const &bin_dir, platform_id platform) {
+  fs::path const script_path{ bootstrap_script_path(bin_dir, platform) };
+  if (!bootstrap_is_envy_managed(script_path)) { return false; }  // absent reads as ""
+
+  std::error_code ec;
+  fs::remove(script_path, ec);
+  if (ec) {
+    throw_system_error(ec.value(),
+                       ec.category(),
+                       { "bootstrap: failed to remove ", script_path });
+  }
+  return true;
+}
+
 }  // namespace envy

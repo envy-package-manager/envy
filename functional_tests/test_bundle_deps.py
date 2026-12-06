@@ -80,7 +80,7 @@ SETUP = {{
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]

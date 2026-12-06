@@ -270,7 +270,8 @@ std::filesystem::path util_path_from_utf8(std::string_view utf8);
 // Forward-declared from platform.h (can't include here — platform.h includes util.h).
 enum class platform_id;
 
-std::vector<platform_id> util_parse_platform_flag(std::string const &value);
+// "posix", "windows" or "all" -> the script platforms it names; nullopt for anything else.
+std::optional<std::vector<platform_id>> util_parse_platforms(std::string_view value);
 
 // Target-keyed and idempotent: CRLF for WINDOWS (cmd.exe label seeks assume it), LF else.
 void util_apply_script_eol(std::string &script, platform_id plat);

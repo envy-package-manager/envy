@@ -95,7 +95,7 @@ class TestLauncherStamp(EnvyTestCase):
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._temp_dir / "cache")
         result = test_config.run(
-            [str(self._envy), "init", str(self._project_dir), str(self._bin_dir)],
+            [str(self._envy), "init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             env=env,
             timeout=30,

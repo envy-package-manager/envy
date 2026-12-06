@@ -648,13 +648,11 @@ bool util_platform_matches_platform_id(std::vector<std::string> const &constrain
   return false;
 }
 
-std::vector<platform_id> util_parse_platform_flag(std::string const &value) {
-  if (value.empty()) { return { platform::native() }; }
-  if (value == "posix") { return { platform_id::POSIX }; }
-  if (value == "windows") { return { platform_id::WINDOWS }; }
-  if (value == "all") { return { platform_id::POSIX, platform_id::WINDOWS }; }
-  throw_runtime_error(
-      { "invalid --platform value '", value, "': expected posix, windows, or all" });
+std::optional<std::vector<platform_id>> util_parse_platforms(std::string_view value) {
+  if (value == "posix") { return std::vector{ platform_id::POSIX }; }
+  if (value == "windows") { return std::vector{ platform_id::WINDOWS }; }
+  if (value == "all") { return std::vector{ platform_id::POSIX, platform_id::WINDOWS }; }
+  return std::nullopt;
 }
 
 void util_apply_script_eol(std::string &script, platform_id plat) {
@@ -678,7 +676,12 @@ script_write util_write_script(std::filesystem::path const &path,
     ss << in.rdbuf();
     return ss.str();
   }() };
-  if (existing == content) { return script_write::UNCHANGED; }
+  // Same bytes can still be the wrong file: git on Windows can't record +x, so a POSIX
+  // script committed from there checks out 0644.
+  if (existing == content &&
+      (plat == platform_id::WINDOWS || platform::can_execute_file(path))) {
+    return script_write::UNCHANGED;
+  }
 
   // A WINDOWS-target script is data on a POSIX host -- cross-deploying one and then
   // marking it executable only invites the shell to try to run a batch file.

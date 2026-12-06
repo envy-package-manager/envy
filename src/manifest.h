@@ -34,6 +34,9 @@ struct envy_meta {
   std::optional<std::string> bin;         // @envy bin "relative/path/to/bin"
   std::optional<bool> deploy;             // @envy deploy "true"/"false"
   std::optional<bool> root;               // @envy root "true"/"false"
+  // @envy platforms "posix"/"windows"/"all": the OSs the bin dir serves -- every one gets
+  // its scripts, and envy's own for any other are deleted.
+  std::optional<std::vector<platform_id>> platforms;
 
   // Gathers the cache-root tiers this manifest contributes, so callers resolve once
   // instead of picking fields apart at each site.

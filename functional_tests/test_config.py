@@ -167,11 +167,23 @@ def popen_on_controlling_tty(cmd, tty: int, **kwargs) -> subprocess.Popen:
     )
 
 
-# Required manifest header for all manifests (bin is mandatory)
-MANIFEST_HEADER = '-- @envy bin "envy-bin"\n'
+# '@envy platforms' for this host: what a test that doesn't care which OSs it serves declares.
+HOST_PLATFORMS = "windows" if sys.platform == "win32" else "posix"
+
+# Required manifest header: sync and deploy refuse a bin dir without declared platforms.
+MANIFEST_HEADER = f'-- @envy bin "envy-bin"\n-- @envy platforms "{HOST_PLATFORMS}"\n'
 
 # Manifest header with deployment enabled (for sync tests)
-MANIFEST_HEADER_DEPLOY = '-- @envy bin "envy-bin"\n-- @envy deploy "true"\n'
+MANIFEST_HEADER_DEPLOY = MANIFEST_HEADER + '-- @envy deploy "true"\n'
+
+
+def set_manifest_platforms(manifest: Path, platforms: str) -> None:
+    """Rewrite a manifest's '@envy platforms' in place: the project now declares these."""
+    lines = manifest.read_text(encoding="utf-8").splitlines(keepends=True)
+    hits = [i for i, l in enumerate(lines) if l.startswith("-- @envy platforms ")]
+    assert len(hits) == 1, f"{manifest} declares platforms {len(hits)} times"
+    lines[hits[0]] = f'-- @envy platforms "{platforms}"\n'
+    manifest.write_text("".join(lines), encoding="utf-8")
 
 
 def make_manifest(packages_content: str, deploy: bool = False) -> str:

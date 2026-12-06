@@ -55,6 +55,10 @@ bool has_envy_marker(fs::path const &path) {
   return content.find("envy-managed") != std::string::npos;
 }
 
+bool declares(std::vector<platform_id> const &platforms, platform_id plat) {
+  return std::find(platforms.begin(), platforms.end(), plat) != platforms.end();
+}
+
 fs::path product_script_path(fs::path const &bin_dir,
                              std::string_view product_name,
                              platform_id platform) {
@@ -133,17 +137,20 @@ void deploy_verify_bin_dir(fs::path const &bin_dir,
 void deploy_product_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             bool strict,
-                            std::vector<platform_id> const &platforms) {
-  // Check if a product is expected for a given platform
-  auto const product_expected_for_platform = [&](std::string const &name,
-                                                 platform_id plat) {
+                            std::vector<platform_id> const &platforms,
+                            bool prune) {
+  // An undeclared platform's script is stale whatever the graph; any other only when the
+  // whole graph is here to say no product names it.
+  auto const stale = [&](std::string const &name, platform_id plat) {
+    if (!declares(platforms, plat)) { return true; }
+    if (!prune) { return false; }
     for (auto const &p : products) {
       if (p.product_name == name && p.script &&
           util_platform_matches_platform_id(p.platforms, plat)) {
-        return true;
+        return false;
       }
     }
-    return false;
+    return true;
   };
 
   size_t created{ 0 };
@@ -194,14 +201,6 @@ void deploy_product_scripts(fs::path const &bin_dir,
     }
   }
 
-  // Build set of platform-relevant extensions for cleanup
-  bool const clean_posix{
-    std::find(platforms.begin(), platforms.end(), platform_id::POSIX) != platforms.end()
-  };
-  bool const clean_windows{
-    std::find(platforms.begin(), platforms.end(), platform_id::WINDOWS) != platforms.end()
-  };
-
   size_t removed{ 0 };
   std::error_code ec;
   for (auto const &entry : fs::directory_iterator(bin_dir, ec)) {
@@ -212,16 +211,11 @@ void deploy_product_scripts(fs::path const &bin_dir,
 
     bool const is_batch{ filename.size() > 4 &&
                          filename.substr(filename.size() - 4) == ".bat" };
-
-    if (is_batch && !clean_windows) { continue; }
-    if (!is_batch && !clean_posix) { continue; }
-
     std::string const product_name{ is_batch ? filename.substr(0, filename.size() - 4)
                                              : filename };
     platform_id const file_plat{ is_batch ? platform_id::WINDOWS : platform_id::POSIX };
 
-    if (!product_expected_for_platform(product_name, file_plat) &&
-        has_envy_marker(entry.path())) {
+    if (stale(product_name, file_plat) && has_envy_marker(entry.path())) {
       std::error_code rm_ec;
       fs::remove(entry.path(), rm_ec);
       if (rm_ec) {
@@ -260,12 +254,22 @@ void deploy_product_scripts(fs::path const &bin_dir,
   }
 }
 
+std::vector<platform_id> deploy_platforms(envy_meta const &meta, std::string_view cmd) {
+  if (meta.platforms) { return *meta.platforms; }
+  throw_runtime_error({ cmd,
+                        ": manifest missing '@envy platforms' directive (required for ",
+                        cmd,
+                        "); declare the OSs its bin dir serves: "
+                        "'-- @envy platforms \"all\"' (or \"posix\", \"windows\")" });
+}
+
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
                      bool strict,
                      std::filesystem::path const &manifest_path,
-                     envy_meta const &meta) {
+                     envy_meta const &meta,
+                     bool prune) {
   // Before anything is written: the launcher deployed here injects --project with this
   // directory, so a bin dir that resolves elsewhere poisons every script in it.
   deploy_verify_bin_dir(bin_dir, manifest_path, meta);
@@ -279,19 +283,25 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
     tui::warn(
         "deploy: bin scripts stamped from envy %s, but %s pins %s -- './bin/envy' "
         "execs %s, which can reject options these scripts pass. Retarget the pin "
-        "with 'envy use', or restamp by syncing as the pinned release",
+        "with 'envy use', or restamp with 'install --sync-only' as the pinned release",
         std::string{ reexec_self_version() }.c_str(),
         manifest_path.filename().string().c_str(),
         meta.version->c_str(),
         meta.version->c_str());
   }
 
-  for (auto const plat : platforms) {
-    if (bootstrap_write_script(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
+  for (auto const plat : { platform_id::POSIX, platform_id::WINDOWS }) {
+    if (!declares(platforms, plat)) {
+      if (bootstrap_remove_script(bin_dir, plat)) {
+        tui::info("Removed bootstrap script for undeclared platform");
+      }
+    } else if (bootstrap_write_script(bin_dir, plat)) {
+      tui::info("Updated bootstrap script");
+    }
   }
 
   if (meta.deploy.has_value() && *meta.deploy) {
-    deploy_product_scripts(bin_dir, products, strict, platforms);
+    deploy_product_scripts(bin_dir, products, strict, platforms, prune);
   } else {
     tui::warn("deployment is disabled in %s", manifest_path.string().c_str());
     tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");

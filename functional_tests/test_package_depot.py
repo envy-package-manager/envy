@@ -280,7 +280,7 @@ class TestPackageDepot(EnvyTestCase):
 
     def _make_target_manifest(self, identities, depot_urls):
         """Create manifest with a PACKAGE_DEPOTS global for target sync."""
-        header = '-- @envy bin "envy-bin"\n'
+        header = f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         packages = ", ".join(
             f'{{ spec = "{i}", source = "{self.spec_lua[i]}" }}' for i in identities
         )
@@ -306,7 +306,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = self._make_depot_manifest(archives, port)
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -328,7 +328,7 @@ class TestPackageDepot(EnvyTestCase):
             trace = self.test_dir / "depot.jsonl"
             r = self._run(
                 f"--trace=file:{trace}",
-                "sync",
+                "install",
                 "--manifest",
                 str(m),
                 cache_root=self.target_cache,
@@ -355,7 +355,7 @@ class TestPackageDepot(EnvyTestCase):
                 ["local.depot_a@v1", "local.depot_b@v1"], [depot_url]
             )
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             for pkg in ["local.depot_a@v1", "local.depot_b@v1"]:
@@ -373,7 +373,7 @@ class TestPackageDepot(EnvyTestCase):
             [f"http://127.0.0.1:{dead_port}/depot.txt"],
         )
 
-        r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+        r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
         self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
         pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -387,7 +387,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -411,7 +411,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -436,7 +436,7 @@ class TestPackageDepot(EnvyTestCase):
                 ["local.depot_a@v1", "local.depot_b@v1"], [depot_url]
             )
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             for pkg in ["local.depot_a@v1", "local.depot_b@v1"]:
@@ -462,7 +462,7 @@ class TestPackageDepot(EnvyTestCase):
                 [depot_a_url, depot_b_url],
             )
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             for pkg in ["local.depot_a@v1", "local.depot_b@v1"]:
@@ -505,7 +505,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
 
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -523,14 +523,14 @@ class TestPackageDepot(EnvyTestCase):
         m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
         try:
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"first sync failed: {r.stderr}")
         finally:
             srv.shutdown()
             srv.server_close()
 
         # Second sync with server down: local cache hit
-        r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+        r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
         self.assertEqual(r.returncode, 0, f"second sync failed: {r.stderr}")
 
     def test_sha256_wrong_hash_falls_back(self):
@@ -546,7 +546,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -568,7 +568,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             # Should fall back to source build since plain URL was rejected
@@ -589,7 +589,7 @@ class TestPackageDepot(EnvyTestCase):
                 ["local.depot_a@v1", "local.depot_b@v1"], [depot_url]
             )
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             for pkg in ["local.depot_a@v1", "local.depot_b@v1"]:
@@ -614,7 +614,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -642,7 +642,7 @@ class TestPackageDepot(EnvyTestCase):
             depot_url = f"http://127.0.0.1:{port}/depot.txt"
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
 
-            r = self._run("sync", "--manifest", str(m), cache_root=self.target_cache)
+            r = self._run("install", "--manifest", str(m), cache_root=self.target_cache)
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             pkg_dir = self.target_cache / "packages" / "local.depot_a@v1"
@@ -788,7 +788,7 @@ class TestIgnoreDepot(EnvyTestCase):
         return f"http://127.0.0.1:{port}/{name}"
 
     def _make_target_manifest(self, identities, depot_urls):
-        header = '-- @envy bin "envy-bin"\n'
+        header = f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         packages = ", ".join(
             f'{{ spec = "{i}", source = "{self.spec_lua[i]}" }}' for i in identities
         )
@@ -837,7 +837,7 @@ end
         try:
             depot_url = self._make_depot_manifest(archives, port)
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
-            r = self._run("sync", "--ignore-depot", "--manifest", str(m))
+            r = self._run("install", "--ignore-depot", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
             self.assertTrue(
                 self.markers["local.depot_a@v1"].exists(),
@@ -925,7 +925,7 @@ end
                 ["local.depot_a@v1", "local.depot_b@v1"],
                 [depot_url],
             )
-            r = self._run("sync", "--ignore-depot", "--manifest", str(m))
+            r = self._run("install", "--ignore-depot", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
             for pkg in ["local.depot_a@v1", "local.depot_b@v1"]:
                 self.assertTrue(
@@ -944,7 +944,7 @@ end
         try:
             depot_url = self._make_depot_manifest(archives, port)
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
-            r = self._run("sync", "--manifest", str(m))
+            r = self._run("install", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
             self.assertFalse(
                 self.markers["local.depot_a@v1"].exists(),
@@ -965,7 +965,7 @@ end
             depot_url = self._make_depot_manifest(archives, port)
             m = self._make_target_manifest(["local.depot_a@v1"], [depot_url])
             r = self._run(
-                "sync",
+                "install",
                 "--manifest",
                 str(m),
                 env_extra={"ENVY_IGNORE_DEPOT": "1"},
@@ -1582,7 +1582,7 @@ SETUP = {{
 
     def _make_manifest_with_depot(self, specs, depot_url):
         """specs: (identity, path) or (identity, path, setup_pair_names) tuples."""
-        header = '-- @envy bin "envy-bin"\n'
+        header = f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
 
         def entry(spec):
             ident, path = spec[0], spec[1]
@@ -1615,7 +1615,7 @@ SETUP = {{
             m = self._make_manifest_with_depot(
                 [("local.um_depot_test@v1", spec, ("main",))], depot_url
             )
-            r = self._run("sync", "--manifest", str(m))
+            r = self._run("install", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
             self.assertTrue(marker.exists(), "Install should have run")
             self.assertEqual(
@@ -1656,7 +1656,7 @@ SETUP = {{
                 ],
                 depot_url,
             )
-            r = self._run("sync", "--manifest", str(m))
+            r = self._run("install", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
 
             depot_fetches = [rq for rq in self.requests if "depot.txt" in rq]
@@ -1777,7 +1777,7 @@ end
     def _write_manifest(self, depots_lua, extra_packages=""):
         path = self.test_dir / "target.lua"
         path.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             + f"\nPACKAGES = {{\n"
             + f'    {{ spec = "{self.pkg_identity}", source = "{self.pkg_spec.as_posix()}" }}{extra_packages}\n'
             + "}\n"
@@ -1807,7 +1807,7 @@ end
             m = self._write_manifest(
                 f'{{ {{ FETCH = function(ctx) return "{depot_txt.as_posix()}" end }} }}'
             )
-            self._assert_imported(self._run("sync", "--manifest", str(m)))
+            self._assert_imported(self._run("install", "--manifest", str(m)))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1820,7 +1820,7 @@ end
             m = self._write_manifest(
                 f'{{ {{ FETCH = function(ctx) return "{depot_line}\\n" end }} }}'
             )
-            self._assert_imported(self._run("sync", "--manifest", str(m)))
+            self._assert_imported(self._run("install", "--manifest", str(m)))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1835,7 +1835,7 @@ end
                 f'      return {{ {{ url = "{url}", sha256 = "{sha}" }} }}\n'
                 "    end } }"
             )
-            self._assert_imported(self._run("sync", "--manifest", str(m)))
+            self._assert_imported(self._run("install", "--manifest", str(m)))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1875,7 +1875,7 @@ end
                 ),
             )
 
-            r = self._run("sync", "--manifest", str(m))
+            r = self._run("install", "--manifest", str(m))
             self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
             self.assertTrue(
                 tool_marker.exists(),
@@ -1913,7 +1913,7 @@ end
                 f'source = "{tool_spec.as_posix()}" }}'
             ),
         )
-        r = self._run("sync", "--manifest", str(m))
+        r = self._run("install", "--manifest", str(m))
         self.assertNotEqual(r.returncode, 0, "sync should fail when depot dep fails")
         self.assertIn("tool build exploded", r.stderr + r.stdout)
 
@@ -1922,7 +1922,7 @@ end
         m = self._write_manifest(
             '{ { FETCH = function(ctx) error("depot fetch exploded") end } }'
         )
-        r = self._run("sync", "--manifest", str(m))
+        r = self._run("install", "--manifest", str(m))
         self.assertNotEqual(r.returncode, 0, "sync should fail when FETCH throws")
         self.assertIn("depot fetch exploded", r.stderr + r.stdout)
 
@@ -1939,7 +1939,7 @@ end
                 f'{{ "http://127.0.0.1:{dead_port}/depot.txt", '
                 f'"http://127.0.0.1:{port}/depot.txt" }}'
             )
-            self._assert_imported(self._run("sync", "--manifest", str(m)))
+            self._assert_imported(self._run("install", "--manifest", str(m)))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1959,7 +1959,7 @@ end
             '    FETCH = function(ctx) error("must not run") end,\n'
             "  } }"
         )
-        r = self._run("sync", "--ignore-depot", "--manifest", str(m))
+        r = self._run("install", "--ignore-depot", "--manifest", str(m))
         self.assertEqual(r.returncode, 0, f"sync failed: {r.stderr}")
         self.assertTrue(
             self.pkg_marker.exists(),
@@ -1986,7 +1986,7 @@ end
                 f'{{ "http://127.0.0.1:{port}/good.txt", '
                 f'"http://127.0.0.1:{port}/bad.txt" }}'
             )
-            self._assert_imported(self._run("sync", "--manifest", str(m)))
+            self._assert_imported(self._run("install", "--manifest", str(m)))
         finally:
             srv.shutdown()
             srv.server_close()
@@ -1995,12 +1995,12 @@ end
         """The removed @envy package-depot directive fails with migration hint."""
         m = self.test_dir / "old.lua"
         m.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy package-depot "https://example.com/depot.txt"\n'
             "PACKAGES = {}\n",
             encoding="utf-8",
         )
-        r = self._run("sync", "--manifest", str(m))
+        r = self._run("install", "--manifest", str(m))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("PACKAGE_DEPOTS", r.stderr + r.stdout)
 
