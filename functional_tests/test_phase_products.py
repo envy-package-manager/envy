@@ -6,6 +6,7 @@ Specs are written raw (no str.format) so braces read as envy sees them.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -430,15 +431,19 @@ class TestPhaseProducts(EnvyTestCase):
 
     # -- bare names: the bin dir on a phase's PATH --------------------------
 
-    def other_spec(self) -> Path:
-        """local.other@v1: a project product no consumer here depends on."""
+    def user_spec(self, name: str, products: str) -> Path:
+        """local.<name>@v1: user-managed, always satisfied, declaring `products`."""
         return self.write_spec(
-            "other.lua",
-            'IDENTITY = "local.other@v1"\nUSER_MANAGED = true\n'
-            'PRODUCTS = { zz = "zz" }\n'
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\nUSER_MANAGED = true\n'
+            f"PRODUCTS = {products}\n"
             "SETUP = { main = { CHECK = function() return true end,\n"
             "                   INSTALL = function() end } }\n",
         )
+
+    def other_spec(self) -> Path:
+        """local.other@v1: a project product no consumer here depends on."""
+        return self.user_spec("other", '{ zz = "zz" }')
 
     def test_bare_command_product_runs_from_the_bin_dir(self):
         c = self.consumer('BUILD = "rec out.json a b"\n')
@@ -466,7 +471,7 @@ class TestPhaseProducts(EnvyTestCase):
         c = self.consumer('BUILD = "zz"\n')
         m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
                           deploy=True)
-        self.fails(m, "'zz' is not available to local.c@v1 during build",
+        self.fails(m, "local.c@v1 during build: 'local.other@v1' provides product 'zz'",
                    '{ product = "zz" }')
 
     def test_own_product_runs_by_bare_name(self):
@@ -475,6 +480,66 @@ class TestPhaseProducts(EnvyTestCase):
                           'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
         m = self.manifest(("local.c@v1", c), deploy=True)
         self.assertEqual(["k"], self.recorded(m))
+
+    def test_bare_program_resolves_on_the_callers_path(self):
+        """The script resolves a bare program where it runs: envy.run's PATH counts."""
+        tools = self.make_temp_dir("tools")
+        if WINDOWS:
+            (tools / "zrec.cmd").write_text(f'@"{PY}" "{self.rec_py}" %*\r\n')
+        else:
+            (tools / "zrec").write_text(f'#!/bin/sh\nexec "{PY}" "{self.rec_py}" "$@"\n')
+            (tools / "zrec").chmod(0o755)
+        path = os.pathsep.join([str(self.work / "envy-bin"), str(tools), os.environ["PATH"]])
+        c = self.consumer(
+            "BUILD = function()\n"
+            f'  envy.run("zrec out.json p", {{ env = {{ PATH = [==[{path}]==] }} }})\n'
+            "end\n",
+            deps='{ product = "zrec" }',
+        )
+        m = self.manifest(("local.bare@v1", self.user_spec("bare", '{ zrec = "zrec" }')),
+                          ("local.c@v1", c), deploy=True)
+        self.assertEqual(["p"], self.recorded(m))
+
+    @unittest.skipIf(" " in str(PY), "the interpreter is written unquoted")
+    def test_fetch_dependency_builds_without_the_bin_dir(self):
+        """It builds during resolution, before stamping; a bare name's resolve would wait
+        on its own lock."""
+        seen = self.work / "seen.json"
+        s = self.write_spec(
+            "s.lua",
+            'IDENTITY = "local.s@v1"\nFETCH = function() end\n'
+            f"BUILD = [==[{PY.as_posix()} -c \"import json, os; json.dump(os.environ['PATH']"
+            f".split(os.pathsep), open('{seen.as_posix()}', 'w'))\"]==]\n",
+        )
+        parent = self.write_spec(
+            "parent.lua",
+            'IDENTITY = "local.parent@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { spec = "gen.thing@v1", source = {\n'
+            f'  dependencies = {{ {{ spec = "local.s@v1", source = "{self.lua_path(s)}" }} }},\n'
+            "  fetch = function(tmp_dir)\n"
+            '    local f = io.open(tmp_dir .. "/spec.lua", "w")\n'
+            "    f:write('IDENTITY = \"gen.thing@v1\"\\nUSER_MANAGED = true\\n' ..\n"
+            "            'SETUP = { m = { CHECK = function() return true end, ' ..\n"
+            "            'INSTALL = function() end } }\\n')\n"
+            "    f:close()\n"
+            '    envy.commit_fetch("spec.lua")\n'
+            "  end } } }\n"
+            "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
+        )
+        self.install_ok(self.manifest(("local.parent@v1", parent), deploy=True))
+        bin_dir = os.path.realpath(self.work / "envy-bin")
+        path = [os.path.realpath(e) for e in json.loads(seen.read_text("utf-8")) if e]
+        self.assertNotIn(bin_dir, path)
+
+    def test_manifest_flag_names_another_project(self):
+        """`--manifest` names another project, whose tool runs instead."""
+        oth = self.user_spec("oth", f'{{ oz = "{PY.as_posix()}" }}')
+        other = test_config.write_spec_manifest(self.make_temp_dir("other"),
+                                                [("local.oth@v1", oth)])
+        c = self.consumer(f'BUILD = "envy product --run oz --manifest {other.as_posix()} '
+                          f'-- {self.rec_py.as_posix()} out.json m"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["m"], self.recorded(m))
 
     def test_path_outside_the_safe_set_is_refused(self):
         self.cache_root = self.make_temp_dir("cache") / "with space"

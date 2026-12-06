@@ -39,15 +39,11 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
 // What p's verbs see at `phase`: the pre-activation env plus the ENV of everything behind
 // p's edges needed by `phase`, deepest first so nearer dependencies win (ties by key).
 // With deployed product scripts, the bin dir sits behind that ENV's PATH, ahead of the
-// host's, and kEnvPhaseProducts says what of it this phase may run. `held`: p's Lua state,
-// if the caller holds its lock.
-shell_env_t pkg_env_for_phase(pkg *p,
-                              pkg_phase phase,
-                              std::filesystem::path const &root,
-                              lua_State *held = nullptr);
+// host's, and kEnvPhase names this phase to their `product --run`.
+shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root);
 
 // envy.run's base env: pkg_env_for_phase at the context's phase and root (builtin_shell
 // or not), or the pre-activation env when the context names no package or no root.
-shell_env_t pkg_env_for_context(phase_context const *ctx, lua_State *held = nullptr);
+shell_env_t pkg_env_for_context(phase_context const *ctx);
 
 }  // namespace envy

@@ -113,6 +113,7 @@ docker ps --format '{{{{.ID}}}}'
   `@envy deploy`, the bin dir sits there behind closure `ENV`, its script running the
   argv `{{yarn}}` would (`docs/architecture.md`, Environment). A build that records where
   it found a program records that dir; hand it a path product instead (`PERL={{perl}}`).
+  Under CMD those scripts are batch files: `call yarn`, or the phase ends there.
 - One scope everywhere: the closure — a provider's for `PRODUCTS.command`, a phase's (its
   edges `needed_by` has reached, and everything behind them) for phase text and `ENV`.
 

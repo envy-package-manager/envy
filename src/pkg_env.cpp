@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_error_formatter.h"
+#include "manifest.h"
 #include "phases/phase_check.h"
 #include "pkg.h"
 #include "pkg_state.h"
@@ -13,8 +14,10 @@
 #include "tui.h"
 #include "util.h"
 
+#include "picojson.h"
 #include "sol/sol.hpp"
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -77,10 +80,7 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
   return env_ops_parse(result, context);
 }
 
-shell_env_t pkg_env_for_phase(pkg *p,
-                              pkg_phase phase,
-                              std::filesystem::path const &root,
-                              lua_State *held) {
+shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
   shell_env_t env{ env_pristine() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
@@ -104,12 +104,16 @@ shell_env_t pkg_env_for_phase(pkg *p,
     frontier = std::move(next);
   }
 
-  // Product scripts land behind every ENV edit below: a provider's own PATH wins.
-  std::filesystem::path const bin{ product_bin_dir(p, true) };
+  // Product scripts land behind every ENV edit below: a provider's own PATH wins. Not for
+  // bootstrap members: they build mid-resolution, which a script's resolve would await.
+  bool const bootstrap{ std::ranges::any_of(
+      kAllClosures, [&](pkg_closure k) { return p->in_closure(k); }) };
+  std::filesystem::path const bin{ bootstrap ? std::filesystem::path{}
+                                             : product_bin_dir(p, true) };
   if (!bin.empty()) {
     env_ops_apply(env,
                   { { .name = "PATH",
-                      .op = env_edit{ .prepend = { bin.string() },
+                      .op = env_edit{ .prepend = { util_path_to_utf8(bin) },
                                       .sep = std::string(1, env_path_sep()) } } });
   }
 
@@ -134,20 +138,23 @@ shell_env_t pkg_env_for_phase(pkg *p,
     }
   }
 
-  if (!bin.empty()) {  // the scripts' `product --run` reads this instead of activating
-    std::vector<pkg *> members{ p };
-    for (auto const &[q, _] : depth) { members.push_back(q); }
-    env_put(env,
-            kEnvPhaseProducts,
-            product_phase_table(p, phase, members, root, held, env, bin));
+  if (!bin.empty()) {  // what the scripts' `product --run` rebuilds this phase from
+    picojson::object at;
+    at["bin"] = picojson::value{ util_path_to_utf8(bin) };
+    at["manifest"] =
+        picojson::value{ util_path_to_utf8(p->eng->get_manifest()->manifest_path) };
+    at["pkg"] = picojson::value{ p->key.canonical() };
+    at["phase"] = picojson::value{ std::string{ pkg_phase_name(phase) } };
+    at["root"] = picojson::value{ util_path_to_utf8(root) };
+    env_put(env, kEnvPhase, picojson::value{ std::move(at) }.serialize());
     env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->eng->cache_root()));  // its envy
   }
   return env;
 }
 
-shell_env_t pkg_env_for_context(phase_context const *ctx, lua_State *held) {
+shell_env_t pkg_env_for_context(phase_context const *ctx) {
   auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, held)
+  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
               : env_pristine();
 }
 

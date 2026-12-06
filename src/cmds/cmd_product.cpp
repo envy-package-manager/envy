@@ -7,7 +7,10 @@
 #include "manifest.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
+#include "pkg_key.h"
+#include "pkg_phase.h"
 #include "platform.h"
+#include "product_expand.h"
 #include "product_util.h"
 #include "reexec.h"
 #include "self_deploy.h"
@@ -204,20 +207,84 @@ tool_plan plan_tool(engine &eng,
   return { .argv = std::move(argv), .live = std::move(live), .to = std::move(to) };
 }
 
+// The phase whose PATH found this project's script (kEnvPhase, from pkg_env_for_phase).
+struct calling_phase {
+  std::filesystem::path bin;
+  std::filesystem::path manifest;
+  std::string pkg;
+  pkg_phase phase;
+  std::filesystem::path root;
+};
+
+// None under `--manifest`, or through another project's bin dir: those name another run.
+std::optional<calling_phase> calling_phase_of(cmd_product::cfg const &cfg) {
+  shell_env_t const live{ shell_getenv() };
+  std::string const *const raw{ env_get(live, kEnvPhase) };
+  if (!raw || !cfg.project_dir || cfg.manifest_path) { return std::nullopt; }
+
+  picojson::value at;
+  std::string const err{ picojson::parse(at, *raw) };
+  auto const field{ [&](char const *key) {
+    if (!err.empty() || !at.is<picojson::object>() || !at.get(key).is<std::string>()) {
+      throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw });
+    }
+    return at.get(key).get<std::string>();
+  } };
+  std::filesystem::path const bin{ util_path_from_utf8(field("bin")) };
+  std::error_code ec;
+  if (!std::filesystem::equivalent(bin, *cfg.project_dir, ec)) { return std::nullopt; }
+  auto const phase{ pkg_phase_parse(field("phase")) };
+  if (!phase) { throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw }); }
+  return calling_phase{ .bin = bin,
+                        .manifest = util_path_from_utf8(field("manifest")),
+                        .pkg = field("pkg"),
+                        .phase = *phase,
+                        .root = util_path_from_utf8(field("root")) };
+}
+
+// The tool as that phase would run it, in the caller's env and cwd: nothing installs, so a
+// package mid-build runs its own products without re-entering its lock.
+tool_plan plan_phase_tool(engine &eng, calling_phase const &at, std::string const &name) {
+  pkg *const p{ eng.find_exact(pkg_key{ at.pkg }) };
+  if (!p) { throw_runtime_error({ "product: ", at.manifest, " has no '", at.pkg, "'" }); }
+  std::string program;
+  auto argv{ product_phase_argv(p, at.phase, name, at.root, program) };
+  shell_env_t live{ shell_getenv() };
+  if (!util_path_from_utf8(argv.front()).has_parent_path()) {
+    std::string const *const path{ env_get(live, "PATH") };
+    std::error_code ec;
+    auto found{ product_util_find_program(argv.front(),
+                                          program,
+                                          path ? *path : std::string{},
+                                          std::filesystem::current_path(ec),
+                                          &at.bin) };
+    if (!found) {  // past the bin dir: a bare program would find this script again
+      throw_runtime_error(
+          { "product: '", name, "' runs '", argv.front(), "', not found on PATH" });
+    }
+    argv.front() = std::move(*found);
+  }
+  return { .argv = std::move(argv), .live = live, .to = std::move(live) };
+}
+
 // Install the provider's closure, then plan the tool from that same engine: one graph.
-// Host packages only, as install and activate resolve.
+// Host packages only, as install and activate resolve. Under a phase, that phase's graph.
 exec_request plan_run(cmd_product::cfg const &cfg,
                       std::optional<std::filesystem::path> const &cli_cache_root) {
+  auto const at{ calling_phase_of(cfg) };
+  auto const manifest_path{ at ? std::optional{ at->manifest } : cfg.manifest_path };
   auto const [m, c]{
-    cmd_startup_load("product", cfg.manifest_path, cli_cache_root, false, cfg.project_dir)
+    cmd_startup_load("product", manifest_path, cli_cache_root, false, cfg.project_dir)
   };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
   eng.resolve_graph(
       engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
-  auto plan{
-    plan_tool(eng, *m, install_provider(eng, cfg.product_name), cfg.product_name)
-  };
+  auto plan{ at ? plan_phase_tool(eng, *at, cfg.product_name)
+                : plan_tool(eng,
+                            *m,
+                            install_provider(eng, cfg.product_name),
+                            cfg.product_name) };
   for (auto const &arg : cfg.args) {  // main's argv is the native encoding
     plan.argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
   }
@@ -226,69 +293,11 @@ exec_request plan_run(cmd_product::cfg const &cfg,
            .to = std::move(plan.to) };
 }
 
-// Under a phase of this project (kEnvPhaseProducts names our bin dir), run what the phase
-// would: its own table's argv, in its own env -- no manifest, no activation, no install,
-// so a package mid-build can run its own products and nothing re-enters its lock.
-std::optional<exec_request> plan_phase_run(cmd_product::cfg const &cfg) {
-  shell_env_t live{ shell_getenv() };
-  std::string const *const raw{ env_get(live, kEnvPhaseProducts) };
-  if (!raw || !cfg.project_dir) { return std::nullopt; }
-
-  picojson::value table;
-  if (std::string const err{ picojson::parse(table, *raw) }; !err.empty()) {
-    throw_runtime_error({ "product: unreadable ", kEnvPhaseProducts, ": ", err });
-  }
-  auto const field{ [&](char const *key) -> picojson::value const & {
-    return table.get(key);
-  } };
-  std::error_code ec;
-  if (!field("bin").is<std::string>() ||
-      !std::filesystem::equivalent(util_path_from_utf8(field("bin").get<std::string>()),
-                                   *cfg.project_dir,
-                                   ec)) {
-    return std::nullopt;  // another project's tool, run from inside a phase
-  }
-
-  std::string const &name{ cfg.product_name };
-  std::string const who{ field("for").to_str() };
-  auto const &products{ field("products") };
-  if (!products.is<picojson::object>() || !products.contains(name)) {
-    throw_runtime_error({ "product: '",
-                          name,
-                          "' is not available to ",
-                          who,
-                          "; declare it: { product = \"",
-                          name,
-                          "\" }" });
-  }
-  auto const &entry{ products.get(name) };
-  if (!entry.is<picojson::array>()) {
-    throw_runtime_error({ "product: '", name, "' for ", who, ": ", entry.to_str() });
-  }
-
-  std::vector<std::string> argv;
-  for (auto const &arg : entry.get<picojson::array>()) { argv.push_back(arg.to_str()); }
-  if (argv.empty() || !util_path_from_utf8(argv.front()).has_parent_path()) {
-    throw_runtime_error({ "product: '",  // a bare program would find this script again
-                          name,
-                          "' runs '",
-                          argv.empty() ? "" : argv.front(),
-                          "', not found on ",
-                          who,
-                          "'s PATH" });
-  }
-  for (auto const &arg : cfg.args) {  // main's argv is the native encoding
-    argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
-  }
-  return exec_request{ .argv = std::move(argv), .from = live, .to = std::move(live) };
-}
-
 }  // namespace
 
 // The tool owns stdout: anything envy or a spec's Lua prints meanwhile goes to stderr.
 // main runs the request once the tui is down.
 void cmd_product::run() const {
-  if (auto phase{ plan_phase_run(cfg_) }) { throw std::move(*phase); }
   auto request{ [&] {
     stdout_to_stderr redirect;
     try {

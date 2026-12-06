@@ -79,7 +79,7 @@ class UseTests(EnvyTestCase):
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn(_FRESH_PIN, path.read_text(encoding="utf-8"))
-        self.assertNotIn("envy sync", run.stderr)
+        self.assertNotIn("--sync-only", run.stderr)
 
     def test_repins_an_already_pinned_manifest(self):
         path = self.manifest(

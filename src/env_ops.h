@@ -34,8 +34,8 @@ using env_ops = std::vector<env_entry>;  // one package's ENV, sorted by name
 inline constexpr char kEnvStatePrefix[]{ "ENVY_ACTIVATE_" };
 inline constexpr char kEnvStateRoot[]{ "ENVY_ACTIVATE_ROOT" };
 inline constexpr char kEnvStateSchema[]{ "1" };
-// What a phase may run by bare name, for `product --run` under it (product_phase_table).
-inline constexpr char kEnvPhaseProducts[]{ "ENVY_PHASE_PRODUCTS" };
+// The phase a bin-dir script runs under, for its `product --run` (pkg_env_for_phase).
+inline constexpr char kEnvPhase[]{ "ENVY_PHASE" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 

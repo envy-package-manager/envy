@@ -100,7 +100,7 @@ void lua_envy_run_install(sol::table &envy_table) {
                                                     : pkg_default_shell(p) };
 
     std::optional<std::filesystem::path> cwd;
-    shell_env_t env{ pkg_env_for_context(ctx, L) };
+    shell_env_t env{ pkg_env_for_context(ctx) };
 
     if (opts_table) {
       sol::table opts{ *opts_table };

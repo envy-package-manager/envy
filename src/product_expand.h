@@ -71,16 +71,13 @@ void product_expand_check(pkg *p,
 // '@envy deploy', which leaves no product scripts there.
 std::filesystem::path product_bin_dir(pkg const *p, bool deployed);
 
-// What `p` may run by bare name in `phase` -- its own products and those of `members`,
-// the phase's closure -- as the JSON `product --run` reads from kEnvPhaseProducts:
-// { "bin": dir, "for": "<identity> <phase>", "products": { name: argv | "why not" } }.
-std::string product_phase_table(pkg *p,
-                                pkg_phase phase,
-                                std::vector<pkg *> const &members,
-                                std::filesystem::path const &state_root,
-                                lua_State *held,
-                                shell_env_t const &env,
-                                std::filesystem::path const &bin);
+// `name` as `p`'s `phase` runs it, for a `product --run` under that phase: authorized as
+// `{{name}}` is, payloads predicted, program as written. `program`: argv[0]'s product.
+std::vector<std::string> product_phase_argv(pkg *p,
+                                            pkg_phase phase,
+                                            std::string const &name,
+                                            std::filesystem::path const &state_root,
+                                            std::string &program);
 
 // Expands and runs a phase's shell text in `p`'s shell and phase environment.
 void product_run_phase_script(pkg *p,

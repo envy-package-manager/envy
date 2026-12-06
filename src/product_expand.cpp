@@ -5,12 +5,9 @@
 #include "manifest.h"
 #include "pkg.h"
 #include "pkg_env.h"
-#include "platform.h"
 #include "product_util.h"
 #include "trace.h"
 #include "tui_actions.h"
-
-#include "picojson.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -436,8 +433,34 @@ void check_own_command(pkg *p,
   }
 }
 
-// argv for `provider`'s `name` in `consumer`'s phase; own commands use `held` and the
-// phase's edges. A bare program resolves on `path()`, past its bin-dir wrapper, or stays.
+// argv for `provider`'s `name` in `consumer`'s phase, payloads at `dirs`, program as
+// written; own commands use `held` and the phase's edges. `program`: argv[0]'s product.
+std::vector<std::string> phase_argv_unresolved(
+    pkg *consumer,
+    pkg *provider,
+    std::string const &name,
+    pkg_phase phase,
+    std::filesystem::path const &state_root,
+    lua_State *held,
+    function_ref<std::filesystem::path(pkg *)> dirs,
+    std::string &program) {
+  std::string const splicer{ "'{{" + name + "}}'" };
+  auto const owner{ [&](pkg *of, std::string const &n) {  // own: authorized by the phase
+    return of == consumer ? product_authorize(consumer, phase, n, splicer, false).provider
+                          : product_util_owner(of, n);
+  } };
+  return product_util_argv(provider,
+                           name,
+                           { .pkg_path = dirs,
+                             .state_root = state_root,
+                             .owner = owner,
+                             .held_pkg = consumer,
+                             .held = held },
+                           &program);
+}
+
+// phase_argv_unresolved, a bare program resolved on `path()` from `cwd`, past its bin-dir
+// wrapper; unfound, it stays bare.
 std::vector<std::string> phase_argv(pkg *consumer,
                                     pkg *provider,
                                     std::string const &name,
@@ -446,21 +469,11 @@ std::vector<std::string> phase_argv(pkg *consumer,
                                     lua_State *held,
                                     function_ref<std::string()> path,
                                     std::filesystem::path const &cwd) {
-  auto const dirs{ [&](pkg *q) { return product_payload_dir(consumer, q); } };
-  std::string const splicer{ "'{{" + name + "}}'" };
-  auto const owner{ [&](pkg *of, std::string const &n) {  // own: authorized by the phase
-    return of == consumer ? product_authorize(consumer, phase, n, splicer, false).provider
-                          : product_util_owner(of, n);
-  } };
   std::string program;
-  auto argv{ product_util_argv(provider,
-                               name,
-                               { .pkg_path = dirs,
-                                 .state_root = state_root,
-                                 .owner = owner,
-                                 .held_pkg = consumer,
-                                 .held = held },
-                               &program) };
+  auto const dirs{ [&](pkg *q) { return product_payload_dir(consumer, q); } };
+  auto argv{
+    phase_argv_unresolved(consumer, provider, name, phase, state_root, held, dirs, program)
+  };
   if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
 
   // Resolve as `--run` does: past aliases, builtins and the product's own wrapper.
@@ -718,55 +731,21 @@ std::filesystem::path product_bin_dir(pkg const *p, bool deployed) {
   return ec ? std::filesystem::path{} : dir;
 }
 
-std::string product_phase_table(pkg *p,
-                                pkg_phase phase,
-                                std::vector<pkg *> const &members,
-                                std::filesystem::path const &state_root,
-                                lua_State *held,
-                                shell_env_t const &env,
-                                std::filesystem::path const &bin) {
-  std::vector<std::string> const names{ [&] {  // those with a script that runs here
-    std::vector<std::string> out;
-    for (pkg *q : members) {
-      std::lock_guard const deps_lock(q->deps_mutex);
-      for (auto const &[name, entry] : q->products) {
-        if (entry.script &&
-            util_platform_matches(
-                util_platform_intersect(entry.platforms, q->resolved_platforms),
-                platform::os_name(),
-                platform::arch_name())) {
-          out.push_back(name);
-        }
-      }
-    }
-    return out;
-  }() };
-
+std::vector<std::string> product_phase_argv(pkg *p,
+                                            pkg_phase phase,
+                                            std::string const &name,
+                                            std::filesystem::path const &state_root,
+                                            std::string &program) {
   std::string const what{ p->cfg->identity + " during " +
                           std::string{ pkg_phase_name(phase) } };
-  auto const path{ [&] {
-    std::string const *const v{ env_get(env, "PATH") };
-    return v ? *v : std::string{};
-  } };
-  picojson::object products;
-  for (auto const &name : names) {  // a failure is the tool's error, not the phase's
-    products[name] = [&] {
-      try {
-        pkg *const provider{ product_authorize(p, phase, name, what, false).provider };
-        picojson::array argv;
-        for (auto &arg :
-             phase_argv(p, provider, name, phase, state_root, held, path, state_root)) {
-          argv.emplace_back(std::move(arg));
-        }
-        return picojson::value{ std::move(argv) };
-      } catch (std::exception const &e) { return picojson::value{ e.what() }; }
-    }();
-  }
-  picojson::object table;
-  table["bin"] = picojson::value{ util_path_to_utf8(bin) };
-  table["for"] = picojson::value{ what };
-  table["products"] = picojson::value{ std::move(products) };
-  return picojson::value{ std::move(table) }.serialize();
+  return phase_argv_unresolved(p,
+                               product_authorize(p, phase, name, what, false).provider,
+                               name,
+                               phase,
+                               state_root,
+                               nullptr,
+                               [](pkg *q) { return pkg_predicted_path(q); },
+                               program);
 }
 
 std::filesystem::path product_payload_dir(pkg *consumer, pkg *provider) {
@@ -809,7 +788,7 @@ void product_run_phase_script(pkg *p,
                               tui::section_handle section,
                               std::filesystem::path const &cache_root) {
   resolved_shell const shell{ pkg_default_shell(p) };
-  shell_env_t env{ pkg_env_for_phase(p, phase, state_root, held) };
+  shell_env_t env{ pkg_env_for_phase(p, phase, state_root) };
   std::string const what{ p->cfg->identity + " " + std::string{ verb } };
   std::string const text{ product_expand(script,
                                          { .p = p,
