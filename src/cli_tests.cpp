@@ -1236,9 +1236,11 @@ TEST_CASE("cli_parse: global cache-root flag") {
   }
 
   SUBCASE("cache-root works with install --sync-only") {
-    std::vector<std::string> args{
-      "envy", "--cache-root", "/my/cache", "install", "--sync-only"
-    };
+    std::vector<std::string> args{ "envy",
+                                   "--cache-root",
+                                   "/my/cache",
+                                   "install",
+                                   "--sync-only" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1606,9 +1608,8 @@ TEST_CASE("cli_parse: cmd_init --platform") {
 TEST_CASE("cli_parse: cmd_init --pin-sums") {
   SUBCASE("default is off") {
     // Attestation is opt-in: `envy init` must keep working with no network reachable.
-    std::vector<std::string> args{
-      "envy", "init", "/tmp/proj", "/tmp/bin", "--platform", "all"
-    };
+    std::vector<std::string> args{ "envy",     "init",       "/tmp/proj",
+                                   "/tmp/bin", "--platform", "all" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1635,9 +1636,9 @@ TEST_CASE("cli_parse: cmd_init --pin-sums") {
   SUBCASE("--pin-sums composes with --mirror") {
     // The pin is fetched from whichever mirror the project will actually bootstrap from,
     // so these two have to be usable together.
-    std::vector<std::string> args{ "envy",       "init",       "/tmp/proj", "/tmp/bin",
-                                   "--mirror",   "s3://b/rel", "--pin-sums", "--platform",
-                                   "all" };
+    std::vector<std::string> args{ "envy",       "init",       "/tmp/proj",
+                                   "/tmp/bin",   "--mirror",   "s3://b/rel",
+                                   "--pin-sums", "--platform", "all" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1654,9 +1655,8 @@ TEST_CASE("cli_parse: cmd_init --pin-sums") {
 TEST_CASE("cli_parse: cmd_init --envy-version") {
   SUBCASE("absent by default") {
     // Omitted means "this binary", the only version an init can stamp without re-execing.
-    std::vector<std::string> args{
-      "envy", "init", "/tmp/proj", "/tmp/bin", "--platform", "all"
-    };
+    std::vector<std::string> args{ "envy",     "init",       "/tmp/proj",
+                                   "/tmp/bin", "--platform", "all" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1668,9 +1668,8 @@ TEST_CASE("cli_parse: cmd_init --envy-version") {
   }
 
   SUBCASE("takes a version value") {
-    std::vector<std::string> args{ "envy",     "init",           "/tmp/proj",
-                                   "/tmp/bin", "--envy-version", "1.2.3",
-                                   "--platform", "all" };
+    std::vector<std::string> args{ "envy",           "init",  "/tmp/proj",  "/tmp/bin",
+                                   "--envy-version", "1.2.3", "--platform", "all" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1685,10 +1684,11 @@ TEST_CASE("cli_parse: cmd_init --envy-version") {
   SUBCASE("composes with --mirror and --pin-sums") {
     // The requested version is downloaded from that mirror, and the child pins the sums of
     // the version it turned out to be, so all three have to be usable together.
-    std::vector<std::string> args{ "envy",     "init",           "/tmp/proj",
-                                   "/tmp/bin", "--envy-version", "9.8.7",
-                                   "--mirror", "s3://b/rel",     "--pin-sums",
-                                   "--platform", "all" };
+    std::vector<std::string> args{
+      "envy",           "init",       "/tmp/proj", "/tmp/bin",
+      "--envy-version", "9.8.7",      "--mirror",  "s3://b/rel",
+      "--pin-sums",     "--platform", "all"
+    };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1704,13 +1704,8 @@ TEST_CASE("cli_parse: cmd_init --envy-version") {
   }
 
   SUBCASE("value is required when the flag appears") {
-    std::vector<std::string> args{ "envy",
-                                   "init",
-                                   "/tmp/proj",
-                                   "/tmp/bin",
-                                   "--platform",
-                                   "all",
-                                   "--envy-version" };
+    std::vector<std::string> args{ "envy",       "init", "/tmp/proj",     "/tmp/bin",
+                                   "--platform", "all",  "--envy-version" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -3604,11 +3599,25 @@ TEST_CASE("cli_parse: help is available everywhere and runs nothing") {
   }
 
   SUBCASE("every subcommand") {
-    for (char const *name :
-         { "cache", "export",      "extract", "fetch",   "git-resolve", "hash",
-           "import", "init",       "install", "lua",     "merge-depot", "mirror-envy",
-           "package", "product",   "run",     "shell",   "state",       "use",
-           "version" }) {
+    for (char const *name : { "cache",
+                              "export",
+                              "extract",
+                              "fetch",
+                              "git-resolve",
+                              "hash",
+                              "import",
+                              "init",
+                              "install",
+                              "lua",
+                              "merge-depot",
+                              "mirror-envy",
+                              "package",
+                              "product",
+                              "run",
+                              "shell",
+                              "state",
+                              "use",
+                              "version" }) {
       prints_help({ "envy", name, "--help" }, std::string{ "envy " } + name);
       prints_help({ "envy", name, "-h" }, std::string{ "envy " } + name);
     }

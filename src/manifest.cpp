@@ -538,10 +538,11 @@ envy_meta parse_envy_meta(std::string_view content) {
         } else if (key == "platforms") {
           result.platforms = util_parse_platforms(value);
           if (!result.platforms) {
-            throw_runtime_error({ "'@envy platforms' must be \"posix\", \"windows\" or "
-                                  "\"all\", got: '",
-                                  value,
-                                  "'" });
+            throw_runtime_error(
+                { "'@envy platforms' must be \"posix\", \"windows\" or "
+                  "\"all\", got: '",
+                  value,
+                  "'" });
           }
         } else if (key == "package-depot") {
           throw_runtime_error(
