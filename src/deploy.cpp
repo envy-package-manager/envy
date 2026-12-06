@@ -205,8 +205,8 @@ void deploy_product_scripts(fs::path const &bin_dir,
 
   size_t removed{ 0 };
   std::error_code ec;
-  for (auto const &entry : prune ? fs::directory_iterator(bin_dir, ec)
-                                 : fs::directory_iterator{}) {
+  for (auto const &entry :
+       prune ? fs::directory_iterator(bin_dir, ec) : fs::directory_iterator{}) {
     if (!entry.is_regular_file()) { continue; }
 
     std::string filename{ entry.path().filename().string() };

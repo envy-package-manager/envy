@@ -1236,9 +1236,11 @@ TEST_CASE("cli_parse: global cache-root flag") {
   }
 
   SUBCASE("cache-root works with install --sync-only") {
-    std::vector<std::string> args{
-      "envy", "--cache-root", "/my/cache", "install", "--sync-only"
-    };
+    std::vector<std::string> args{ "envy",
+                                   "--cache-root",
+                                   "/my/cache",
+                                   "install",
+                                   "--sync-only" };
     auto argv{ make_argv(args) };
 
     auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
@@ -1593,7 +1595,6 @@ TEST_CASE("cli_parse: cmd_install bin-dir flags") {
     CHECK_FALSE(parsed.cmd_cfg.has_value());
     CHECK_FALSE(parsed.cli_output.empty());
   }
-
 }
 
 TEST_CASE("cli_parse: cmd_init --platform") {
@@ -3660,11 +3661,25 @@ TEST_CASE("cli_parse: help is available everywhere and runs nothing") {
   }
 
   SUBCASE("every subcommand") {
-    for (char const *name :
-         { "cache",   "export",      "extract", "fetch",   "git-resolve",
-           "hash",    "import",      "init",    "install", "lua",
-           "merge-depot", "mirror-envy", "package", "product", "run",
-           "shell",   "state",       "use",     "version" }) {
+    for (char const *name : { "cache",
+                              "export",
+                              "extract",
+                              "fetch",
+                              "git-resolve",
+                              "hash",
+                              "import",
+                              "init",
+                              "install",
+                              "lua",
+                              "merge-depot",
+                              "mirror-envy",
+                              "package",
+                              "product",
+                              "run",
+                              "shell",
+                              "state",
+                              "use",
+                              "version" }) {
       prints_help({ "envy", name, "--help" }, std::string{ "envy " } + name);
       prints_help({ "envy", name, "-h" }, std::string{ "envy " } + name);
     }

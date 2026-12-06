@@ -253,8 +253,13 @@ std::optional<exec_request> plan_phase_run(cmd_product::cfg const &cfg) {
   std::string const who{ field("for").to_str() };
   auto const &products{ field("products") };
   if (!products.is<picojson::object>() || !products.contains(name)) {
-    throw_runtime_error({ "product: '", name, "' is not available to ", who,
-                          "; declare it: { product = \"", name, "\" }" });
+    throw_runtime_error({ "product: '",
+                          name,
+                          "' is not available to ",
+                          who,
+                          "; declare it: { product = \"",
+                          name,
+                          "\" }" });
   }
   auto const &entry{ products.get(name) };
   if (!entry.is<picojson::array>()) {

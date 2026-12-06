@@ -137,7 +137,8 @@ shell_env_t pkg_env_for_phase(pkg *p,
   if (!bin.empty()) {  // the scripts' `product --run` reads this instead of activating
     std::vector<pkg *> members{ p };
     for (auto const &[q, _] : depth) { members.push_back(q); }
-    env_put(env, kEnvPhaseProducts,
+    env_put(env,
+            kEnvPhaseProducts,
             product_phase_table(p, phase, members, root, held, env, bin));
     env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->eng->cache_root()));  // its envy
   }
