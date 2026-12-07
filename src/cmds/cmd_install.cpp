@@ -93,13 +93,15 @@ void cmd_install::execute() {
   }
 
   auto const host{ engine_filter_host_platform(targets) };
-  auto const other{ [&] {  // their scripts live here too (a query names host packages only)
-    std::vector<pkg_cfg const *> v;
-    std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
-      return std::ranges::find(host, t) == host.end();
-    });
-    return v;
-  }() };
+  auto const other{
+    [&] {  // their scripts live here too (a query names host packages only)
+      std::vector<pkg_cfg const *> v;
+      std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
+        return std::ranges::find(host, t) == host.end();
+      });
+      return v;
+    }()
+  };
 
   eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
   eng.resolve_graph(host);
