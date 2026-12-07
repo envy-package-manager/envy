@@ -629,9 +629,7 @@ int spawn_and_wait(std::filesystem::path const &binary,
                                      &pi) };
   DWORD const err{ GetLastError() };
   if (nul != INVALID_HANDLE_VALUE) { CloseHandle(nul); }
-  if (!started) {
-    throw_runtime_error({ "exec_process: CreateProcess failed: ", err });
-  }
+  if (!started) { throw_runtime_error({ "exec_process: CreateProcess failed: ", err }); }
 
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD exit_code{};
