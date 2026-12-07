@@ -6,12 +6,14 @@ Specs are written raw (no str.format) so braces read as envy sees them.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
 
 from . import test_config
 from .env import EnvyTestCase
+from .trace_parser import PkgPhase
 
 PY = Path(sys.executable)
 WINDOWS = sys.platform == "win32"
@@ -22,6 +24,7 @@ _REC_PY = "import json, sys\nwith open(sys.argv[1], 'w') as f:\n    json.dump(sy
 
 
 class TestPhaseProducts(EnvyTestCase):
+    envy_watchdog_timeout = 2 * TIMEOUT  # a hang fails its own test at TIMEOUT instead
     def setUp(self) -> None:
         super().setUp()
         self.rec_py = self.write_spec("rec.py", _REC_PY)
@@ -59,12 +62,12 @@ class TestPhaseProducts(EnvyTestCase):
         )
 
     def manifest(self, *specs: tuple[str, Path], setup: list[str] | None = None,
-                 header: str = "") -> Path:
+                 header: str = "", deploy: bool = False) -> Path:
         entries = [("local.py@v1", self.py_spec), ("local.tool@v1", self.tool_spec)]
         lines = [test_config.spec_entry(*e) for e in entries]
         for identity, path in specs:
             lines.append(test_config.spec_entry(identity, path, setup=setup))
-        m = test_config.write_spec_manifest(self.work, lines)
+        m = test_config.write_spec_manifest(self.work, lines, deploy=deploy)
         if header:
             m.write_text(m.read_text(encoding="utf-8") + header, encoding="utf-8")
         return m
@@ -406,9 +409,295 @@ class TestPhaseProducts(EnvyTestCase):
                    "local.c@v1 BUILD: pkg 'local.c@v1' does not declare product "
                    "dependency on '.ID'; for the braces themselves write '{{{{.ID}}}}'")
 
-    def test_transitive_product_is_refused_with_a_hint(self):
-        c = self.consumer('BUILD = "{{py}} -c 1"\n')
-        self.fails(self.manifest(("local.c@v1", c)), '{ product = "py" }')
+    def test_transitive_product_resolves(self):  # py reaches c only through tool
+        c = self.consumer('BUILD = "{{py}} {{rec.py}} out.json t"\n')
+        self.assertEqual(["t"], self.recorded(self.manifest(("local.c@v1", c))))
+
+    def test_transitive_product_waits_for_its_edge(self):
+        c = self.consumer('BUILD = "{{py}} -c 1"\n',
+                          deps='{ product = "rec", needed_by = "install" }')
+        self.fails(self.manifest(("local.c@v1", c)),
+                   "product 'py' needed_by 'install' but accessed during 'build'")
+
+    def test_grant_takes_the_earliest_edge_reaching_the_provider(self):
+        """py is behind rec's edge (install) and mid's (build): BUILD may use it."""
+        mid = self.write_spec(
+            "mid.lua",
+            'IDENTITY = "local.mid@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { product = "py" } }\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        c = self.consumer('BUILD = "{{py}} -c 1"\n',
+                          deps='{ product = "rec", needed_by = "install" }, '
+                               f'{{ spec = "local.mid@v1", source = "{self.lua_path(mid)}", '
+                               'needed_by = "build" }')
+        self.install_ok(self.manifest(("local.c@v1", c)))
+
+    def test_check_waits_for_every_dependencys_check(self):
+        """c's hash folds in tool's, so c's check follows tool's though its edge is install's."""
+        c = self.consumer('INSTALL = "{{rec}} out.json a"\n',
+                          deps='{ product = "rec", needed_by = "install" }')
+        r = self.install_ok(self.manifest(("local.c@v1", c)))
+        def first(event: str, spec: str) -> int:
+            return min(e.seq for e in r.events(event, spec) if e.phase == PkgPhase.PKG_CHECK)
+        self.assertLess(first("phase_complete", "local.tool@v1"),
+                        first("phase_start", "local.c@v1"))
+
+    def test_product_outside_the_closure_is_refused_with_a_hint(self):
+        other = self.write_spec(
+            "other.lua",
+            'IDENTITY = "local.other@v1"\nUSER_MANAGED = true\n'
+            'PRODUCTS = { zz = "zz" }\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        c = self.consumer('BUILD = "{{zz}}"\n')
+        self.fails(self.manifest(("local.other@v1", other), ("local.c@v1", c)),
+                   "'local.other@v1' provides product 'zz'", '{ product = "zz" }')
+
+    # -- bare names: the bin dir on a phase's PATH --------------------------
+
+    def user_spec(self, name: str, products: str) -> Path:
+        """local.<name>@v1: user-managed, always satisfied, declaring `products`."""
+        return self.write_spec(
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\nUSER_MANAGED = true\n'
+            f"PRODUCTS = {products}\n"
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+
+    def probe(self, out: Path) -> str:
+        """Shell text recording the PATH it runs with, and ENVY_PHASE, to `out` as JSON."""
+        return (f"{PY.as_posix()} -c \"import json, os; json.dump([os.environ['PATH']"
+                f".split(os.pathsep), os.environ.get('ENVY_PHASE')], "
+                f"open('{out.as_posix()}', 'w'))\"")
+
+    def probed(self, out: Path) -> tuple[list[str], str | None]:
+        path, phase = json.loads(out.read_text("utf-8"))
+        return [os.path.realpath(e) for e in path if e], phase
+
+    def host_tool(self, name: str) -> dict[str, str]:
+        """An env whose PATH leads with a host `name` that runs rec.py."""
+        tools = self.make_temp_dir("host")
+        if WINDOWS:
+            (tools / f"{name}.cmd").write_text(f'@"{PY}" "{self.rec_py}" %*\n')
+        else:
+            (tools / name).write_text(f'#!/bin/sh\nexec "{PY}" "{self.rec_py}" "$@"\n')
+            (tools / name).chmod(0o755)
+        env = test_config.get_test_env()
+        env["PATH"] = os.pathsep.join([str(tools), env["PATH"]])
+        return env
+
+    def other_spec(self) -> Path:
+        """local.other@v1: a project product no consumer here depends on."""
+        return self.user_spec("other", '{ zz = "zz" }')
+
+    def test_bare_command_product_runs_from_the_bin_dir(self):
+        c = self.consumer('BUILD = "rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["a", "b"], self.recorded(m))
+
+    def test_package_stamps_the_scripts_its_phases_run(self):
+        """No install ever ran: `package` stamps the bin dir before c's BUILD needs `rec`."""
+        c = self.consumer('BUILD = "rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["a", "b"], self.read(m, "out.json"))
+        self.assertTrue((self.work / "envy-bin" / ("rec.bat" if WINDOWS else "rec")).exists())
+
+    def test_product_run_stamps_the_scripts_its_phases_run(self):
+        c = self.consumer('BUILD = "rec out.json r"\n'
+                          'PRODUCTS = { show = { command = { "{{py}}", "-c", "print(42)" } } }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        r = self.run_envy("product", "--run", "show", "--manifest", m, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("42", r.stdout.strip())
+        self.assertEqual(["r"], self.read(m, "out.json"))
+
+    def test_bare_product_runs_in_the_phase_env(self):
+        """No activation: the tool sees the phase's sandboxed ENV, not the project's."""
+        envtool = self.write_spec(
+            "envtool.lua",
+            'IDENTITY = "local.envtool@v1"\n'
+            'DEPENDENCIES = { { product = "py" } }\n'
+            "FETCH = function() end\n"
+            "ENV = function(pkg_dir, pkg_state_dir) return { PHASE_STATE = pkg_state_dir } end\n"
+            "PRODUCTS = { envrec = { command = { \"{{py}}\", \"-c\",\n"
+            "  \"import json, os, sys; json.dump([os.environ['PHASE_STATE']], "
+            "open(sys.argv[1], 'w'))\" } } }\n",
+        )
+        c = self.consumer('BUILD = "envrec out.json"\n', deps='{ product = "envrec" }')
+        m = self.manifest(("local.envtool@v1", envtool), ("local.c@v1", c), deploy=True)
+        [state] = self.recorded(m)
+        self.assertTrue(Path(state).is_relative_to(self.cache_root), state)
+
+    def test_bare_name_outside_the_phase_runs_the_hosts(self):
+        """As if the script weren't there: the project's `zz` is no dependency of c's."""
+        out = self.work / "zz.json"
+        c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n')
+        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
+                          deploy=True)
+        r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["h"], json.loads(out.read_text("utf-8")))
+
+    def test_own_product_not_yet_installed_runs_the_hosts(self):
+        """c's own `zown` lands at INSTALL; until then its BUILD finds the host's."""
+        out = self.work / "own.json"
+        c = self.consumer(f'BUILD = "zown {out.as_posix()} o"\n'
+                          'PRODUCTS = { zown = "bin/zown" }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        r = self.install(m, env=self.host_tool("zown"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["o"], json.loads(out.read_text("utf-8")))
+
+    def test_bare_name_resolves_the_graph_its_build_did(self):
+        """`install local.a@v1` leaves local.b@v1 out, so `tag` is the weak fallback's; a
+        bare name's process resolves those roots too, not the whole manifest."""
+        def tagger(name: str) -> Path:
+            return self.user_spec(name, f'{{ tag = {{ command = {{ "{PY.as_posix()}", "-c",'
+                                        f' "import json, sys; json.dump([\'{name}\'], '
+                                        f'open(sys.argv[1], \'w\'))" }} }} }}')
+        fb, b = tagger("fb"), tagger("b")
+        braces, bare = self.work / "braces.json", self.work / "bare.json"
+        a = self.write_spec(
+            "a.lua",
+            'IDENTITY = "local.a@v1"\n'
+            f'DEPENDENCIES = {{ {{ product = "tag", weak = {{ spec = "local.fb@v1", '
+            f'source = "{self.lua_path(fb)}" }} }} }}\n'
+            "FETCH = function() end\n"
+            "BUILD = function()\n"
+            f'  envy.run("{{{{tag}}}} {braces.as_posix()}")\n'
+            f'  envy.run("tag {bare.as_posix()}")\n'
+            "end\n",
+        )
+        m = self.manifest(("local.b@v1", b), ("local.a@v1", a), deploy=True)
+        r = self.install(m, "local.a@v1", timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["fb"], json.loads(braces.read_text("utf-8")))
+        self.assertEqual(["fb"], json.loads(bare.read_text("utf-8")))
+
+    def test_own_product_runs_by_bare_name(self):
+        """No nested install: the package is mid-build, holding its own lock."""
+        c = self.consumer('BUILD = "own out.json k"\n'
+                          'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["k"], self.recorded(m))
+
+    def test_bare_program_resolves_on_the_callers_path(self):
+        """The script resolves a bare program where it runs: envy.run's PATH counts."""
+        tools = self.make_temp_dir("tools")
+        if WINDOWS:
+            (tools / "zrec.cmd").write_text(f'@"{PY}" "{self.rec_py}" %*\n')
+        else:
+            (tools / "zrec").write_text(f'#!/bin/sh\nexec "{PY}" "{self.rec_py}" "$@"\n')
+            (tools / "zrec").chmod(0o755)
+        path = os.pathsep.join([str(self.work / "envy-bin"), str(tools), os.environ["PATH"]])
+        c = self.consumer(
+            "BUILD = function()\n"
+            f'  envy.run("zrec out.json p", {{ env = {{ PATH = [==[{path}]==] }} }})\n'
+            "end\n",
+            deps='{ product = "zrec" }',
+        )
+        m = self.manifest(("local.bare@v1", self.user_spec("bare", '{ zrec = "zrec" }')),
+                          ("local.c@v1", c), deploy=True)
+        self.assertEqual(["p"], self.recorded(m))
+
+    @unittest.skipIf(" " in str(PY), "the interpreter is written unquoted")
+    def test_fetch_dependency_builds_without_the_bin_dir(self):
+        """It builds during resolution, before stamping; a bare name's resolve would wait
+        on its own lock."""
+        seen, seen_c = self.work / "seen.json", self.work / "seen_c.json"
+        s = self.write_spec(
+            "s.lua",
+            'IDENTITY = "local.s@v1"\nFETCH = function() end\n'
+            f"BUILD = [==[{self.probe(seen)}]==]\n",
+        )
+        parent = self.write_spec(
+            "parent.lua",
+            'IDENTITY = "local.parent@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { spec = "gen.thing@v1", source = {\n'
+            f'  dependencies = {{ {{ spec = "local.s@v1", source = "{self.lua_path(s)}" }} }},\n'
+            "  fetch = function(tmp_dir)\n"
+            '    local f = io.open(tmp_dir .. "/spec.lua", "w")\n'
+            "    f:write('IDENTITY = \"gen.thing@v1\"\\nUSER_MANAGED = true\\n' ..\n"
+            "            'SETUP = { m = { CHECK = function() return true end, ' ..\n"
+            "            'INSTALL = function() end } }\\n')\n"
+            "    f:close()\n"
+            '    envy.commit_fetch("spec.lua")\n'
+            "  end } } }\n"
+            "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
+        )
+        c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n")
+        self.install_ok(self.manifest(("local.parent@v1", parent), ("local.c@v1", c),
+                                      deploy=True))
+        bin_dir = os.path.realpath(self.work / "envy-bin")
+        path, phase = self.probed(seen)
+        self.assertNotIn(bin_dir, path)
+        self.assertIsNone(phase)
+        path, phase = self.probed(seen_c)  # the control: an ordinary package's BUILD
+        self.assertIn(bin_dir, path)
+        self.assertIsNotNone(phase)
+
+    def test_spec_fetches_and_setup_pairs_get_no_bin_dir(self):
+        """A spec fetch runs mid-resolution, which a bare name's resolve would wait on; a
+        pair probes the host, where `command -v uown` must not find uown's own script."""
+        seen_fetch, seen_pair = self.work / "fetch.json", self.work / "pair.json"
+        check = ('"command -v uown"' if not WINDOWS else
+                 "function() return false end")
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = {check},\n"
+            f"  INSTALL = [==[{self.probe(seen_pair)}]==] }} }}\n",
+        )
+        parent = self.write_spec(
+            "parent.lua",
+            'IDENTITY = "local.parent@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { spec = "gen.thing@v1", source = {\n'
+            f'  dependencies = {{ {{ spec = "local.py@v1", source = "{self.lua_path(self.py_spec)}" }} }},\n'
+            "  fetch = function(tmp_dir)\n"
+            f"    envy.run([==[{self.probe(seen_fetch)}]==])\n"
+            '    local f = io.open(tmp_dir .. "/spec.lua", "w")\n'
+            "    f:write('IDENTITY = \"gen.thing@v1\"\\nUSER_MANAGED = true\\n' ..\n"
+            "            'SETUP = { m = { CHECK = function() return true end, ' ..\n"
+            "            'INSTALL = function() end } }\\n')\n"
+            "    f:close()\n"
+            '    envy.commit_fetch("spec.lua")\n'
+            "  end } } }\n"
+            "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
+        )
+        lines = [test_config.spec_entry("local.py@v1", self.py_spec),
+                 test_config.spec_entry("local.tool@v1", self.tool_spec),
+                 test_config.spec_entry("local.parent@v1", parent),
+                 test_config.spec_entry("local.u@v1", u, setup=["main"])]
+        m = test_config.write_spec_manifest(self.work, lines, deploy=True)
+        self.install_ok(m)
+        bin_dir = os.path.realpath(self.work / "envy-bin")
+        for out in (seen_fetch, seen_pair):
+            with self.subTest(out=out.name):
+                path, phase = self.probed(out)
+                self.assertNotIn(bin_dir, path)
+                self.assertIsNone(phase)
+
+    def test_manifest_flag_names_another_project(self):
+        """`--manifest` names another project, whose tool runs instead; its own phases see
+        none of this one's ENVY_PHASE."""
+        seen = self.work / "other.json"
+        oth = self.write_spec(
+            "oth.lua",
+            'IDENTITY = "local.oth@v1"\nFETCH = function() end\n'
+            f"BUILD = [==[{self.probe(seen)}]==]\n"
+            f'PRODUCTS = {{ oz = {{ command = {{ "{PY.as_posix()}" }} }} }}\n',
+        )
+        other = test_config.write_spec_manifest(self.make_temp_dir("other"),
+                                                [("local.oth@v1", oth)])
+        c = self.consumer(f'BUILD = "envy product --run oz --manifest {other.as_posix()} '
+                          f'-- {self.rec_py.as_posix()} out.json m"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["m"], self.recorded(m))
+        self.assertIsNone(self.probed(seen)[1])
 
     def test_path_outside_the_safe_set_is_refused(self):
         self.cache_root = self.make_temp_dir("cache") / "with space"

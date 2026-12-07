@@ -61,8 +61,7 @@ struct setup_test_fixture {
                                       .dependencies = {},
                                       .product_dependencies = {},
                                       .weak_references = {},
-                                      .products = {},
-                                      .resolved_weak_dependency_keys = {} });
+                                      .products = {} });
   }
 
   // Install a SETUP table via Lua source, e.g.

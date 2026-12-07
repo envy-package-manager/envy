@@ -363,9 +363,9 @@ Two consumers, one syntax:
 
 - **Shell:** `envy activate` applies every installed package's `ENV` with `<root>` = the project root (depth-first from `PACKAGES`, a package before its dependencies, earlier wins), then the bin dir on `PATH` and `ENVY_PROJECT_ROOT`. See `docs/shell-integration.md`.
 - **Wrappers:** `envy product --run` (every deployed product script) runs the tool in that activation, built from the engine that installed the provider. A caller already in it keeps its env, plus any closure `ENV` it lacks. `./tools/go` sees `GOTOOLCHAIN` in CI as in an activated shell.
-- **Phases:** a package's verbs (string forms, `envy.run`, SETUP pairs) name products as `{{name}}` (`docs/products.md`) and see the `ENV` of everything reached through the edges their phase waits on, with `<root>` = that package's tmp dir (a SETUP pair's: a scratch dir gone when it returns); deepest applies first, so nearer dependencies win, ties by key. A's INSTALL running B's tool that runs C's cargo gets C's `CARGO_HOME`, sandboxed under A's build.
+- **Phases:** a package's verbs (string forms, `envy.run`, SETUP pairs) name products as `{{name}}` (`docs/products.md`) and see the `ENV` of everything reached through the edges their phase waits on, with `<root>` = that package's tmp dir (a SETUP pair's: a scratch dir gone when it returns); deepest applies first, so nearer dependencies win, ties by key. A's INSTALL running B's tool that runs C's cargo gets C's `CARGO_HOME`, sandboxed under A's build. Under `@envy deploy`—with readable `@envy platforms`, run by the envy `@envy version` pins—payload phases (fetch through install) also get the bin dir behind that `ENV`'s `PATH`, so a Makefile's bare `yarn` runs the pinned one. `ENVY_PHASE` names the manifest, package, phase, `<root>`, the run's resolved roots and the package's hash; a script's `product --run` re-resolves exactly those roots, refuses a different hash, and execs what `{{name}}` would render there, in the caller's env—no activation, no install. A name the phase may not run, or the package's own product before INSTALL lands it, is whatever `PATH` holds past the bin dir, as if no script were there. Spec fetches, bootstrap closure members and SETUP pairs get neither: the first two build mid-resolution, which a script's resolve would wait on; a pair probes the host. Every command that runs phases first creates the scripts missing for its graph; `install` alone reconciles the rest.
 
-**Same hash, same bytes:** nothing project- or shell-specific reaches a phase. Phases and Lua `os.getenv` see the pre-activation environment—an activated shell's variables are undone before envy runs any verb—and `pkg_state_dir` in a phase is never the project's. A dependency's `ENV` derives only from its own path, options and spec, all already behind the dependent's key. Project layout (e.g. `CARGO_HOME` under `out/`) belongs in no package's `options`.
+**Same hash, same bytes:** nothing project- or shell-specific reaches a phase but the bin dir on `PATH` and what its scripts read (`ENVY_PHASE`; `ENVY_CACHE_ROOT` under `--cache-root`), which run the phase's own argv; a build that records where it found a tool records that dir—pass a path product instead (`PERL={{perl}}`). Phases and Lua `os.getenv` see the pre-activation environment—an activated shell's variables are undone before envy runs any verb—and `pkg_state_dir` in a phase is never the project's. A dependency's `ENV` derives only from its own path, options and spec, all already behind the dependent's key. Project layout (e.g. `CARGO_HOME` under `out/`) belongs in no package's `options`.
 
 ## Unified DAG Execution Model
 
@@ -640,14 +640,15 @@ Commands implement `void execute()`; failure is an exception, which the CLI turn
 **Package commands:** create an engine over the loaded manifest and hand it the targets;
 failure is an exception carrying every package's message, deduplicated and sorted.
 ```cpp
-void cmd_install::execute() {
-  auto const [m, c]{ cmd_startup_load("install", cfg_.manifest_path, ...) };
+void cmd_vendor::execute() {
+  auto const [m, c]{ cmd_startup_load("vendor", ..., cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.run_full(targets);  // spawns workers, joins them, throws on any failure
 }
 ```
-`run_full` runs the whole ladder; `resolve_graph` stops at `spec_fetch`, which is
-what `install --sync-only` and the query commands (`product`, `package`, `export`) build on.
+`run_full` is `resolve_graph` (stops at `spec_fetch`; what `install --sync-only` and the
+query commands build on), `deploy_refresh`, then `run_to_completion`. `install` calls the
+three itself, stamping and pruning the bin dir in between.
 
 **Parallelism:** Each task (package or SETUP pair) gets its own `std::thread` worker. Workers block on dependency watermarks via condition variables — legal because workers are plain threads, not pooled. Dependency edges wait to "setup complete" while ratcheting the dependency through export, so export overlaps dependents' builds.
 

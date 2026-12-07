@@ -45,6 +45,11 @@ bool declares(std::vector<platform_id> const &platforms, platform_id plat) {
   return std::find(platforms.begin(), platforms.end(), plat) != platforms.end();
 }
 
+std::string stamp_product_script(std::string tmpl, std::string_view product_name) {
+  replace_all(tmpl, "@@PRODUCT_NAME@@", product_name);
+  return tmpl;  // LF as embedded; util_write_script owns the newline policy
+}
+
 fs::path product_script_path(fs::path const &bin_dir,
                              std::string_view product_name,
                              platform_id platform) {
@@ -57,9 +62,7 @@ fs::path product_script_path(fs::path const &bin_dir,
 
 std::string deploy_stamp_product_script(std::string_view product_name,
                                         platform_id platform) {
-  std::string result{ get_product_script_template(platform) };
-  replace_all(result, "@@PRODUCT_NAME@@", product_name);
-  return result;  // LF as embedded; util_write_script owns the newline policy
+  return stamp_product_script(get_product_script_template(platform), product_name);
 }
 
 void deploy_verify_bin_dir(fs::path const &bin_dir,
@@ -132,6 +135,8 @@ script_counts write_product_scripts(fs::path const &bin_dir,
                                     std::vector<product_info> const &products,
                                     bool strict,
                                     std::vector<platform_id> const &platforms) {
+  std::string const templates[]{ get_product_script_template(platform_id::POSIX),
+                                 get_product_script_template(platform_id::WINDOWS) };
   script_counts counts;
   for (auto const &product : products) {
     if (!product.script) { continue; }
@@ -154,8 +159,9 @@ script_counts write_product_scripts(fs::path const &bin_dir,
       // No `default`: -Wswitch is what makes a new script_write fail the build here
       // rather than silently trace the wrong action.
       auto const action{ [&]() -> char const * {
+        std::string const &tmpl{ templates[plat == platform_id::WINDOWS] };
         switch (util_write_script(script_path,
-                                  deploy_stamp_product_script(product.product_name, plat),
+                                  stamp_product_script(tmpl, product.product_name),
                                   plat)) {
           case script_write::UNCHANGED: ++counts.unchanged; return "unchanged";
           case script_write::CREATED:
@@ -271,6 +277,18 @@ std::vector<platform_id> deploy_platforms(envy_meta const &meta) {
         "'" });
 }
 
+void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
+                            std::filesystem::path const &manifest_path,
+                            envy_meta const &meta) {
+  std::error_code ec;
+  fs::create_directories(bin_dir, ec);
+  if (ec) {
+    throw_runtime_error(
+        { "failed to create bin directory ", bin_dir, ": ", ec.message() });
+  }
+  deploy_verify_bin_dir(bin_dir, manifest_path, meta);
+}
+
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
@@ -307,10 +325,7 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
     remove_stale_scripts(bin_dir, products, platforms, deploy && prune)
   };
 
-  if (!deploy) {
-    tui::warn("deployment is disabled in %s", manifest_path.string().c_str());
-    tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
-  } else if (counts.created > 0 || counts.updated > 0 || removed > 0) {
+  if (deploy && (counts.created > 0 || counts.updated > 0 || removed > 0)) {
     tui::info(
         "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
         "removed)",
@@ -320,6 +335,59 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
         counts.unchanged,
         removed);
   }
+}
+
+bool deploy_active(envy_meta const &meta) {
+  return meta.deploy.value_or(false) && meta.platforms &&
+         util_parse_platforms(*meta.platforms) &&
+         (!meta.version || *meta.version == reexec_self_version());
+}
+
+void deploy_refresh(engine const &eng) {
+  manifest const *const m{ eng.get_manifest() };
+  if (!m || !deploy_active(m->meta)) { return; }
+  fs::path const bin_dir{ m->manifest_path.parent_path() / *m->meta.bin };
+  auto const products{ eng.collect_all_products() };
+  struct script {
+    fs::path file;
+    std::string product;  // empty: the launcher
+    platform_id plat;
+  };
+  auto const platforms{ *util_parse_platforms(*m->meta.platforms) };  // deploy_active
+  auto const missing{ [&] {
+    std::vector<script> out;
+    auto const absent{ [](fs::path const &f) {
+      std::error_code ec;
+      return !fs::exists(f, ec) && !ec;
+    } };
+    for (auto const plat : platforms) {
+      if (auto f{ bootstrap_script_path(bin_dir, plat) }; absent(f)) {
+        out.push_back({ std::move(f), {}, plat });
+      }
+      for (auto const &p : products) {
+        if (!p.script || !util_platform_matches_platform_id(p.platforms, plat)) {
+          continue;
+        }
+        if (auto f{ product_script_path(bin_dir, p.product_name, plat) }; absent(f)) {
+          out.push_back({ std::move(f), p.product_name, plat });
+        }
+      }
+    }
+    return out;
+  }() };
+  if (missing.empty()) { return; }
+
+  try {  // a tool or query still runs; install reports what this couldn't write
+    deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta);
+    for (auto const &[file, product, plat] : missing) {
+      if (product.empty()) {
+        bootstrap_write_script(bin_dir, plat);
+      } else {
+        util_write_script(file, deploy_stamp_product_script(product, plat), plat);
+      }
+      tui::debug("deploy: created %s", file.string().c_str());
+    }
+  } catch (std::exception const &e) { tui::warn("bin dir not updated: %s", e.what()); }
 }
 
 }  // namespace envy

@@ -14,6 +14,7 @@
 #include "tui.h"
 #include "util.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
@@ -467,6 +468,23 @@ cache_root_request envy_meta::cache_request(
            .declared_mode = declared_cache_mode,
            .state_dir = state_dir,
            .manifest_dir = manifest_dir };
+}
+
+void envy_meta::require_host(std::string_view cmd) const {
+  auto const declared{ platforms ? util_parse_platforms(*platforms) : std::nullopt };
+  if (!declared || std::ranges::find(*declared, platform::native()) != declared->end()) {
+    return;
+  }
+  char const *const flavor{ platform::native() == platform_id::WINDOWS ? "windows"
+                                                                       : "posix" };
+  throw_runtime_error({ cmd,
+                        ": '@envy platforms \"",
+                        *platforms,
+                        "\"' excludes this host's OS (",
+                        platform::os_name(),
+                        "); declare \"",
+                        flavor,
+                        "\" or \"all\" to work on this project here" });
 }
 
 envy_meta parse_envy_meta(std::string_view content) {

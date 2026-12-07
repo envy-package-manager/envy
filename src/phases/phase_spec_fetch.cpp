@@ -1258,8 +1258,7 @@ void wire_dependency_graph(pkg *p, engine &eng) {
     // Pure bundle dep: identity == bundle_identity (bundle fetched for
     // envy.loadenv_spec()) Spec-from-bundle: identity != bundle_identity (spec resolved
     // from bundle)
-    bool const is_pure_bundle_dep{ dep_cfg->bundle_identity.has_value() &&
-                                   dep_cfg->identity == *dep_cfg->bundle_identity };
+    bool const is_pure_bundle_dep{ dep_cfg->is_bundle() };
 
     pkg_phase const needed_by_phase{ dep_cfg->needed_by.has_value()
                                          ? static_cast<pkg_phase>(*dep_cfg->needed_by)

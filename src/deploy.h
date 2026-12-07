@@ -11,6 +11,7 @@
 
 namespace envy {
 
+class engine;
 struct product_info;
 
 // 7 sources the launcher; 6 finds it without a subshell; 5 is one `envy product --run`
@@ -33,6 +34,11 @@ void deploy_verify_bin_dir(std::filesystem::path const &bin_dir,
 // committed bin dir must not depend on the host that ran the command.
 std::vector<platform_id> deploy_platforms(envy_meta const &meta);
 
+// Creates the bin dir, then deploy_verify_bin_dir.
+void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
+                            std::filesystem::path const &manifest_path,
+                            envy_meta const &meta);
+
 // install's bin-dir step: stamp declared launchers, product scripts per '@envy deploy';
 // then delete envy's own for undeclared OSs and, with `prune`, scripts no product names.
 void deploy_finalize(std::filesystem::path const &bin_dir,
@@ -42,5 +48,13 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::filesystem::path const &manifest_path,
                      envy_meta const &meta,
                      bool prune);
+
+// Whether this envy keeps the bin dir's product scripts and phases may run them: '@envy
+// deploy', readable platforms, and no '@envy version' or this envy's.
+bool deploy_active(envy_meta const &meta);
+
+// Creates the launchers and product scripts missing from the bin dir for `eng`'s resolved
+// graph, before its phases run; install reconciles the rest. A failure only warns.
+void deploy_refresh(engine const &eng);
 
 }  // namespace envy

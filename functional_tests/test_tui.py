@@ -124,7 +124,7 @@ class TestTUIRendering(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_sync(self, manifest: Path, env: dict | None = None):
+    def run_install(self, manifest: Path, env: dict | None = None):
         """Run 'envy install' and return result."""
         cmd = [
             str(self.envy),
@@ -162,7 +162,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest, env={"TERM": "xterm-256color"})
+        result = self.run_install(manifest, env={"TERM": "xterm-256color"})
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -176,7 +176,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(manifest, env={"TERM": "dumb"})
+        result = self.run_install(manifest, env={"TERM": "dumb"})
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -196,7 +196,7 @@ PACKAGES = {{
         )
 
         # capture_output=True makes stderr a pipe, not a TTY
-        result = self.run_sync(manifest)
+        result = self.run_install(manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -216,7 +216,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync(
+        result = self.run_install(
             manifest,
             env={
                 "TERM": "dumb",

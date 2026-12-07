@@ -82,6 +82,7 @@ void cmd_cache::set_mode(envy_meta const &meta,
     throw_runtime_error(
         { "cache: no envy.lua found, so there is no project to record a cache mode for" });
   }
+  meta.require_host("cache");
 
   auto const state{ resolve_state_dir(meta.state_dir, manifest_dir) };
 

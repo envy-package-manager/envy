@@ -302,6 +302,7 @@ std::vector<path> envy_binary_candidates(cache_root_resolution const &resolved,
 struct cache_impl {
   path root_;
   bool read_only_{ false };
+  bool root_overridden_{ false };
 
   path specs_dir() const { return root_ / "specs"; }
   path packages_dir() const { return root_ / "packages"; }
@@ -561,6 +562,10 @@ cache::~cache() = default;
 path const &cache::root() const { return m->root_; }
 
 void cache::set_read_only(bool read_only) { m->read_only_ = read_only; }
+
+void cache::set_root_overridden(bool overridden) { m->root_overridden_ = overridden; }
+
+bool cache::root_overridden() const { return m->root_overridden_; }
 
 cache_read_only_miss::cache_read_only_miss(std::string identity)
     : std::runtime_error{ "'" + identity + "' " + kCacheReadOnlyMissText },

@@ -305,7 +305,7 @@ activation activation_compute(std::optional<std::filesystem::path> const &projec
                                      cli_cache_root,
                                      false,
                                      std::nullopt,
-                                     true));
+                                     cmd_load::PROMPT));
   } catch (std::exception const &e) {
     tui::warn("activate: %s; only the bin dir is active", e.what());
   }

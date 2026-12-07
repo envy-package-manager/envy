@@ -57,7 +57,8 @@ void cmd_vendor::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
+                                      cfg_.project_dir,
+                                      cmd_load::MUTATE) };
 
   // The whole manifest, so a collision between a target and a package nobody named is
   // still an error here rather than a wipe that lands on top of another destination.

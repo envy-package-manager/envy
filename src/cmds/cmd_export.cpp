@@ -1,5 +1,6 @@
 #include "cmd_export.h"
 
+#include "deploy.h"
 #include "engine.h"
 #include "manifest.h"
 #include "pkg.h"
@@ -39,7 +40,8 @@ void cmd_export::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
+                                      cfg_.project_dir,
+                                      cmd_load::MUTATE) };
 
   // Collect target packages: all if no queries, matched subset otherwise
   auto const targets{ [&] {
@@ -115,6 +117,7 @@ void cmd_export::execute() {
   });
 
   eng.resolve_graph(targets);
+  deploy_refresh(eng);
 
   // Extend all targets to completion and wait
   for (auto const &key : target_keys) { eng.extend_to_completion(key); }

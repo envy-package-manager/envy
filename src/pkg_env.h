@@ -36,8 +36,8 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
                                     std::optional<std::filesystem::path> const &pkg_path,
                                     std::filesystem::path const &root);
 
-// What p's verbs see at `phase`: the pre-activation env plus the ENV of everything behind
-// p's edges needed by `phase`, deepest first so nearer dependencies win (ties by key).
+// The pre-activation env plus the ENV of p's `phase` closure, deepest first (ties by key);
+// payload phases under deploy_active also get the bin dir behind it, and kEnvPhase.
 shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root);
 
 // envy.run's base env: pkg_env_for_phase at the context's phase and root (builtin_shell

@@ -1,5 +1,6 @@
 #include "engine.h"
 
+#include "deploy.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "manifest.h"
 #include "package_depot.h"
@@ -50,6 +51,9 @@ namespace {
 constexpr int kDependencySatisfiedWatermark{ static_cast<int>(pkg_phase::pkg_setup) + 1 };
 constexpr int kDependencyRunThroughWatermark{ static_cast<int>(pkg_phase::pkg_export) +
                                               1 };
+// A package's hash folds in its dependencies' (pkg_cache_hash), so check waits for every
+// dependency's check, needed or not: by induction its whole closure has loaded.
+constexpr int kDependencyHashedWatermark{ static_cast<int>(pkg_phase::pkg_check) + 1 };
 static_assert(kDependencySatisfiedWatermark == static_cast<int>(pkg_phase::pkg_export) &&
                   kDependencySatisfiedWatermark < static_cast<int>(pkg_phase::completion),
               "pkg_setup must be followed by pkg_export before completion");
@@ -268,19 +272,11 @@ void merge_setup_selection(pkg *dep,
   }
 }
 
-// Record `provider` as the answer to `wr`, under `p`'s lock: the provider's key
-// joins the hash input here rather than in a post-resolution sweep, so a closure
-// member that hashes mid-resolution already sees it.
+// Record `provider` as the answer to `wr`, under `p`'s lock. The hash needs nothing
+// here: the edge wire_dependency adds carries the provider's hash into p's.
 void record_resolution(pkg *p, pkg::weak_reference *wr, pkg *provider) {
   std::lock_guard const deps_lock(p->deps_mutex);
   wr->resolved = provider;
-
-  auto const key{ provider->key.canonical() };
-  auto &keys{ p->resolved_weak_dependency_keys };
-  if (auto const at{ std::ranges::lower_bound(keys, key) };
-      at == keys.end() || *at != key) {
-    keys.insert(at, key);
-  }
 
   if (!wr->is_product) { return; }
   auto const it{ p->product_dependencies.find(wr->query) };
@@ -526,6 +522,10 @@ task_engine::task_config engine::make_pkg_task_config(pkg *p) {
         edges.push_back({ dep_info.p->key.canonical(),
                           kDependencySatisfiedWatermark,
                           kDependencyRunThroughWatermark });
+      } else if (step >= static_cast<int>(pkg_phase::pkg_check)) {
+        edges.push_back({ dep_info.p->key.canonical(),
+                          kDependencyHashedWatermark,
+                          kDependencyHashedWatermark });
       }
     }
     return edges;
@@ -1141,13 +1141,7 @@ void engine::on_spec_fetch_complete() {
   if (pending_spec_fetches_.fetch_sub(1) - 1 == 0) { core_.notify_global(); }
 }
 
-bool engine::builtin_shell_only(pkg const *p) const {
-  if (!p) { return true; }
-  for (auto const kind : kAllClosures) {
-    if (p->in_closure(kind)) { return true; }
-  }
-  return false;
-}
+bool engine::builtin_shell_only(pkg const *p) const { return !p || p->in_any_closure(); }
 
 bool engine::default_shell_known(pkg const *p) const {
   return !default_shell_decl_.is_function || builtin_shell_only(p);
@@ -1314,9 +1308,7 @@ void engine::process_fetch_dependencies(pkg *p) {
     // re-parent it to a consumer — every spec pulled from the bundle is blocked on it
     // here, so its Lua state is by definition not loaded yet, and the bundle's own
     // worker may be reading parent concurrently.
-    bool const is_bundle_pkg{ fetch_dep_cfg->bundle_identity.has_value() &&
-                              fetch_dep_cfg->identity == *fetch_dep_cfg->bundle_identity };
-    if (!is_bundle_pkg) {
+    if (!fetch_dep_cfg->is_bundle()) {
       fetch_dep_cfg->parent = p->cfg;  // Set parent pointer for custom fetch lookup
     }
 
@@ -1444,16 +1436,17 @@ std::string engine::aggregated_failures() const {
 }
 
 void engine::run_full(std::vector<pkg_cfg const *> const &roots) {
-  auto const filtered{ engine_filter_host_platform(roots) };
+  resolve_graph(engine_filter_host_platform(roots));  // a throw: ~task_engine fails, joins
+  deploy_refresh(*this);
+  run_to_completion();
+}
 
-  try {
-    resolve_graph(filtered);
-  } catch (...) {
-    core_.fail_all();
-    core_.join_all();  // Best-effort join to avoid leaks
-    throw;
-  }
+std::vector<std::string> engine::resolved_roots() const {
+  std::lock_guard const lock(mutex_);
+  return resolved_roots_;
+}
 
+void engine::run_to_completion() {
   core_.extend_all_to_done();  // Launch all tasks running to completion
   core_.join_all();            // Tolerates pair tasks spawned while joining
 
@@ -1688,6 +1681,10 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
   std::vector<pkg *> root_pkgs;
   root_pkgs.reserve(roots.size());
   for (auto const *cfg : roots) { root_pkgs.push_back(ensure_pkg(cfg)); }
+  {
+    std::lock_guard const lock(mutex_);
+    for (pkg const *p : root_pkgs) { resolved_roots_.push_back(p->key.canonical()); }
+  }
 
   // After root registration (its ensure_pkg calls may name the same packages) but
   // before any worker exists, so no string verb can outrun the shell's carve-out.
@@ -1711,9 +1708,7 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
 
     // No registry sweep here: register_products publishes at each package's own
     // spec_fetch completion, so by this barrier the registry already holds
-    // everything a sweep would have found. Nor a resolved-weak-key sweep:
-    // record_resolution appends each key the moment the reference resolves, which
-    // is what a closure member hashing mid-resolution needs.
+    // everything a sweep would have found.
     weak_resolution_result const resolution{ resolve_weak_references() };
 
     if (resolution.resolved || resolution.fallbacks_started) { continue; }

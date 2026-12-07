@@ -177,16 +177,12 @@ PACKAGES = {{ {{ spec = "corp.thing@r1", bundle = "corp" }} }}
 
     # -- the near-misses that must fail deterministically --------------------
 
-    def test_transitive_provider_is_rejected(self):
-        """Registry hit, no edge: the provider is a dep of a dep, so access is refused.
+    def test_transitive_provider_resolves(self):
+        """Registry hit through a dep of a dep: the closure grants it.
 
-        Deterministic by construction. local.b@v1 is reached only through
-        local.a@v1, whose own edge runs it through pkg_export before local.a@v1
-        finishes -- so local.b@v1 is registered well before this fetch function
-        runs. The registry therefore *does* answer, and the refusal comes from the
-        edge check alone. Allowing it would mean reading a package this one never
-        declared, which is exactly the reachable-by-accident coupling the edge
-        check exists to prevent.
+        local.b@v1 is reached only through local.a@v1, whose own edge runs it through
+        pkg_export before local.a@v1 finishes, so it is installed by the time this
+        fetch function runs, and its hash is already behind local.a@v1's.
         """
         self.write_spec(
             "b.lua",
@@ -207,13 +203,9 @@ SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }
         dep = '{ spec = "local.a@v1", source = "' + self.lua_path(a) + '" }'
         run = self.install(self.bundle_manifest(dep, self.probe("jf")))
 
-        self.assertIn("PROBE ok=false", run.stderr)
-        # Names the provider it found and what is missing -- not "unknown product".
-        self.assertIn("'local.b@v1' provides product 'jf'", run.stderr)
-        self.assertIn("does not depend on it", run.stderr)
-
+        self.assertIn("PROBE ok=true -> /opt/b/jf", run.stderr)
         event = self.product_events(run, "jf")[0]
-        self.assertFalse(event["allowed"], event)
+        self.assertTrue(event["allowed"], event)
         self.assertEqual("local.b@v1", event["provider"])
 
     def test_unknown_product_is_rejected(self):
@@ -418,22 +410,13 @@ end
             self.assertEqual(f"local.tool{i}@v1", events[0]["provider"])
             self.assertPathEndsWith(events[0]["reason"], f"/pkg/jf{i}")
 
-    def test_edge_must_belong_to_the_registry_provider(self):
-        """The edge has to be *this* provider's, not merely one sharing its identity.
+    def test_variant_is_granted_by_the_edge_that_reaches_it(self):
+        """Reachability is by package, not identity: two option variants share one.
 
-        pkg::dependencies is keyed by bare identity while pkg_key includes options, so
-        two option variants of one spec are distinct packages under one map key. The
-        closure depends on the debug variant and only the release variant declares the
-        product, so an identity-keyed lookup would find the debug edge and then read
-        the release package -- which the closure never drove through install.
-
-        Deterministic by construction, like test_transitive_provider_is_rejected:
-        local.gate@v1 is a fetch dep of the closure and depends on the release variant
-        at needed_by=build, so that variant is through pkg_export -- hence registered
-        -- before the fetch function runs. The registry therefore does answer, and the
-        refusal comes from the edge check alone. Without that ordering the release
-        variant is an unordered root and the refusal races between this message and
-        the plain "does not declare product dependency" miss.
+        The closure depends on the debug variant directly and on the release variant
+        only through local.gate@v1 (needed_by=build, so release is through pkg_export,
+        hence registered, before the fetch function runs). Only release declares `wk`,
+        so the grant comes through the gate edge, never the debug one.
         """
         variant_tool = self.write_spec(
             "variant_tool.lua",
@@ -462,15 +445,19 @@ DEPENDENCIES = {{ {{ spec = "local.tool@v1", source = "{src}", needed_by = "buil
 SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }} }}
 """,
         )
-        manifest = self.write_manifest(
-            f"""
+        gate_dep = f'{{ spec = "local.gate@v1", source = "{self.lua_path(gate)}" }},'
+        for with_gate in (True, False):  # without it, release shares an identity, no edge
+            with self.subTest(with_gate=with_gate):
+                self.cache_root = self.make_temp_dir("cache")  # the bundle fetches again
+                manifest = self.write_manifest(
+                    f"""
 BUNDLES = {{
   corp = {{ identity = "corp.specs@r1",
     source = {{
       dependencies = {{
         {{ spec = "local.tool@v1", source = "{src}",
           options = {{ variant = "debug" }} }},
-        {{ spec = "local.gate@v1", source = "{self.lua_path(gate)}" }},
+        {gate_dep if with_gate else ""}
       }},
       fetch = function(tmp_dir)
 {self.probe("wk")}
@@ -482,13 +469,10 @@ PACKAGES = {{
   {{ spec = "local.tool@v1", source = "{src}", options = {{ variant = "release" }} }},
 }}
 """
-        )
-        run = self.install(manifest)
-
-        self.assertIn("PROBE ok=false", run.stderr)
-        self.assertIn("'local.tool@v1' provides product 'wk'", run.stderr)
-        self.assertIn("does not depend on it", run.stderr)
-        event = self.product_events(run, "wk")[0]
-        self.assertFalse(event["allowed"], event)
-        # Non-empty provider is the registry-answered proof: a miss reports "".
-        self.assertEqual("local.tool@v1", event["provider"])
+                )
+                run = self.install(manifest)
+                self.assertIn(f"PROBE ok={str(with_gate).lower()}", run.stderr)
+                event = self.product_events(run, "wk")[0]
+                self.assertEqual(with_gate, event["allowed"], event)
+                if with_gate:  # the registry answered: a miss reports ""
+                    self.assertEqual("local.tool@v1", event["provider"])

@@ -1,17 +1,21 @@
 #include "pkg_env.h"
 
 #include "cache.h"
+#include "deploy.h"
 #include "engine.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_error_formatter.h"
+#include "manifest.h"
 #include "phases/phase_check.h"
 #include "pkg.h"
 #include "pkg_state.h"
 #include "platform.h"
+#include "product_expand.h"
 #include "sol_util.h"
 #include "tui.h"
 #include "util.h"
 
+#include "picojson.h"
 #include "sol/sol.hpp"
 
 #include <mutex>
@@ -100,6 +104,35 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
     frontier = std::move(next);
   }
 
+  // Behind every ENV edit below, so a provider's own PATH wins. Payload phases only: spec
+  // fetches and bootstrap members build mid-resolution; SETUP pairs probe the host.
+  bool const payload{ phase >= pkg_phase::pkg_fetch && phase <= pkg_phase::pkg_install };
+  manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
+  std::filesystem::path const bin{ payload && !p->in_any_closure() && m &&
+                                           deploy_active(m->meta)
+                                       ? product_bin_dir(p)
+                                       : std::filesystem::path{} };
+  if (!bin.empty()) {
+    env_ops_apply(env,
+                  { { .name = "PATH",
+                      .op = env_edit{ .prepend = { util_path_to_utf8(bin) },
+                                      .sep = std::string(1, env_path_sep()) } } });
+    picojson::array roots;
+    for (auto &r : p->eng->resolved_roots()) { roots.emplace_back(std::move(r)); }
+    picojson::object at;
+    at["bin"] = picojson::value{ util_path_to_utf8(bin) };
+    at["manifest"] = picojson::value{ util_path_to_utf8(m->manifest_path) };
+    at["pkg"] = picojson::value{ p->key.canonical() };
+    at["phase"] = picojson::value{ std::string{ pkg_phase_name(phase) } };
+    at["root"] = picojson::value{ util_path_to_utf8(root) };
+    at["roots"] = picojson::value{ std::move(roots) };
+    at["hash"] = picojson::value{ pkg_cache_hash(*p) };
+    env_put(env, kEnvPhase, picojson::value{ std::move(at) }.serialize());
+    if (p->cache_ptr->root_overridden()) {  // the scripts' launcher finds this run's envy
+      env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
+    }
+  }
+
   std::vector<std::pair<int, pkg *>> order;
   for (auto const &[q, d] : depth) {
     if (q->has_env) { order.emplace_back(d, q); }
@@ -120,6 +153,7 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
       env_ops_apply(env, *ops);
     }
   }
+
   return env;
 }
 

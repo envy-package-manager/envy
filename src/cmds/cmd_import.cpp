@@ -239,7 +239,8 @@ void cmd_import::execute() {
                                           cfg_.manifest_path,
                                           cli_cache_root_,
                                           false,
-                                          cfg_.project_dir) };
+                                          cfg_.project_dir,
+                                          cmd_load::MUTATE) };
 
       auto const data{ util_load_file(cfg_.archive_path) };
       std::string contents(reinterpret_cast<char const *>(data.data()), data.size());
@@ -287,7 +288,8 @@ void cmd_import::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
+                                      cfg_.project_dir,
+                                      cmd_load::MUTATE) };
 
   package_depot_index depot;
   if (cfg_.checksums_path) {

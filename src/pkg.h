@@ -118,6 +118,7 @@ struct pkg {
   // Closure memberships as a pkg_closure bitmask; a package can be in more than one.
   std::atomic<uint8_t> closures{ 0 };
   bool in_closure(pkg_closure kind) const;
+  bool in_any_closure() const { return closures.load() != 0; }  // a bootstrap member
 
   // Outcome accounting, all read only by this package's own worker thread at
   // completion (single-writer/single-reader, no synchronization needed).
@@ -174,7 +175,6 @@ struct pkg {
   std::vector<weak_reference> weak_references;
   std::unordered_map<std::string, product_entry> products;
   std::vector<std::string> resolved_platforms;
-  std::vector<std::string> resolved_weak_dependency_keys;
 
   // SETUP selection: union of explicit `setup` lists from all referring cfgs
   // (manifest or dependency entries). Explicit-only — unselected pairs never

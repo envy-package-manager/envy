@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -1206,6 +1207,32 @@ TEST_CASE("parse_envy_meta keeps platforms verbatim, unknown values included") {
               .platforms == v);
   }
   CHECK_FALSE(envy::parse_envy_meta("PACKAGES = {}\n").platforms.has_value());
+}
+
+TEST_CASE("envy_meta::require_host refuses only a declaration that leaves the host out") {
+#ifdef _WIN32
+  char const *const host{ "windows" };
+  char const *const other{ "posix" };
+#else
+  char const *const host{ "posix" };
+  char const *const other{ "windows" };
+#endif
+  auto const meta{ [](std::optional<std::string> platforms) {
+    envy::envy_meta m;
+    m.platforms = std::move(platforms);
+    return m;
+  } };
+  for (auto const &passes : { std::optional<std::string>{},
+                              std::optional<std::string>{ host },
+                              std::optional<std::string>{ "all" },
+                              std::optional<std::string>{ "linux" } }) {  // a newer envy's
+    CAPTURE(passes.value_or("(absent)"));
+    CHECK_NOTHROW(meta(passes).require_host("install"));
+  }
+  std::string const refusal{ std::string{ "vendor: '@envy platforms \"" } + other +
+                             "\"' excludes this host's OS" };
+  CHECK_THROWS_WITH(meta(other).require_host("vendor"),
+                    doctest::Contains(refusal.c_str()));
 }
 
 // ============================================================================

@@ -6,6 +6,7 @@
 #include "luarc.h"
 #include "manifest.h"
 #include "pkg_state.h"
+#include "tui.h"
 #include "util.h"
 
 #include "cli_parse.h"
@@ -43,12 +44,12 @@ cmd_install::cmd_install(cfg cfg, std::optional<fs::path> const &cli_cache_root)
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_install::execute() {
-  auto const [m,
-              c]{ cmd_startup_load("install",
-                                   cfg_.manifest_path,
-                                   cli_cache_root_,
-                                   cfg_.subproject,
-                                   subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
+  auto const [m, c]{ cmd_startup_load("install",
+                                      cfg_.manifest_path,
+                                      cli_cache_root_,
+                                      cfg_.subproject,
+                                      subproject_anchor(cfg_.subproject, cfg_.project_dir),
+                                      cmd_load::MUTATE) };
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };
@@ -58,14 +59,10 @@ void cmd_install::execute() {
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
   auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
-  if (stamp) {
-    std::error_code ec;
-    fs::create_directories(bin_dir, ec);
-    if (ec) {
-      throw_runtime_error(
-          { "install: failed to create bin directory ", bin_dir, ": ", ec.message() });
-    }
-    deploy_verify_bin_dir(bin_dir, m->manifest_path, m->meta);
+  if (stamp) { deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta); }
+  if (cfg_.sync_only && !deploy) {
+    tui::warn("deployment is disabled in %s", m->manifest_path.string().c_str());
+    tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
   }
 
   auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "install") };
@@ -74,44 +71,53 @@ void cmd_install::execute() {
   engine eng{ *c, m.get() };
   if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
 
-  if (cfg_.sync_only) {
+  if (stamp) { update_luarc_types_path(manifest_dir, m->meta); }
+  // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
+  bool const whole{ cfg_.queries.empty() && m->manifest_path.filename() == "envy.lua" };
+  auto const finalize{ [&](bool prune) {
+    deploy_finalize(bin_dir,
+                    eng.collect_all_products(),
+                    platforms,
+                    cfg_.strict,
+                    m->manifest_path,
+                    m->meta,
+                    prune);
+  } };
+
+  if (cfg_.sync_only || targets.empty()) {
     // Products feed only product scripts: deployment off, launchers need no resolve.
-    if (deploy) { eng.resolve_graph(targets); }  // spec deps run; no package installs
-  } else if (!targets.empty()) {
-    eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
-    eng.run_full(targets);  // host packages only; throws on failure
-
-    // Activation keeps state under the top project; the report reads this host's graph.
-    if (cfg_.queries.empty() && !cfg_.manifest_path && !cfg_.subproject) {
-      pkg_state_report_unused(eng, *m);
-    }
-
-    // Other platforms' packages have scripts here too (a query names host packages only).
-    if (stamp) {
-      auto const host{ engine_filter_host_platform(targets) };
-      auto const other{ [&] {
-        std::vector<pkg_cfg const *> v;
-        std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
-          return std::ranges::find(host, t) == host.end();
-        });
-        return v;
-      }() };
-      if (!other.empty()) { eng.resolve_graph(other); }
-    }
+    if (deploy && !targets.empty()) { eng.resolve_graph(targets); }  // installs nothing
+    finalize(whole);
+    return;
   }
 
-  if (!stamp) { return; }
+  auto const host{ engine_filter_host_platform(targets) };
+  auto const other{
+    [&] {  // their scripts live here too (a query names host packages only)
+      std::vector<pkg_cfg const *> v;
+      std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
+        return std::ranges::find(host, t) == host.end();
+      });
+      return v;
+    }()
+  };
 
-  update_luarc_types_path(manifest_dir, m->meta);
-  // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
-  bool const prune{ cfg_.queries.empty() && m->manifest_path.filename() == "envy.lua" };
-  deploy_finalize(bin_dir,
-                  eng.collect_all_products(),
-                  platforms,
-                  cfg_.strict,
-                  m->manifest_path,
-                  m->meta,
-                  prune);
+  eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
+  eng.resolve_graph(host);
+  // Stamped before any phase runs: phases find their dependencies' products by bare name
+  // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
+  if (stamp) { finalize(whole && other.empty()); }
+  eng.run_to_completion();  // throws on failure
+
+  // Activation keeps state under the top project; the report reads this host's graph.
+  if (cfg_.queries.empty() && !cfg_.manifest_path && !cfg_.subproject) {
+    pkg_state_report_unused(eng, *m);
+  }
+
+  if (stamp && !other.empty()) {
+    eng.resolve_graph(other);
+    finalize(whole);
+  }
 }
 
 }  // namespace envy

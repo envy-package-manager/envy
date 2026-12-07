@@ -20,6 +20,7 @@
 #include <unordered_set>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace envy {
 
@@ -432,17 +433,18 @@ void check_own_command(pkg *p,
   }
 }
 
-// argv for `provider`'s `name` in `consumer`'s phase; own commands use `held` and the
-// phase's edges. A bare program resolves on `path()`, past its bin-dir wrapper, or stays.
+// argv for `provider`'s `name` in `consumer`'s phase, payloads at `dirs`; own commands use
+// `held` and the phase's edges. A bare program resolves on `path()` from `cwd`, past its
+// bin-dir wrapper; unfound, it stays bare.
 std::vector<std::string> phase_argv(pkg *consumer,
                                     pkg *provider,
                                     std::string const &name,
                                     pkg_phase phase,
                                     std::filesystem::path const &state_root,
                                     lua_State *held,
+                                    function_ref<std::filesystem::path(pkg *)> dirs,
                                     function_ref<std::string()> path,
                                     std::filesystem::path const &cwd) {
-  auto const dirs{ [&](pkg *q) { return product_payload_dir(consumer, q); } };
   std::string const splicer{ "'{{" + name + "}}'" };
   auto const owner{ [&](pkg *of, std::string const &n) {  // own: authorized by the phase
     return of == consumer ? product_authorize(consumer, phase, n, splicer, false).provider
@@ -460,14 +462,7 @@ std::vector<std::string> phase_argv(pkg *consumer,
   if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
 
   // Resolve as `--run` does: past aliases, builtins and the product's own wrapper.
-  manifest const *const m{ consumer->eng ? consumer->eng->get_manifest() : nullptr };
-  std::filesystem::path const bin{ [&]() -> std::filesystem::path {
-    if (!m || !m->meta.bin) { return {}; }
-    std::error_code ec;
-    auto dir{ std::filesystem::canonical(consumer->eng->project_root() / *m->meta.bin,
-                                         ec) };
-    return ec ? std::filesystem::path{} : dir;
-  }() };
+  std::filesystem::path const bin{ product_bin_dir(consumer) };
   if (auto found{ product_util_find_program(argv.front(),
                                             program,
                                             path(),
@@ -535,6 +530,7 @@ std::string expand_one(std::string_view text,
                   cfg.phase,
                   cfg.state_root,
                   cfg.held,
+                  [&](pkg *r) { return product_payload_dir(cfg.p, r); },
                   [&] {
                     std::string const *const path{ env_get(cfg.env, "PATH") };
                     return path ? *path : std::string{};
@@ -648,7 +644,8 @@ product_grant product_authorize(pkg *consumer,
       if (it != consumer->product_dependencies.end()) { return it->second; }
     }
 
-    // Else the registry's provider, through a direct edge (which drove its install).
+    // Else the registry's provider, anywhere in the closure: the hash covers every
+    // dependency's, at any depth. Granted at the first edge that reaches it.
     pkg *const provider{ consumer->eng ? consumer->eng->find_product_provider(name)
                                        : nullptr };
     if (!provider) {
@@ -657,19 +654,27 @@ product_grant product_authorize(pkg *consumer,
                      std::string{ hint });
     }
 
-    // The edge must reach the registry's exact package; option variants share an identity.
     auto const edge{ [&]() -> std::optional<pkg_phase> {
-      std::lock_guard const deps_lock(consumer->deps_mutex);
-      auto const it{ consumer->dependencies.find(provider->cfg->identity) };
-      return it == consumer->dependencies.end() || it->second.p != provider
-                 ? std::nullopt
-                 : std::optional{ it->second.needed_by };
+      std::vector<pkg::dependency_info> const direct{ [&] {
+        std::lock_guard const deps_lock(consumer->deps_mutex);
+        std::vector<pkg::dependency_info> out;
+        for (auto const &[_, dep] : consumer->dependencies) { out.push_back(dep); }
+        return out;
+      }() };
+      std::optional<pkg_phase> first;
+      for (auto const &dep : direct) {  // option variants share an identity: by pointer
+        if ((!first || dep.needed_by < *first) &&
+            product_util_closure_provider(dep.p, name) == provider) {
+          first = dep.needed_by;
+        }
+      }
+      return first;
     }() };
     if (!edge) {
       a.grant.provider = provider;
       throw a.refuse("'" + provider->cfg->identity + "' provides product '" + name +
-                     "', but pkg '" + consumer->cfg->identity +
-                     "' does not depend on it — declare it as a dependency: "
+                     "', but nothing pkg '" + consumer->cfg->identity +
+                     "' depends on reaches it — declare it as a dependency: "
                      "{ product = \"" +
                      name + "\" }");
     }
@@ -702,6 +707,44 @@ product_grant product_authorize(pkg *consumer,
     }
   } catch (std::exception const &e) { throw a.refuse(e.what()); }
   return a.grant;
+}
+
+std::filesystem::path product_bin_dir(pkg const *p) {
+  manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
+  if (!m || !m->meta.bin) { return {}; }
+  std::error_code ec;
+  auto dir{ std::filesystem::canonical(p->eng->project_root() / *m->meta.bin, ec) };
+  return ec ? std::filesystem::path{} : dir;
+}
+
+std::optional<std::vector<std::string>> product_phase_argv(
+    pkg *p,
+    pkg_phase phase,
+    std::string const &name,
+    std::filesystem::path const &state_root,
+    std::string const &path,
+    std::filesystem::path const &cwd) {
+  pkg *const provider{ [&]() -> pkg * {
+    try {
+      return product_authorize(p, phase, name, "product --run", false).provider;
+    } catch (std::exception const &) { return nullptr; }  // not this phase's to run
+  }() };
+  if (!provider) { return std::nullopt; }
+  auto argv{ phase_argv(
+      p,
+      provider,
+      name,
+      phase,
+      state_root,
+      nullptr,
+      [](pkg *q) { return pkg_predicted_path(q); },
+      [&] { return path; },
+      cwd) };
+  std::error_code ec;
+  std::filesystem::path const program{ util_path_from_utf8(argv.front()) };
+  bool const unbuilt{ provider == p && program.has_parent_path() &&
+                      !std::filesystem::exists(program, ec) };
+  return unbuilt ? std::nullopt : std::optional{ std::move(argv) };  // lands at INSTALL
 }
 
 std::filesystem::path product_payload_dir(pkg *consumer, pkg *provider) {

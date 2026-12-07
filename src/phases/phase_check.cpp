@@ -14,9 +14,9 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace envy {
 
@@ -46,31 +46,61 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p) {
       tui_actions::lock_wait_spinner(p->tui_section, p->cfg->identity, p->cfg->identity));
 }
 
+using hash_memo = std::vector<std::pair<pkg const *, std::string>>;  // spares diamonds
+
+std::string cache_hash(pkg const &p, hash_memo &memo);
+
+// p's dependencies' hashes, a bundle's own dependencies in its place: it carries specs and
+// is none of their inputs, so a bundle bump alone moves no entry.
+void dep_hashes(pkg const &p, hash_memo &memo, std::vector<std::string> &out) {
+  std::vector<pkg const *> const deps{ [&] {  // snapshot: never nest two deps_mutexes
+    std::vector<pkg const *> v;
+    std::lock_guard const deps_lock(p.deps_mutex);
+    for (auto const &[_, dep] : p.dependencies) { v.push_back(dep.p); }
+    return v;
+  }() };
+  for (pkg const *d : deps) {
+    if (d->cfg->is_bundle()) {
+      dep_hashes(*d, memo, out);
+    } else {
+      out.push_back(cache_hash(*d, memo));
+    }
+  }
+}
+
+// BLAKE3("identity{opts}|dep_hash|..."), dependency hashes sorted: whatever any edge
+// resolved to, however deep, reaches every dependent.
+std::string cache_hash(pkg const &p, hash_memo &memo) {
+  if (auto const it{ std::ranges::find(memo, &p, &hash_memo::value_type::first) };
+      it != memo.end()) {
+    return it->second;
+  }
+  std::vector<std::string> const hashes{ [&] {
+    std::vector<std::string> out;
+    dep_hashes(p, memo, out);
+    util_sort(out);
+    return out;
+  }() };
+  std::string const key{ [&] {
+    std::string k{ p.cfg->format_key() };
+    for (auto const &h : hashes) { (k += '|') += h; }
+    return k;
+  }() };
+  auto const digest{ blake3_hash(key.data(), key.size()) };
+  return memo.emplace_back(&p, util_bytes_to_hex(digest.data(), 32)).second;
+}
+
 }  // namespace
 
 std::string pkg_cache_hash(pkg const &p) {
-  std::string const key_for_hash{ [&] {
-    std::ostringstream key;
-    key << p.cfg->format_key();
-    {  // deps_mutex guards the dependency maps; keep the scope to just the read
-      std::lock_guard const deps_lock(p.deps_mutex);
-      for (auto const &wk : p.resolved_weak_dependency_keys) { key << '|' << wk; }
-    }
-    return key.str();
-  }() };
-
-  auto const digest{ blake3_hash(key_for_hash.data(), key_for_hash.size()) };
-  return util_bytes_to_hex(digest.data(), 32);
+  hash_memo memo;
+  return cache_hash(p, memo);
 }
 
 namespace {
 
-// Checks string verbs' {{ }} before fetch. Skips bootstrap-closure members, which reach
-// check before their dependencies load.
+// Checks string verbs' {{ }} before fetch; check waits on every dependency's, so all load.
 void check_verb_products(pkg *p) {
-  if (std::ranges::any_of(kAllClosures, [&](pkg_closure k) { return p->in_closure(k); })) {
-    return;
-  }
   auto const shell{ pkg_known_shell(p) };  // nullopt: shell rules checked at run time
   auto const lua_acc{ p->lua.lock() };
   sol::state_view lua{ *lua_acc };
