@@ -8,6 +8,7 @@ from . import test_config
 from .env import EnvyTestCase
 
 OTHER = "posix" if test_config.HOST_PLATFORMS == "windows" else "windows"
+SHELL = "powershell" if test_config.HOST_PLATFORMS == "windows" else "bash"
 REFUSAL = "excludes this host's OS"
 
 
@@ -63,7 +64,7 @@ class TestUndeclaredHost(EnvyTestCase):
         self.assertNotIn("0.1.6", self.manifest.read_text(encoding="utf-8"))
 
     def test_read_only_commands_run(self):
-        for args in (("product",), ("product", "--json"), ("state",), ("activate", "bash")):
+        for args in (("product",), ("product", "--json"), ("state",), ("activate", SHELL)):
             with self.subTest(args=args):
                 r = self.run_here(*args, reexec=False)
                 self.assertEqual(0, r.returncode, r.stderr)
