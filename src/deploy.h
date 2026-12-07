@@ -11,6 +11,7 @@
 
 namespace envy {
 
+class engine;
 struct product_info;
 
 // 7 sources the launcher; 6 finds it without a subshell; 5 is one `envy product --run`
@@ -33,6 +34,11 @@ void deploy_verify_bin_dir(std::filesystem::path const &bin_dir,
 // committed bin dir must not depend on the host that ran the command.
 std::vector<platform_id> deploy_platforms(envy_meta const &meta);
 
+// Creates the bin dir, then deploy_verify_bin_dir.
+void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
+                            std::filesystem::path const &manifest_path,
+                            envy_meta const &meta);
+
 // install's bin-dir step: stamp declared launchers, product scripts per '@envy deploy';
 // then delete envy's own for undeclared OSs and, with `prune`, scripts no product names.
 void deploy_finalize(std::filesystem::path const &bin_dir,
@@ -42,5 +48,10 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::filesystem::path const &manifest_path,
                      envy_meta const &meta,
                      bool prune);
+
+// The bin dir and .luarc.json as install would stamp them from `eng`'s resolved graph,
+// adding only: other commands call it before any phase runs, so a phase's bare name finds
+// what envy.lua implies. Only with '@envy deploy' and platforms, as the envy `m` pins.
+void deploy_refresh(engine const &eng, manifest const &m);
 
 }  // namespace envy

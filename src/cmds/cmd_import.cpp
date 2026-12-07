@@ -1,6 +1,7 @@
 #include "cmd_import.h"
 
 #include "cache.h"
+#include "deploy.h"
 #include "engine.h"
 #include "extract.h"
 #include "manifest.h"
@@ -203,6 +204,13 @@ std::unordered_map<std::string, std::string> parse_checksums_map(
   return result;
 }
 
+// Every host package to completion; the bin dir refreshed before any phase runs.
+void run_project(engine &eng, manifest const &m) {
+  eng.resolve_graph(engine_filter_host_platform({ m.packages.begin(), m.packages.end() }));
+  deploy_refresh(eng, m);
+  eng.run_to_completion();
+}
+
 }  // namespace
 
 cli_cmd &cmd_import::register_cli(cli_cmd &app, cfg &c) {
@@ -240,6 +248,7 @@ void cmd_import::execute() {
                                           cli_cache_root_,
                                           false,
                                           cfg_.project_dir) };
+      m->meta.require_host("import");
 
       auto const data{ util_load_file(cfg_.archive_path) };
       std::string contents(reinterpret_cast<char const *>(data.data()), data.size());
@@ -253,7 +262,7 @@ void cmd_import::execute() {
       engine eng{ *c, m.get() };
       eng.set_depot_index(std::move(depot));
 
-      eng.run_full({ m->packages.begin(), m->packages.end() });
+      run_project(eng, *m);
       return;
     }
 
@@ -288,6 +297,7 @@ void cmd_import::execute() {
                                       cli_cache_root_,
                                       false,
                                       cfg_.project_dir) };
+  m->meta.require_host("import");
 
   package_depot_index depot;
   if (cfg_.checksums_path) {
@@ -305,7 +315,7 @@ void cmd_import::execute() {
   engine eng{ *c, m.get() };
   eng.set_depot_index(std::move(depot));
 
-  eng.run_full({ m->packages.begin(), m->packages.end() });
+  run_project(eng, *m);
 }
 
 }  // namespace envy

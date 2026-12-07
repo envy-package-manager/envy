@@ -6,6 +6,7 @@
 #include "luarc.h"
 #include "manifest.h"
 #include "pkg_state.h"
+#include "tui.h"
 #include "util.h"
 
 #include "cli_parse.h"
@@ -49,6 +50,7 @@ void cmd_install::execute() {
                                    cli_cache_root_,
                                    cfg_.subproject,
                                    subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
+  m->meta.require_host("install");
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };
@@ -58,14 +60,10 @@ void cmd_install::execute() {
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
   auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
-  if (stamp) {
-    std::error_code ec;
-    fs::create_directories(bin_dir, ec);
-    if (ec) {
-      throw_runtime_error(
-          { "install: failed to create bin directory ", bin_dir, ": ", ec.message() });
-    }
-    deploy_verify_bin_dir(bin_dir, m->manifest_path, m->meta);
+  if (stamp) { deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta); }
+  if (cfg_.sync_only && !deploy) {
+    tui::warn("deployment is disabled in %s", m->manifest_path.string().c_str());
+    tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
   }
 
   auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "install") };

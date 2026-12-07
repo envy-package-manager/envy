@@ -173,6 +173,7 @@ void cmd_use::execute() {
   std::string_view const content{ reinterpret_cast<char const *>(bytes.data()),
                                   bytes.size() };
   auto const meta{ parse_envy_meta(content) };
+  meta.require_host("use");  // before the network: nothing here serves this OS
   auto const name{ path.filename().string() };
 
   // Not broken, just floating to latest. Nothing to retarget, and adding a directive would

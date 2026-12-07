@@ -2,6 +2,7 @@
 
 #include "activation.h"
 #include "blake3_util.h"
+#include "deploy.h"
 #include "engine.h"
 #include "env_ops.h"
 #include "manifest.h"
@@ -276,10 +277,12 @@ exec_request plan_run(cmd_product::cfg const &cfg,
   auto const [m, c]{
     cmd_startup_load("product", manifest_path, cli_cache_root, false, cfg.project_dir)
   };
+  m->meta.require_host("product");
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
   eng.resolve_graph(
       engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
+  if (!at) { deploy_refresh(eng, *m); }  // under a phase, its command already did
   auto plan{ at ? plan_phase_tool(eng, *at, cfg.product_name)
                 : plan_tool(eng,
                             *m,
@@ -324,6 +327,7 @@ void cmd_product::execute() {
                                       cli_cache_root_,
                                       false,
                                       cfg_.project_dir) };
+  if (!cfg_.product_name.empty()) { m->meta.require_host("product"); }  // it installs
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // `$(envy product x)` wants the value, not news
   eng.resolve_graph({ m->packages.begin(), m->packages.end() });
@@ -336,6 +340,7 @@ void cmd_product::execute() {
     }
     return;
   }
+  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
 
   // A path product prints as is; a command as `--run` would exec it, quoted for the
   // platform's shell.

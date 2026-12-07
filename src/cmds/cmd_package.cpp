@@ -1,5 +1,6 @@
 #include "cmd_package.h"
 
+#include "deploy.h"
 #include "engine.h"
 #include "manifest.h"
 #include "pkg.h"
@@ -38,6 +39,7 @@ void cmd_package::execute() {
                                       cli_cache_root_,
                                       false,
                                       cfg_.project_dir) };
+  m->meta.require_host("package");
 
   // Collect all packages that match the query (supports partial matching)
   std::vector<pkg_cfg const *> matches;
@@ -91,6 +93,7 @@ void cmd_package::execute() {
   eng.set_quiet_idle_outcomes(true);  // stderr is the caller's: `$(envy package ...)`
 
   eng.resolve_graph({ m->packages.begin(), m->packages.end() });
+  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
 
   pkg_key const target_key{ *matches[0] };
   pkg *p{ eng.find_exact(target_key) };

@@ -1,5 +1,6 @@
 #include "cmd_vendor.h"
 
+#include "deploy.h"
 #include "engine.h"
 #include "manifest.h"
 #include "pkg.h"
@@ -58,6 +59,7 @@ void cmd_vendor::execute() {
                                       cli_cache_root_,
                                       false,
                                       cfg_.project_dir) };
+  m->meta.require_host("vendor");
 
   // The whole manifest, so a collision between a target and a package nobody named is
   // still an error here rather than a wipe that lands on top of another destination.
@@ -113,7 +115,9 @@ void cmd_vendor::execute() {
 
   engine eng{ *c, m.get() };
   eng.set_vendor_plan(std::move(plan));
-  eng.run_full(targets);  // Throws on any failure
+  eng.resolve_graph(engine_filter_host_platform(targets));
+  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
+  eng.run_to_completion();  // throws on any failure
 
   // The phase's own row is overwritten by the completion row, and a dry run draws none
   // at all, so the report is the command's: sections down first, then target order.

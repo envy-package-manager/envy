@@ -70,7 +70,9 @@ envy install --sync-only                # restamps scripts + .luarc.json as the 
 
 A manifest `DEFAULT_SHELL` function is evaluated on the first string verb that needs it, and its `DEPENDS` interpreter is installed no earlier. `install --sync-only` and a bare `envy product` listing resolve the graph and run no payload phase, so they normally never fetch it; `package`, `product <name>` and `export` install what they name, and pay for the shell only if that work runs a string verb. See `docs/architecture.md` for the bootstrap-shell rule.
 
-**`envy install [query…] [--manifest=...|--subproject] [--sync-only] [--strict] [--ignore-depot]`** — Under `@envy deploy "true"`, stamp `@envy bin` first: launcher and product scripts per OS in `@envy platforms` (required to stamp), envy's own for other OSs deleted. Then install every host package (or each query and its closure); stamping before any phase runs is what lets phases find their dependencies' products by bare name (`docs/architecture.md`, Environment).
+**`envy install [query…] [--manifest=...|--subproject] [--sync-only] [--strict] [--ignore-depot]`** — Under `@envy deploy "true"`, stamp `@envy bin` first: launcher and product scripts per OS in `@envy platforms` (required to stamp), envy's own for other OSs deleted. Then install every host package (or each query and its closure); stamping before any phase runs is what lets phases find their dependencies' products by bare name (`docs/architecture.md`, Environment). `package`, `product <name>`/`--run`, `export`, `vendor` and `import` stamp the same way before their own phases, adding only, so an edit to `envy.lua` needs no install first; as the envy the manifest pins, never a dev build.
+
+A host whose OS `@envy platforms` leaves out may not change the project: `install`, `package`, `product <name>`/`--run`, `export`, `vendor`, `import`, `use`, `state clean` and `cache --local`/`--shared` refuse, naming the directive. Listings, reports and activation run anywhere.
 
 ```bash
 envy install                 # stamp the bin dir, then install everything

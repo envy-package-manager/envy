@@ -450,6 +450,22 @@ class TestPhaseProducts(EnvyTestCase):
         m = self.manifest(("local.c@v1", c), deploy=True)
         self.assertEqual(["a", "b"], self.recorded(m))
 
+    def test_package_stamps_the_scripts_its_phases_run(self):
+        """No install ever ran: `package` stamps the bin dir before c's BUILD needs `rec`."""
+        c = self.consumer('BUILD = "rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["a", "b"], self.read(m, "out.json"))
+        self.assertTrue((self.work / "envy-bin" / ("rec.bat" if WINDOWS else "rec")).exists())
+
+    def test_product_run_stamps_the_scripts_its_phases_run(self):
+        c = self.consumer('BUILD = "rec out.json r"\n'
+                          'PRODUCTS = { show = { command = { "{{py}}", "-c", "print(42)" } } }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        r = self.run_envy("product", "--run", "show", "--manifest", m, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("42", r.stdout.strip())
+        self.assertEqual(["r"], self.read(m, "out.json"))
+
     def test_bare_product_runs_in_the_phase_env(self):
         """No activation: the tool sees the phase's sandboxed ENV, not the project's."""
         envtool = self.write_spec(

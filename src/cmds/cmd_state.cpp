@@ -57,6 +57,7 @@ bool entry_exists(fs::path const &path) {
 void require_cleanable(envy_meta const &meta,
                        fs::path const &manifest_dir,
                        fs::path const &project_root) {
+  meta.require_host("state clean");
   cache_validate_project_dirs(meta.cache_request(std::nullopt, manifest_dir));
   for (auto const &dir : { project_root / ".envy", pkg_state_root(project_root) }) {
     if (!entry_exists(dir)) { return; }

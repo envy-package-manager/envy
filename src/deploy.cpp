@@ -5,6 +5,7 @@
 #include "bootstrap.h"
 #include "embedded_init_resources.h"
 #include "engine.h"
+#include "luarc.h"
 #include "manifest.h"
 #include "platform.h"
 #include "reexec.h"
@@ -271,6 +272,18 @@ std::vector<platform_id> deploy_platforms(envy_meta const &meta) {
         "'" });
 }
 
+void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
+                            std::filesystem::path const &manifest_path,
+                            envy_meta const &meta) {
+  std::error_code ec;
+  fs::create_directories(bin_dir, ec);
+  if (ec) {
+    throw_runtime_error(
+        { "failed to create bin directory ", bin_dir, ": ", ec.message() });
+  }
+  deploy_verify_bin_dir(bin_dir, manifest_path, meta);
+}
+
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
@@ -307,10 +320,7 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
     remove_stale_scripts(bin_dir, products, platforms, deploy && prune)
   };
 
-  if (!deploy) {
-    tui::warn("deployment is disabled in %s", manifest_path.string().c_str());
-    tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
-  } else if (counts.created > 0 || counts.updated > 0 || removed > 0) {
+  if (deploy && (counts.created > 0 || counts.updated > 0 || removed > 0)) {
     tui::info(
         "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
         "removed)",
@@ -320,6 +330,21 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
         counts.unchanged,
         removed);
   }
+}
+
+void deploy_refresh(engine const &eng, manifest const &m) {
+  auto const &meta{ m.meta };
+  auto const platforms{ meta.platforms ? util_parse_platforms(*meta.platforms)
+                                       : std::nullopt };
+  bool const pinned{ !meta.version || *meta.version == reexec_self_version() };
+  if (!meta.deploy.value_or(false) || !platforms || !pinned) { return; }
+
+  fs::path const manifest_dir{ m.manifest_path.parent_path() };
+  fs::path const bin_dir{ manifest_dir / *meta.bin };  // manifest::load requires it
+  deploy_prepare_bin_dir(bin_dir, m.manifest_path, meta);
+  update_luarc_types_path(manifest_dir, meta);
+  auto const products{ eng.collect_all_products() };
+  deploy_finalize(bin_dir, products, *platforms, false, m.manifest_path, meta, false);
 }
 
 }  // namespace envy

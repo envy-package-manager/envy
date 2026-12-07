@@ -236,6 +236,8 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 
 - **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.
 - **Only `envy-managed` files are deleted**; a hand-written `tool.bat` or `envy.bat` stays.
+- **An undeclared host changes nothing.** On an OS the directive leaves out, every command that installs or writes refuses (`docs/commands.md`, Package Management).
+- **The bin dir follows `envy.lua` without an install.** Every command that runs phases stamps first, adding only; `install` alone also prunes.
 - **Every host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a valid freshness check on any CI runner.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
