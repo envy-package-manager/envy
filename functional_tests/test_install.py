@@ -2323,6 +2323,45 @@ class TestDeclaredPlatforms(EnvyTestCase):
         self.assertEqual(sorted(scripts(HOST, "envy") + scripts(OTHER, "tool")),
                          self.listing())
 
+    def test_other_commands_create_only_whats_missing(self):
+        """`package` adds the launcher and scripts the manifest implies but leaves existing
+        files, other OSs' included, and its stderr, alone: install reconciles."""
+        self.plant(*scripts(HOST, "tool"), *scripts(OTHER, "old"))  # stale, foreign
+        run = self.run_envy("package", "local.product_provider@v1",
+                            "--manifest", self.manifest(HOST))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(sorted(scripts(HOST, "envy", "tool") + scripts(OTHER, "old")),
+                         self.listing())
+        self.assertEqual("# envy-managed\n", (self.bin / scripts(HOST, "tool")[0]).read_text())
+        self.assertNotIn("deploy", run.stderr)
+
+    def test_other_commands_stamp_each_before_their_phases(self):
+        archives = self.make_temp_dir("archives")
+        for args in (("package", "local.product_provider@v1"), ("product", "tool"),
+                     ("export", "-o", str(archives)), ("import", "--dir", str(archives))):
+            with self.subTest(args=args):
+                shutil.rmtree(self.bin, ignore_errors=True)
+                run = self.run_envy(*args, "--manifest", self.manifest(HOST))
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(sorted(scripts(HOST, "envy", "tool")), self.listing())
+
+    def test_other_commands_stamp_nothing_unless_install_would(self):
+        pinned = self.manifest(HOST)
+        pinned.write_text('-- @envy version "9.9.9"\n' + pinned.read_text())
+        env = test_config.get_test_env()
+        env["ENVY_NO_REEXEC"] = "1"
+        for name, text in (("deploy off", self.manifest(HOST, deploy="false").read_text()),
+                           ("no platforms", self.manifest(None).read_text()),
+                           ("unreadable platforms", self.manifest("linux").read_text()),
+                           ("another envy's pin", pinned.read_text())):
+            with self.subTest(name=name):
+                manifest = self.work / "envy.lua"
+                manifest.write_text(text)
+                run = self.run_envy("package", "local.product_provider@v1",
+                                    "--manifest", manifest, env=env)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertFalse(self.bin.exists())
+
     def test_a_second_run_changes_nothing(self):
         """Backs 'install --sync-only && git diff --exit-code bin/' as a freshness check."""
         manifest = self.manifest("all")

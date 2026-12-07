@@ -209,6 +209,7 @@ struct pkg_cfg : unmovable {
   bool is_weak_reference() const;
   bool is_bundle_source() const;
   bool is_from_bundle() const;  // True if this spec comes from within a bundle
+  bool is_bundle() const;       // The bundle package itself: identity == bundle_identity
 
   // The one arena every cfg is allocated from; it lives for the process, so the raw
   // pointers parsing hands out never dangle. See docs/pkg_cfg_ownership.md.

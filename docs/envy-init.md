@@ -80,8 +80,8 @@ All values are quoted. Escaping is supported:
 | `version` | Yes* | Pinned envy version (semver) |
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` / `bin-dir` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
-| `platforms` | When `install` stamps | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
-| `deploy` | Optional | `"true"` has `install` stamp product scripts into `bin`; absent or `"false"`, none |
+| `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
+| `deploy` | Optional | `"true"` stamps product scripts into `bin`; absent or `"false"`, none |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
 | `cache-mode` | Optional | `"local"` or `"shared"`; only needed to override what `cache-local` implies |
 | `state-dir` | Optional | Where the override markers live, relative to the manifest. Default: the manifest's own directory |
@@ -236,9 +236,9 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 
 - **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.
 - **Only `envy-managed` files are deleted**; a hand-written `tool.bat` or `envy.bat` stays.
-- **An undeclared host changes nothing.** On an OS the directive leaves out, every command that installs or writes refuses (`docs/commands.md`, Package Management).
-- **The bin dir follows `envy.lua` without an install.** Every command that runs phases stamps first, adding only; `install` alone also prunes.
-- **Every host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a valid freshness check on any CI runner.
+- **An undeclared host changes nothing.** On an OS the directive leaves out, the commands that change the project refuse (`docs/commands.md`, Package Management).
+- **A product new to `envy.lua` needs no install.** Every command that runs phases first creates the scripts missing for its graph; `install` alone updates and prunes.
+- **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
 **Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp location and exec from there. The envy binary self-deploys to the cache on startup. This keeps bootstrap scripts simple and makes envy the single authority on cache layout.

@@ -49,9 +49,12 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      envy_meta const &meta,
                      bool prune);
 
-// The bin dir and .luarc.json as install would stamp them from `eng`'s resolved graph,
-// adding only: other commands call it before any phase runs, so a phase's bare name finds
-// what envy.lua implies. Only with '@envy deploy' and platforms, as the envy `m` pins.
-void deploy_refresh(engine const &eng, manifest const &m);
+// Whether this envy keeps the bin dir's product scripts and phases may run them: '@envy
+// deploy', readable platforms, and no '@envy version' or this envy's.
+bool deploy_active(envy_meta const &meta);
+
+// Creates the launchers and product scripts missing from the bin dir for `eng`'s resolved
+// graph, before its phases run; install reconciles the rest. A failure only warns.
+void deploy_refresh(engine const &eng);
 
 }  // namespace envy

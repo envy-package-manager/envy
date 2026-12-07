@@ -119,15 +119,16 @@ class engine : unmovable {
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
 
-  // High-level execution: resolve the host roots, then run_to_completion. The engine's
-  // own state is the record of what happened.
+  // Resolves the host roots, fills in the bin dir (deploy_refresh), runs to completion.
   void run_full(std::vector<pkg_cfg const *> const &roots);
 
   void resolve_graph(std::vector<pkg_cfg const *> const &roots);
 
-  // run_full's second half: run every resolved package to completion, throw the
-  // aggregated failures. A caller acts on the resolved graph in between (install stamps
-  // the bin dir its phases will find).
+  // Keys of every root resolve_graph was given, in order: a phase's bare name re-resolves
+  // exactly these, or its weak references could pick other providers.
+  std::vector<std::string> resolved_roots() const;
+
+  // Runs every resolved package to completion; throws the aggregated failures.
   void run_to_completion();
 
   struct weak_resolution_result {
@@ -288,6 +289,8 @@ class engine : unmovable {
   std::unordered_map<pkg_key, std::unique_ptr<pkg>> packages_;
   mutable std::mutex mutex_;
   std::atomic_int pending_spec_fetches_{ 0 };
+
+  std::vector<std::string> resolved_roots_;  // guarded by mutex_
 
   // Product registry: maps product name → provider package (built during resolution)
   std::unordered_map<std::string, pkg *> product_registry_;

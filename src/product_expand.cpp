@@ -433,51 +433,36 @@ void check_own_command(pkg *p,
   }
 }
 
-// argv for `provider`'s `name` in `consumer`'s phase, payloads at `dirs`, program as
-// written; own commands use `held` and the phase's edges. `program`: argv[0]'s product.
-std::vector<std::string> phase_argv_unresolved(
-    pkg *consumer,
-    pkg *provider,
-    std::string const &name,
-    pkg_phase phase,
-    std::filesystem::path const &state_root,
-    lua_State *held,
-    function_ref<std::filesystem::path(pkg *)> dirs,
-    std::string &program) {
-  std::string const splicer{ "'{{" + name + "}}'" };
-  auto const owner{ [&](pkg *of, std::string const &n) {  // own: authorized by the phase
-    return of == consumer ? product_authorize(consumer, phase, n, splicer, false).provider
-                          : product_util_owner(of, n);
-  } };
-  return product_util_argv(provider,
-                           name,
-                           { .pkg_path = dirs,
-                             .state_root = state_root,
-                             .owner = owner,
-                             .held_pkg = consumer,
-                             .held = held },
-                           &program);
-}
-
-// phase_argv_unresolved, a bare program resolved on `path()` from `cwd`, past its bin-dir
-// wrapper; unfound, it stays bare.
+// argv for `provider`'s `name` in `consumer`'s phase, payloads at `dirs`; own commands use
+// `held` and the phase's edges. A bare program resolves on `path()` from `cwd`, past its
+// bin-dir wrapper; unfound, it stays bare.
 std::vector<std::string> phase_argv(pkg *consumer,
                                     pkg *provider,
                                     std::string const &name,
                                     pkg_phase phase,
                                     std::filesystem::path const &state_root,
                                     lua_State *held,
+                                    function_ref<std::filesystem::path(pkg *)> dirs,
                                     function_ref<std::string()> path,
                                     std::filesystem::path const &cwd) {
+  std::string const splicer{ "'{{" + name + "}}'" };
+  auto const owner{ [&](pkg *of, std::string const &n) {  // own: authorized by the phase
+    return of == consumer ? product_authorize(consumer, phase, n, splicer, false).provider
+                          : product_util_owner(of, n);
+  } };
   std::string program;
-  auto const dirs{ [&](pkg *q) { return product_payload_dir(consumer, q); } };
-  auto argv{
-    phase_argv_unresolved(consumer, provider, name, phase, state_root, held, dirs, program)
-  };
+  auto argv{ product_util_argv(provider,
+                               name,
+                               { .pkg_path = dirs,
+                                 .state_root = state_root,
+                                 .owner = owner,
+                                 .held_pkg = consumer,
+                                 .held = held },
+                               &program) };
   if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
 
   // Resolve as `--run` does: past aliases, builtins and the product's own wrapper.
-  std::filesystem::path const bin{ product_bin_dir(consumer, false) };
+  std::filesystem::path const bin{ product_bin_dir(consumer) };
   if (auto found{ product_util_find_program(argv.front(),
                                             program,
                                             path(),
@@ -545,6 +530,7 @@ std::string expand_one(std::string_view text,
                   cfg.phase,
                   cfg.state_root,
                   cfg.held,
+                  [&](pkg *r) { return product_payload_dir(cfg.p, r); },
                   [&] {
                     std::string const *const path{ env_get(cfg.env, "PATH") };
                     return path ? *path : std::string{};
@@ -723,30 +709,42 @@ product_grant product_authorize(pkg *consumer,
   return a.grant;
 }
 
-std::filesystem::path product_bin_dir(pkg const *p, bool deployed) {
+std::filesystem::path product_bin_dir(pkg const *p) {
   manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
-  if (!m || !m->meta.bin || (deployed && !m->meta.deploy.value_or(false))) { return {}; }
+  if (!m || !m->meta.bin) { return {}; }
   std::error_code ec;
   auto dir{ std::filesystem::canonical(p->eng->project_root() / *m->meta.bin, ec) };
   return ec ? std::filesystem::path{} : dir;
 }
 
-std::vector<std::string> product_phase_argv(pkg *p,
-                                            pkg_phase phase,
-                                            std::string const &name,
-                                            std::filesystem::path const &state_root,
-                                            std::string &program) {
-  std::string const what{ p->cfg->identity + " during " +
-                          std::string{ pkg_phase_name(phase) } };
-  return phase_argv_unresolved(
+std::optional<std::vector<std::string>> product_phase_argv(
+    pkg *p,
+    pkg_phase phase,
+    std::string const &name,
+    std::filesystem::path const &state_root,
+    std::string const &path,
+    std::filesystem::path const &cwd) {
+  pkg *const provider{ [&]() -> pkg * {
+    try {
+      return product_authorize(p, phase, name, "product --run", false).provider;
+    } catch (std::exception const &) { return nullptr; }  // not this phase's to run
+  }() };
+  if (!provider) { return std::nullopt; }
+  auto argv{ phase_argv(
       p,
-      product_authorize(p, phase, name, what, false).provider,
+      provider,
       name,
       phase,
       state_root,
       nullptr,
       [](pkg *q) { return pkg_predicted_path(q); },
-      program);
+      [&] { return path; },
+      cwd) };
+  std::error_code ec;
+  std::filesystem::path const program{ util_path_from_utf8(argv.front()) };
+  bool const unbuilt{ provider == p && program.has_parent_path() &&
+                      !std::filesystem::exists(program, ec) };
+  return unbuilt ? std::nullopt : std::optional{ std::move(argv) };  // lands at INSTALL
 }
 
 std::filesystem::path product_payload_dir(pkg *consumer, pkg *provider) {

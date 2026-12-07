@@ -493,6 +493,8 @@ bool pkg_cfg::is_bundle_source() const {
 
 bool pkg_cfg::is_from_bundle() const { return bundle_identity.has_value(); }
 
+bool pkg_cfg::is_bundle() const { return bundle_identity && identity == *bundle_identity; }
+
 std::string pkg_cfg::serialize_option_table(sol::object const &val) {
   return serialize_option_value(val, "options");
 }

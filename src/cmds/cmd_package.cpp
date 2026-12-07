@@ -38,8 +38,8 @@ void cmd_package::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
-  m->meta.require_host("package");
+                                      cfg_.project_dir,
+                                      cmd_load::MUTATE) };
 
   // Collect all packages that match the query (supports partial matching)
   std::vector<pkg_cfg const *> matches;
@@ -93,7 +93,7 @@ void cmd_package::execute() {
   eng.set_quiet_idle_outcomes(true);  // stderr is the caller's: `$(envy package ...)`
 
   eng.resolve_graph({ m->packages.begin(), m->packages.end() });
-  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
+  deploy_refresh(eng);
 
   pkg_key const target_key{ *matches[0] };
   pkg *p{ eng.find_exact(target_key) };

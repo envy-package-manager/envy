@@ -108,13 +108,12 @@ docker ps --format '{{{{.ID}}}}'
   after `call` — starting a command without it is an error.
 - On a miss, a package's string verbs are checked before anything is fetched; selected
   SETUP strings before any pair runs; the rest as they run. Hits, activation and listings
-  never check. A function `DEFAULT_SHELL`'s rules wait until it runs; a bootstrap closure
-  member reaches `check` before its dependencies load, so is checked only as it runs.
-- Only text envy runs expands. A Makefile or script calling `yarn` finds it on `PATH`: with
-  `@envy deploy`, the bin dir sits there behind closure `ENV`, its script running the
-  argv `{{yarn}}` would (`docs/architecture.md`, Environment). A build that records where
-  it found a program records that dir; hand it a path product instead (`PERL={{perl}}`).
-  Under CMD those scripts are batch files: `call yarn`, or the phase ends there.
+  never check. A function `DEFAULT_SHELL`'s rules wait until it runs.
+- Only text envy runs expands. A Makefile or script calling `yarn` finds it on `PATH`, the
+  bin dir's script running what `{{yarn}}` would (`docs/architecture.md`, Environment); a
+  build that records where it found a program records that dir, so hand it a path product
+  (`PERL={{perl}}`). Under CMD the scripts are batch files: `call yarn`. Ninja and
+  `CreateProcess` skip `PATHEXT`, so on Windows they need `{{yarn}}`.
 - One scope everywhere: the closure — a provider's for `PRODUCTS.command`, a phase's (its
   edges `needed_by` has reached, and everything behind them) for phase text and `ENV`.
 
@@ -164,8 +163,9 @@ outcome is traced `product_resolved{product, provider, via}` with `via` = `regis
 `envy.product(name)` names the spec's own product, or a provider in its closure behind an
 edge whose `needed_by` the current phase has reached; the grant's `needed_by` is the
 earliest such edge's. Every dependency's hash is in the consumer's (see Cache key), so
-reaching a provider through others is as keyed as depending on it. The value is the provider's package path joined with the product
-value (cache-managed) or the raw string (user-managed); a command product is refused —
+reaching a provider through others is as keyed as depending on it. The value is the
+provider's package path joined with the product value (cache-managed) or the raw string
+(user-managed); a command product is refused —
 phase text runs it as `{{name}}`, authorized the same way. Allowed or not, each attempt
 is traced `lua_ctx_product_access{target, provider, current_phase, needed_by, allowed,
 reason}`.
@@ -176,8 +176,9 @@ A package's hash folds in its dependencies' hashes, sorted:
 `BLAKE3("identity{opts}|dep_hash1|dep_hash2|…")`. Whatever a weak or reference-only
 edge resolved to, at any depth, reaches every dependent: `c → mid → { product = "word" }`
 splits `c`'s entry when two projects pick different `word` providers. Strong edges count
-too — their spec is fixed, their references are not. So check waits for each
-dependency's check, needed or not (`kDependencyHashedWatermark`).
+too — their spec is fixed, their references are not — and check waits for each
+dependency's check. A bundle is no input: its own dependencies stand in for it, so a
+bundle bump moves no entry.
 
 ## `envy product`
 

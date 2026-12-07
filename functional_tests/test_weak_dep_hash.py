@@ -531,6 +531,33 @@ PACKAGES = {{
         variants = self.transitive_variants('{{ product = "mid_tool" }}')
         self.assertEqual(2, len(variants), variants)
 
+    def test_bundle_identity_is_not_in_the_hash(self):
+        """A bundle carries specs; its own identity is not a dependency of theirs."""
+        bundle = self.test_dir / "bundle"
+        (bundle / "specs").mkdir(parents=True)
+        (bundle / "specs" / "thing.lua").write_text(
+            'IDENTITY = "acme.thing@v1"\n'
+            f'FETCH = {{ source = "{self.archive_path.as_posix()}", '
+            f'sha256 = "{self.archive_hash}" }}\n'
+            "INSTALL = function() end\n",
+            encoding="utf-8",
+        )
+        for version in ("v1", "v2"):
+            (bundle / "envy-bundle.lua").write_text(
+                f'BUNDLE = "acme.bundle@{version}"\n'
+                'SPECS = { ["acme.thing@v1"] = "specs/thing.lua" }\n',
+                encoding="utf-8",
+            )
+            manifest = self.manifest(
+                f"""BUNDLES = {{ b = {{ identity = "acme.bundle@{version}",
+                                     source = "{bundle.as_posix()}" }} }}
+PACKAGES = {{ {{ spec = "acme.thing@v1", bundle = "b" }} }}
+"""
+            )
+            result = self.run_envy(["install", "--manifest", str(manifest)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(1, len(self.get_cache_variant_dirs("acme.thing@v1")))
+
     def test_strong_dep_contributes_its_hash(self):
         """A strong edge names its spec, not what that spec's own references resolved to."""
         variants = self.transitive_variants(

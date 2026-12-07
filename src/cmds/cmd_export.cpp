@@ -40,8 +40,8 @@ void cmd_export::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
-  m->meta.require_host("export");
+                                      cfg_.project_dir,
+                                      cmd_load::MUTATE) };
 
   // Collect target packages: all if no queries, matched subset otherwise
   auto const targets{ [&] {
@@ -117,7 +117,7 @@ void cmd_export::execute() {
   });
 
   eng.resolve_graph(targets);
-  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
+  deploy_refresh(eng);
 
   // Extend all targets to completion and wait
   for (auto const &key : target_keys) { eng.extend_to_completion(key); }

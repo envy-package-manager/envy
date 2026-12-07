@@ -285,8 +285,8 @@ function envy.verify_hash(file_path, expected_sha256) end
 ---@return string pkg_path Absolute path to dependency's installed package
 function envy.package(identity) end
 
----Get product value from this spec's own PRODUCTS or its dependency closure; errors on a command product,
----which phase text runs as `{{name}}`
+---Get product value from this spec's own PRODUCTS or its dependency closure; errors on
+---a command product, which phase text runs as `{{name}}`
 ---@param name string Product name declared in provider's PRODUCTS
 ---@return string value Product value (path or arbitrary string)
 function envy.product(name) end

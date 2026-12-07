@@ -31,9 +31,10 @@ namespace fs = std::filesystem;
 void with_resolved_graph(char const *cmd_name,
                          cmd_project_anchor const &anchor,
                          std::optional<fs::path> const &cache_root,
+                         cmd_load load,
                          function_ref<void(manifest const &, engine const &)> fn) {
   auto const [m, c]{
-    cmd_startup_load(cmd_name, std::nullopt, cache_root, false, anchor.project_dir)
+    cmd_startup_load(cmd_name, std::nullopt, cache_root, false, anchor.project_dir, load)
   };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // cache hits log at DEBUG
@@ -57,7 +58,6 @@ bool entry_exists(fs::path const &path) {
 void require_cleanable(envy_meta const &meta,
                        fs::path const &manifest_dir,
                        fs::path const &project_root) {
-  meta.require_host("state clean");
   cache_validate_project_dirs(meta.cache_request(std::nullopt, manifest_dir));
   for (auto const &dir : { project_root / ".envy", pkg_state_root(project_root) }) {
     if (!entry_exists(dir)) { return; }
@@ -149,7 +149,7 @@ void cmd_state::execute() {
     tui::print_stdout("State: %s\n", util_path_to_utf8(root).c_str());
     cmd_print_sizes("[state]", { { nullptr, std::move(rows) } });
   } };
-  with_resolved_graph("state", cfg_, cli_cache_root_, list);
+  with_resolved_graph("state", cfg_, cli_cache_root_, cmd_load::QUERY, list);
 }
 
 cli_cmd &cmd_state_clean::register_cli(cli_cmd &app, cfg &c) {
@@ -166,6 +166,7 @@ cmd_state_clean::cmd_state_clean(cfg cfg, std::optional<fs::path> const &cli_cac
 void cmd_state_clean::clean_all() const {
   // The '@envy' header alone re-execs into the pinned envy, so a broken manifest resets.
   auto const found{ manifest::find_and_discover(std::nullopt, false, cfg_.project_dir) };
+  found.meta.require_host("state clean");  // before re-exec, as cmd_startup_load does
   auto const manifest_dir{ found.path.parent_path() };
   reexec_if_needed(
       found.meta,
@@ -227,7 +228,7 @@ void cmd_state_clean::execute() {
       tui::info("Removed %s%s", util_path_to_utf8(dir).c_str(), shared.c_str());
     }
   } };
-  with_resolved_graph("state clean", cfg_, cli_cache_root_, clean);
+  with_resolved_graph("state clean", cfg_, cli_cache_root_, cmd_load::MUTATE, clean);
 }
 
 }  // namespace envy

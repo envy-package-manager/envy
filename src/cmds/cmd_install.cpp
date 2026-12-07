@@ -49,8 +49,8 @@ void cmd_install::execute() {
                                    cfg_.manifest_path,
                                    cli_cache_root_,
                                    cfg_.subproject,
-                                   subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
-  m->meta.require_host("install");
+                                   subproject_anchor(cfg_.subproject, cfg_.project_dir),
+                                   cmd_load::MUTATE) };
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };

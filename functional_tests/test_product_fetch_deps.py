@@ -445,15 +445,19 @@ DEPENDENCIES = {{ {{ spec = "local.tool@v1", source = "{src}", needed_by = "buil
 SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }} }}
 """,
         )
-        manifest = self.write_manifest(
-            f"""
+        gate_dep = f'{{ spec = "local.gate@v1", source = "{self.lua_path(gate)}" }},'
+        for with_gate in (True, False):  # without it, release shares an identity, no edge
+            with self.subTest(with_gate=with_gate):
+                self.cache_root = self.make_temp_dir("cache")  # the bundle fetches again
+                manifest = self.write_manifest(
+                    f"""
 BUNDLES = {{
   corp = {{ identity = "corp.specs@r1",
     source = {{
       dependencies = {{
         {{ spec = "local.tool@v1", source = "{src}",
           options = {{ variant = "debug" }} }},
-        {{ spec = "local.gate@v1", source = "{self.lua_path(gate)}" }},
+        {gate_dep if with_gate else ""}
       }},
       fetch = function(tmp_dir)
 {self.probe("wk")}
@@ -465,12 +469,10 @@ PACKAGES = {{
   {{ spec = "local.tool@v1", source = "{src}", options = {{ variant = "release" }} }},
 }}
 """
-        )
-        run = self.install(manifest)
-
-        self.assertIn("PROBE ok=true", run.stderr)
-        event = self.product_events(run, "wk")[0]
-        self.assertTrue(event["allowed"], event)
-        self.assertEqual("local.tool@v1", event["provider"])
-        # Non-empty provider is the registry-answered proof: a miss reports "".
-        self.assertEqual("local.tool@v1", event["provider"])
+                )
+                run = self.install(manifest)
+                self.assertIn(f"PROBE ok={str(with_gate).lower()}", run.stderr)
+                event = self.product_events(run, "wk")[0]
+                self.assertEqual(with_gate, event["allowed"], event)
+                if with_gate:  # the registry answered: a miss reports ""
+                    self.assertEqual("local.tool@v1", event["provider"])

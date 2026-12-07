@@ -1,7 +1,6 @@
 #include "cmd_product.h"
 
 #include "activation.h"
-#include "blake3_util.h"
 #include "deploy.h"
 #include "engine.h"
 #include "env_ops.h"
@@ -9,12 +8,12 @@
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_key.h"
+#include "phases/phase_check.h"
 #include "pkg_phase.h"
 #include "platform.h"
 #include "product_expand.h"
 #include "product_util.h"
 #include "reexec.h"
-#include "self_deploy.h"
 #include "shell.h"
 #include "tui.h"
 #include "util.h"
@@ -215,78 +214,111 @@ struct calling_phase {
   std::string pkg;
   pkg_phase phase;
   std::filesystem::path root;
+  std::vector<std::string> roots;  // what its command resolved: the same weak providers
+  std::string hash;                // pkg_cache_hash of `pkg` there
 };
 
-// None under `--manifest`, or through another project's bin dir: those name another run.
-std::optional<calling_phase> calling_phase_of(cmd_product::cfg const &cfg) {
-  shell_env_t const live{ shell_getenv() };
+// None under `--manifest`, or unless kEnvPhase names this script's bin dir: another run's.
+std::optional<calling_phase> calling_phase_of(cmd_product::cfg const &cfg,
+                                              shell_env_t const &live) {
   std::string const *const raw{ env_get(live, kEnvPhase) };
   if (!raw || !cfg.project_dir || cfg.manifest_path) { return std::nullopt; }
-
   picojson::value at;
-  std::string const err{ picojson::parse(at, *raw) };
-  auto const field{ [&](char const *key) {
-    if (!err.empty() || !at.is<picojson::object>() || !at.get(key).is<std::string>()) {
-      throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw });
-    }
-    return at.get(key).get<std::string>();
+  if (!picojson::parse(at, *raw).empty() || !at.is<picojson::object>()) {
+    return std::nullopt;
+  }
+  auto const text{ [&](char const *key) {
+    auto const &v{ at.get(key) };
+    return v.is<std::string>() ? v.get<std::string>() : std::string{};
   } };
-  std::filesystem::path const bin{ util_path_from_utf8(field("bin")) };
+  std::filesystem::path const bin{ util_path_from_utf8(text("bin")) };
   std::error_code ec;
-  if (!std::filesystem::equivalent(bin, *cfg.project_dir, ec)) { return std::nullopt; }
-  auto const phase{ pkg_phase_parse(field("phase")) };
-  if (!phase) { throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw }); }
+  if (bin.empty() || !std::filesystem::equivalent(bin, *cfg.project_dir, ec)) {
+    return std::nullopt;
+  }
+  auto const phase{ pkg_phase_parse(text("phase")) };
+  if (!phase || !at.get("roots").is<picojson::array>()) {
+    throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw });
+  }
+  std::vector<std::string> roots;
+  for (auto const &r : at.get("roots").get<picojson::array>()) {
+    roots.push_back(r.to_str());
+  }
   return calling_phase{ .bin = bin,
-                        .manifest = util_path_from_utf8(field("manifest")),
-                        .pkg = field("pkg"),
+                        .manifest = util_path_from_utf8(text("manifest")),
+                        .pkg = text("pkg"),
                         .phase = *phase,
-                        .root = util_path_from_utf8(field("root")) };
+                        .root = util_path_from_utf8(text("root")),
+                        .roots = std::move(roots),
+                        .hash = text("hash") };
 }
 
-// The tool as that phase would run it, in the caller's env and cwd: nothing installs, so a
-// package mid-build runs its own products without re-entering its lock.
-tool_plan plan_phase_tool(engine &eng, calling_phase const &at, std::string const &name) {
+// The tool as that phase runs it, in the caller's env and cwd; nothing installs, so a
+// package mid-build runs its own products without re-entering its lock. A name the phase
+// may not run is whatever PATH holds past the bin dir, as if the script weren't there.
+tool_plan plan_phase_tool(engine &eng,
+                          calling_phase const &at,
+                          std::string const &name,
+                          shell_env_t live) {
   pkg *const p{ eng.find_exact(pkg_key{ at.pkg }) };
-  if (!p) { throw_runtime_error({ "product: ", at.manifest, " has no '", at.pkg, "'" }); }
-  std::string program;
-  auto argv{ product_phase_argv(p, at.phase, name, at.root, program) };
-  shell_env_t live{ shell_getenv() };
-  if (!util_path_from_utf8(argv.front()).has_parent_path()) {
-    std::string const *const path{ env_get(live, "PATH") };
-    std::error_code ec;
-    auto found{ product_util_find_program(argv.front(),
-                                          program,
-                                          path ? *path : std::string{},
-                                          std::filesystem::current_path(ec),
-                                          &at.bin) };
-    if (!found) {  // past the bin dir: a bare program would find this script again
-      throw_runtime_error(
-          { "product: '", name, "' runs '", argv.front(), "', not found on PATH" });
+  if (!p || pkg_cache_hash(*p) != at.hash) {
+    throw_runtime_error({ "product: ",
+                          at.manifest,
+                          " no longer resolves '",
+                          at.pkg,
+                          "' as its build did" });
+  }
+  std::string const path{ [&] {
+    std::string const *const v{ env_get(live, "PATH") };
+    return v ? *v : std::string{};
+  }() };
+  std::error_code ec;
+  auto const cwd{ std::filesystem::current_path(ec) };
+  auto argv{ [&] {
+    if (auto own{ product_phase_argv(p, at.phase, name, at.root, path, cwd) }) {
+      return std::move(*own);
     }
-    argv.front() = std::move(*found);
+    auto found{ product_util_find_program(name, name, path, cwd, &at.bin) };
+    return std::vector<std::string>{ found ? std::move(*found) : name };
+  }() };
+  if (!util_path_from_utf8(argv.front()).has_parent_path()) {  // bare: this script again
+    throw_runtime_error({ "product: '", argv.front(), "' not found on PATH" });
   }
   return { .argv = std::move(argv), .live = live, .to = std::move(live) };
 }
 
 // Install the provider's closure, then plan the tool from that same engine: one graph.
-// Host packages only, as install and activate resolve. Under a phase, that phase's graph.
+// Host packages only, as install and activate resolve. Under a phase, that phase's roots.
 exec_request plan_run(cmd_product::cfg const &cfg,
                       std::optional<std::filesystem::path> const &cli_cache_root) {
-  auto const at{ calling_phase_of(cfg) };
+  shell_env_t live{ shell_getenv() };
+  auto const at{ calling_phase_of(cfg, live) };
   auto const manifest_path{ at ? std::optional{ at->manifest } : cfg.manifest_path };
-  auto const [m, c]{
-    cmd_startup_load("product", manifest_path, cli_cache_root, false, cfg.project_dir)
-  };
-  m->meta.require_host("product");
+  auto const [m, c]{ cmd_startup_load("product",
+                                      manifest_path,
+                                      cli_cache_root,
+                                      false,
+                                      cfg.project_dir,
+                                      cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
-  eng.resolve_graph(
-      engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
-  if (!at) { deploy_refresh(eng, *m); }  // under a phase, its command already did
-  auto plan{
-    at ? plan_phase_tool(eng, *at, cfg.product_name)
-       : plan_tool(eng, *m, install_provider(eng, cfg.product_name), cfg.product_name)
-  };
+  auto plan{ [&] {
+    if (at) {
+      std::vector<pkg_cfg const *> roots;
+      for (auto const *cfg_entry : m->packages) {
+        if (std::ranges::find(at->roots, pkg_key{ *cfg_entry }.canonical()) !=
+            at->roots.end()) {
+          roots.push_back(cfg_entry);
+        }
+      }
+      eng.resolve_graph(roots);
+      return plan_phase_tool(eng, *at, cfg.product_name, std::move(live));
+    }
+    eng.resolve_graph(
+        engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
+    deploy_refresh(eng);
+    return plan_tool(eng, *m, install_provider(eng, cfg.product_name), cfg.product_name);
+  }() };
   for (auto const &arg : cfg.args) {  // main's argv is the native encoding
     plan.argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
   }
@@ -325,8 +357,9 @@ void cmd_product::execute() {
                                       cfg_.manifest_path,
                                       cli_cache_root_,
                                       false,
-                                      cfg_.project_dir) };
-  if (!cfg_.product_name.empty()) { m->meta.require_host("product"); }  // it installs
+                                      cfg_.project_dir,
+                                      cfg_.product_name.empty() ? cmd_load::QUERY
+                                                                : cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // `$(envy product x)` wants the value, not news
   eng.resolve_graph({ m->packages.begin(), m->packages.end() });
@@ -339,7 +372,7 @@ void cmd_product::execute() {
     }
     return;
   }
-  deploy_refresh(eng, *m);  // before any phase: a bare name finds its script
+  deploy_refresh(eng);
 
   // A path product prints as is; a command as `--run` would exec it, quoted for the
   // platform's shell.

@@ -138,10 +138,12 @@ cmd_startup cmd_startup_load(std::string_view cmd_name,
                              std::optional<std::filesystem::path> const &cli_cache_root,
                              bool subproject,
                              std::optional<std::filesystem::path> const &project_dir,
-                             bool read_only_cache) {
+                             cmd_load load) {
   // Bytes and '@envy' header only: everything below picks the cache, and the manifest
   // may fetch a bundle into it during its own global scope (envy.loadenv_bundle).
   auto const found{ manifest::find_and_discover(manifest_path, subproject, project_dir) };
+  if (load == cmd_load::MUTATE) { found.meta.require_host(cmd_name); }
+  bool const read_only_cache{ load == cmd_load::PROMPT };
   auto const manifest_dir{ found.path.parent_path() };
 
   // Resolved once here and threaded onward: reexec's fast path, self-deploy and every
@@ -158,6 +160,7 @@ cmd_startup cmd_startup_load(std::string_view cmd_name,
 
   auto c{ self_deploy::ensure(resolved.root, resolved.mode) };
   c->set_read_only(read_only_cache);
+  c->set_root_overridden(resolved.tier == cache_root_tier::CLI_OVERRIDE);
 
   auto m{ manifest::load(found.content, found.path, c.get()) };
   if (!m) { throw_runtime_error({ cmd_name, ": could not load manifest" }); }

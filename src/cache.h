@@ -184,6 +184,10 @@ class cache : unmovable {
   // a caller on the prompt path (activation) never fetches and never blocks on a lock.
   void set_read_only(bool read_only);
 
+  // Whether --cache-root/ENVY_CACHE_ROOT chose the root, which a launcher can't infer.
+  void set_root_overridden(bool overridden);
+  bool root_overridden() const;
+
   struct ensure_result {
     path entry_path;                // entry directory containing metadata and pkg/
     path pkg_path;                  // entry_path / "pkg"

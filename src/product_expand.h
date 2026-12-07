@@ -23,8 +23,8 @@ struct product_grant {
   pkg_phase needed_by{ pkg_phase::none };
 };
 
-// Who provides `name` to `consumer` in `phase`: itself, a product dependency, or a direct
-// edge to the registry's provider. Throws "<what>: why", appending `hint` if none exists.
+// Who provides `name` to `consumer` in `phase`: itself, a product dependency, or the
+// registry's provider in its closure, at the earliest edge. Throws "<what>: why[hint]".
 product_grant product_authorize(pkg *consumer,
                                 pkg_phase phase,
                                 std::string const &name,
@@ -67,17 +67,18 @@ void product_expand_check(pkg *p,
                           std::string_view what,
                           std::optional<resolved_shell> const &shell);
 
-// The project's bin dir, canonical; empty without '@envy bin', or -- `deployed` -- without
-// '@envy deploy', which leaves no product scripts there.
-std::filesystem::path product_bin_dir(pkg const *p, bool deployed);
+// The project's bin dir, canonical; empty without '@envy bin' or before it exists.
+std::filesystem::path product_bin_dir(pkg const *p);
 
-// `name` as `p`'s `phase` runs it, for a `product --run` under that phase: authorized as
-// `{{name}}` is, payloads predicted, program as written. `program`: argv[0]'s product.
-std::vector<std::string> product_phase_argv(pkg *p,
-                                            pkg_phase phase,
-                                            std::string const &name,
-                                            std::filesystem::path const &state_root,
-                                            std::string &program);
+// `name` as `p`'s `phase` renders `{{name}}`, payloads predicted, a bare program found on
+// `path` from `cwd`; nullopt if the phase may not run it, or it's p's own, not yet built.
+std::optional<std::vector<std::string>> product_phase_argv(
+    pkg *p,
+    pkg_phase phase,
+    std::string const &name,
+    std::filesystem::path const &state_root,
+    std::string const &path,
+    std::filesystem::path const &cwd);
 
 // Expands and runs a phase's shell text in `p`'s shell and phase environment.
 void product_run_phase_script(pkg *p,
