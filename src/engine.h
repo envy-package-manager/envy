@@ -318,7 +318,7 @@ std::vector<pkg_cfg const *> engine_filter_host_platform(
 // Resolve manifest packages against optional query list.
 // Empty queries = all packages (unfiltered — callers handle platform filtering).
 // Non-empty queries = match each query, throw if not found or wrong platform.
-// cmd_name used in error messages (e.g. "deploy", "sync").
+// cmd_name used in error messages (e.g. "install").
 std::vector<pkg_cfg const *> engine_resolve_targets(
     std::vector<pkg_cfg *> const &packages,
     std::vector<std::string> const &queries,

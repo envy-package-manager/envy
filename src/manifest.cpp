@@ -535,6 +535,8 @@ envy_meta parse_envy_meta(std::string_view content) {
           result.deploy = parse_bool_value(value);
         } else if (key == "root") {
           result.root = parse_bool_value(value);
+        } else if (key == "platforms") {
+          result.platforms = value;  // unchecked: an older envy reads past a newer value
         } else if (key == "package-depot") {
           throw_runtime_error(
               { "'@envy package-depot' directive removed; declare a "

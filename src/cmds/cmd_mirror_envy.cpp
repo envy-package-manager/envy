@@ -5,7 +5,6 @@
 #include "fetch.h"
 #include "platform.h"
 #include "sha256.h"
-#include "tree_hash.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "uri.h"
@@ -33,26 +32,6 @@ std::string_view strip_trailing_slashes(std::string_view s) {
   while (s.ends_with('/')) { s.remove_suffix(1); }
   return s;
 }
-
-// Owns a scratch tree for the duration of the run. util.h's scoped_path_cleanup removes a
-// single entry, which is not enough here -- the staging directory has archives in it.
-class scoped_temp_dir : unmovable {
- public:
-  explicit scoped_temp_dir(std::filesystem::path path) : path_{ std::move(path) } {}
-
-  ~scoped_temp_dir() {
-    if (auto const ec{ tree_remove_insisting(path_) }) {
-      tui::warn("failed to remove staging directory %s: %s",
-                path_.string().c_str(),
-                ec.message().c_str());
-    }
-  }
-
-  std::filesystem::path const &path() const { return path_; }
-
- private:
-  std::filesystem::path path_;
-};
 
 // A destination is a local directory or an s3:// URI. Everything else -- git, ssh, http --
 // is rejected here rather than surfacing later as a confusing fetch error.
@@ -182,7 +161,7 @@ void cmd_mirror_envy::execute() {
   // and see, or substitute, what gets uploaded -- and it must not outlive the run: six
   // release archives per invocation adds up. Use a local destination instead to keep the
   // staged bytes.
-  std::optional<scoped_temp_dir> scratch;
+  std::optional<scoped_path_cleanup> scratch;
   if (plan.dest_is_s3) {
     scratch.emplace(platform::create_unique_temp_dir("envy-mirror"));
   }

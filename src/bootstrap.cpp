@@ -5,10 +5,11 @@
 #include "platform.h"
 #include "util.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -54,24 +55,30 @@ std::string stamp_bootstrap(platform_id platform) {
   return result;  // LF as embedded; util_write_script owns the newline policy
 }
 
-std::string read_file_content(fs::path const &path) {
-  if (!fs::exists(path)) { return {}; }
-  std::ifstream in{ path, std::ios::binary };
-  if (!in) { return {}; }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
-}
+}  // namespace
 
 fs::path bootstrap_script_path(fs::path const &bin_dir, platform_id platform) {
   return (platform == platform_id::WINDOWS) ? bin_dir / "envy.bat" : bin_dir / "envy";
 }
 
-}  // namespace
-
 bool bootstrap_is_envy_managed(fs::path const &path) {
-  std::string const content{ read_file_content(path) };
-  return content.find(kEnvyManagedMarker) != std::string::npos;
+  std::array<char, 512> head{};  // bounded: the bin dir may hold large binaries
+  std::ifstream in{ path, std::ios::binary };
+  in.read(head.data(), head.size());
+  std::string_view rest{ head.data(), static_cast<size_t>(in.gcount()) };
+  for (int i{ 0 }; i < 3 && !rest.empty(); ++i) {
+    auto const nl{ rest.find('\n') };
+    auto line{ rest.substr(0, nl) };
+    rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
+    line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
+    bool const comment{ line.starts_with('#') || line.starts_with("::") ||
+                        util_iequals_ascii(line.substr(0, 4), "rem ") ||
+                        util_iequals_ascii(line.substr(0, 5), "@rem ") };
+    if (comment && line.find(kEnvyManagedMarker) != std::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool bootstrap_write_script(fs::path const &bin_dir, platform_id platform) {

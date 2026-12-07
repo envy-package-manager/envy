@@ -147,14 +147,14 @@ class _ProductRunBase(EnvyTestCase):
         for file_name, content in specs.items():
             (root / file_name).write_text(content, encoding="utf-8")
         (root / "envy.lua").write_text(
-            '-- @envy bin "tools"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy deploy "true"\n'
             f'-- @envy version "{PINNED_VERSION}"\n'
             "PACKAGES = {\n" + "".join(f"  {p},\n" for p in packages) + "}\n",
             encoding="utf-8",
         )
-        # deploy, not sync: the wrappers without the installs, which tests do themselves
-        run = self.run_envy("deploy", "--manifest", root / "envy.lua", env=self.env)
+        # --sync-only: the wrappers without the installs, which tests do themselves
+        run = self.run_envy("install", "--sync-only", "--manifest", root / "envy.lua", env=self.env)
         self.assertEqual(0, run.returncode, run.stderr)
         return root
 
@@ -755,8 +755,8 @@ class TestWrapperReachesEnvy(_ProductRunBase):
         a = self.simple("a", "A", _env_a())
         manifest = a / "envy.lua"
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-            '-- @envy bin "tools"\n',
-            '-- @envy bin "tools"\n-- @envy mirror "https://mirror.invalid"\n'),
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n',
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n-- @envy mirror "https://mirror.invalid"\n'),
             encoding="utf-8")
         seen = self.tool(a)
         leaked = {k for k in seen["env"] if k.upper().startswith("ENVY_")

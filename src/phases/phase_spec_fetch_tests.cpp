@@ -805,7 +805,8 @@ TEST_CASE("product name validation") {
     CHECK(p->products.count(product_name) == 1);
   } };
 
-  auto expect_rejected{ [](std::string const &lua_escaped_name) {
+  auto expect_rejected{ [](std::string const &lua_escaped_name,
+                           char const *why = "shell-unsafe") {
     cache c;
     engine eng{ c };
 
@@ -827,7 +828,7 @@ TEST_CASE("product name validation") {
     pkg *p{ eng.ensure_pkg(cfg) };
 
     CAPTURE(lua_escaped_name);
-    CHECK_THROWS_WITH(run_spec_fetch_phase(p, eng), doctest::Contains("shell-unsafe"));
+    CHECK_THROWS_WITH(run_spec_fetch_phase(p, eng), doctest::Contains(why));
   } };
 
   SUBCASE("valid") {
@@ -855,6 +856,15 @@ TEST_CASE("product name validation") {
     expect_rejected("tool%var%");
     expect_rejected("tool\\\\path");
     expect_rejected("tool!");
+  }
+
+  SUBCASE("a '.bat' name is another product's Windows script") {
+    expect_rejected("tool.bat", "'.bat'");
+    expect_rejected("tool.BAT", "'.bat'");
+  }
+
+  SUBCASE("a temp-file name is never swept, so it can't be a script") {
+    expect_rejected(".envy-tmp-tool", "'.envy-tmp-'");
   }
 }
 

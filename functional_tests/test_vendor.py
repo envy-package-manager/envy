@@ -111,7 +111,7 @@ class VendorTestCase(EnvyTestCase):
         self.assertIn(identity, results, f"no vendor_result for {identity}")
         self.assertEqual(action, results[identity]["action"], results[identity])
         self.assertEqual(reason, results[identity]["reason"], results[identity])
-        # Defaulted, so every install/sync assertion in this file also pins that a
+        # Defaulted, so every install assertion in this file also pins that a
         # package outside `envy vendor --dry-run` is never merely contemplated.
         self.assertEqual(dry_run, results[identity]["dry_run"], results[identity])
 
@@ -194,7 +194,7 @@ class TestVendorPlacement(VendorTestCase):
         manifest = self.manifest(
             self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"))
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
         self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
         self.assertEqual(
             self.tree_of(self.payload), self.tree_of(self.project / "vendor" / "nanocobs")

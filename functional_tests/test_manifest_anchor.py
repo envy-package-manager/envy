@@ -54,6 +54,7 @@ class _AnchorTestBase(EnvyTestCase):
         directives: str = "",
         root: Path | None = None,
         version: str = PINNED_VERSION,
+        platforms: str = test_config.HOST_PLATFORMS,
     ) -> Path:
         """A project rooted at `root or tree/name`, providing `products`."""
         root = root or (self.tree / name)
@@ -64,6 +65,7 @@ class _AnchorTestBase(EnvyTestCase):
         (root / "envy.lua").write_text(
             f'-- @envy bin "{bin_value}"\n'
             f'-- @envy deploy "true"\n'
+            f'-- @envy platforms "{platforms}"\n'
             f'-- @envy version "{version}"\n'
             f"{directives}"
             f'PACKAGES = {{\n  {{ spec = "local.{name}@v1", '
@@ -99,8 +101,8 @@ class _AnchorTestBase(EnvyTestCase):
 
     # -- deployed script names ----------------------------------------------
     #
-    # A plain `sync` deploys the host platform only, so a test that names 'tool' finds
-    # nothing on Windows, where deploy writes 'tool.bat'.
+    # A host-platforms manifest deploys this host's scripts only, so a test that names
+    # 'tool' finds nothing on Windows, where install writes 'tool.bat'.
 
     @staticmethod
     def product_name(name: str) -> str:
@@ -185,7 +187,7 @@ class TestAnchorPrecedence(_AnchorTestBase):
             root=self.a / "sub",
         )
         run = self.run_envy(
-            "--project", self.a / "tools", "sync", "--subproject", cwd=sub
+            "--project", self.a / "tools", "install", "--subproject", cwd=sub
         )
         self.assertPathContains(self.resolved(run)[0], "/a/sub/envy.lua")
 
@@ -220,8 +222,8 @@ class TestAnchoredCommands(_AnchorTestBase):
     def test_install_anchors_on_project(self):
         self.assert_anchored("--project", self.b, "install", expect=self.b)
 
-    def test_deploy_anchors_on_project(self):
-        self.assert_anchored("--project", self.b, "deploy", expect=self.b)
+    def test_sync_only_anchors_on_project(self):
+        self.assert_anchored("--project", self.b, "install", "--sync-only", expect=self.b)
         self.assertTrue(self.product(self.b / "tools", "tool").exists())
         self.assertFalse(self.product(self.a / "tools", "tool").exists())
 
@@ -243,7 +245,7 @@ class TestAnchoredCommands(_AnchorTestBase):
         b = self.tree / "cachey"
         (b / "tools").mkdir(parents=True)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy cache-local "local-cache"\n'
             "PACKAGES = {}\n",
             encoding="utf-8",
@@ -291,12 +293,12 @@ class TestAnchoredCommands(_AnchorTestBase):
             directives='-- @envy root "false"\n',
             root=self.a / "sub",
         )
-        run = self.run_envy("deploy", "--subproject", cwd=sub)
+        run = self.run_envy("install", "--sync-only", "--subproject", cwd=sub)
         event = run.events("manifest_resolved")[0]
         self.assertTrue(event.raw["nearest"])
         self.assertEqual("cwd", event.raw["mode"])
 
-        run = self.run_envy("deploy", cwd=self.a)
+        run = self.run_envy("install", "--sync-only", cwd=self.a)
         self.assertFalse(run.events("manifest_resolved")[0].raw["nearest"])
 
 
@@ -338,7 +340,7 @@ class TestDeployedScripts(_AnchorTestBase):
             f'{{ outer = "{self.lua_path(outer)}", inner = "{self.lua_path(inner)}" }}',
         )
         env = self.seed_launcher_binary()
-        run = self.sync(b / "envy.lua", cwd=b, env=env)
+        run = self.install(b / "envy.lua", cwd=b, env=env)
         self.assertEqual(0, run.returncode, run.stderr)
 
         result = test_config.run(
@@ -352,7 +354,7 @@ class TestDeployedScripts(_AnchorTestBase):
     def test_deployed_launcher_anchors_every_subcommand(self):
         b = self.project("b", '{ tool = "B-tool" }')
         env = self.seed_launcher_binary()
-        run = self.sync(b / "envy.lua", cwd=b, env=env)
+        run = self.install(b / "envy.lua", cwd=b, env=env)
         self.assertEqual(0, run.returncode, run.stderr)
 
         result = test_config.run(
@@ -365,8 +367,8 @@ class TestDeployedScripts(_AnchorTestBase):
     def test_a_typed_project_overrides_the_injected_one(self):
         b = self.project("b", '{ tool = "B-tool" }')
         env = self.seed_launcher_binary()
-        self.assertEqual(0, self.sync(b / "envy.lua", cwd=b, env=env).returncode)
-        self.assertEqual(0, self.sync(self.a / "envy.lua", cwd=self.a, env=env).returncode)
+        self.assertEqual(0, self.install(b / "envy.lua", cwd=b, env=env).returncode)
+        self.assertEqual(0, self.install(self.a / "envy.lua", cwd=self.a, env=env).returncode)
 
         result = test_config.run(
             [str(self.launcher(b / "tools")), "--project", str(self.a), "product", "tool"],
@@ -403,7 +405,7 @@ class TestNestedSubprojectScripts(_AnchorTestBase):
             directives='-- @envy root "false"\n',
         )
         (sub / ".git").mkdir()
-        self.assertEqual(0, self.sync(sub / "envy.lua", cwd=sub, env=env).returncode)
+        self.assertEqual(0, self.install(sub / "envy.lua", cwd=sub, env=env).returncode)
 
         # Now nest it, superproject providing the same product, as a superproject reusing
         # the subproject's PACKAGES table does.
@@ -421,7 +423,7 @@ class TestNestedSubprojectScripts(_AnchorTestBase):
             encoding="utf-8",
         )
         self.assertEqual(
-            0, self.sync(super_root / "envy.lua", cwd=super_root, env=env).returncode
+            0, self.install(super_root / "envy.lua", cwd=super_root, env=env).returncode
         )
 
         nested = super_root / "src" / "sub" / "tools" / "subtool"
@@ -443,7 +445,7 @@ class TestNestedSubprojectScripts(_AnchorTestBase):
         env = self.seed_launcher_binary()
 
         b = self.project("b", f'{{ tool = "{self.lua_path(payload)}" }}')
-        self.assertEqual(0, self.sync(b / "envy.lua", cwd=b, env=env).returncode)
+        self.assertEqual(0, self.install(b / "envy.lua", cwd=b, env=env).returncode)
 
         result = test_config.run(
             [str(b / "tools" / "tool")], cwd=self.outside, env=env,
@@ -481,7 +483,7 @@ class TestSymlinkedPaths(_AnchorTestBase):
             encoding="utf-8",
         )
 
-        run = self.sync(b / "envy.lua", cwd=b, env=env)
+        run = self.install(b / "envy.lua", cwd=b, env=env)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertTrue((b / "real-bin" / "tool").exists())
 
@@ -517,7 +519,7 @@ class TestSymlinkedPaths(_AnchorTestBase):
         (b / "tools").rmdir()
         (b / "tools").symlink_to(outside_bin)
 
-        run = self.sync(b / "envy.lua", cwd=b)
+        run = self.install(b / "envy.lua", cwd=b)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("no manifest", run.stderr)
 
@@ -539,14 +541,14 @@ class TestStampedVersionSkew(_AnchorTestBase):
         b = self.project("b", '{ tool = "B-tool" }', version=SKEW_VERSION)
         env = test_config.get_test_env()
         env["ENVY_NO_REEXEC"] = "1"  # a release build would exec the pin, not warn
-        run = self.sync(b / "envy.lua", cwd=b, env=env)
+        run = self.install(b / "envy.lua", cwd=b, env=env)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn(f"pins {SKEW_VERSION}", run.stderr)
         self.assertIn("Retarget the pin", run.stderr)
 
     def test_a_matching_pin_is_silent(self):
         b = self.project("b", '{ tool = "B-tool" }')  # pins this build
-        run = self.sync(b / "envy.lua", cwd=b)
+        run = self.install(b / "envy.lua", cwd=b)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("bin scripts stamped from", run.stderr)
 
@@ -557,12 +559,12 @@ class TestStampedVersionSkew(_AnchorTestBase):
         spec = self.write_spec("f.lua", _spec("local.f@v1", '{ tool = "F" }'),
                                directory=b)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n-- @envy deploy "true"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n-- @envy deploy "true"\n'
             'PACKAGES = { { spec = "local.f@v1", '
             f'source = "{self.lua_path(spec)}" }} }}\n',
             encoding="utf-8",
         )
-        run = self.sync(b / "envy.lua", cwd=b)
+        run = self.install(b / "envy.lua", cwd=b)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("bin scripts stamped from", run.stderr)
 
@@ -573,7 +575,7 @@ class TestProductScriptFailures(_AnchorTestBase):
     def _deployed(self) -> tuple[Path, dict[str, str]]:
         b = self.project("b", '{ tool = "B-tool" }')
         env = self.seed_launcher_binary()
-        self.assertEqual(0, self.sync(b / "envy.lua", cwd=b, env=env).returncode)
+        self.assertEqual(0, self.install(b / "envy.lua", cwd=b, env=env).returncode)
         return b, env
 
     @unittest.skipIf(sys.platform == "win32", "POSIX product script")
@@ -598,8 +600,9 @@ class TestWindowsProductScript(_AnchorTestBase):
 
     def test_bat_hands_the_tool_to_its_sibling_launcher_and_writes_nothing(self):
         """envy owns PATH, ENVY_PROJECT_ROOT and the activation; the .bat sets nothing."""
-        p = self.project("winny", '{ tool = "W-tool" }', bin_value="build/tools")
-        run = self.sync(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', bin_value="build/tools",
+                         platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         script = (p / "build" / "tools" / "tool.bat").read_text(encoding="utf-8")
@@ -608,8 +611,8 @@ class TestWindowsProductScript(_AnchorTestBase):
         self.assertNotIn("set ", script.lower())
 
     def test_bat_launcher_injects_the_anchor(self):
-        p = self.project("winny", '{ tool = "W-tool" }')
-        run = self.sync(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         launcher = (p / "tools" / "envy.bat").read_text(encoding="utf-8")
@@ -618,8 +621,8 @@ class TestWindowsProductScript(_AnchorTestBase):
     def test_bat_launcher_starts_envy_outside_its_own_scope(self):
         """endlocal first: no launcher variable reaches envy, and a `!` argument survives.
         The failed goto ends the batch, so envy runs last and its exit code is the batch's."""
-        p = self.project("winny", '{ tool = "W-tool" }')
-        run = self.sync(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         lines = (p / "tools" / "envy.bat").read_text(encoding="utf-8").splitlines()
@@ -638,7 +641,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
             bin_value="../shared-bin",
             root=self.tree / "mono" / "proj",
         )
-        run = self.sync(proj / "envy.lua", cwd=proj)
+        run = self.install(proj / "envy.lua", cwd=proj)
         self.assertNotEqual(0, run.returncode)
         self.assertPathContains(run.stderr, "shared-bin")
         self.assertPathContains(run.stderr, "mono/envy.lua")
@@ -658,7 +661,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
             root=self.tree / "root" / "sub",
         )
         # --subproject excludes --manifest, so this anchors on the CWD by design.
-        run = self.run_envy("sync", "--subproject", cwd=sub)
+        run = self.run_envy("install", "--subproject", cwd=sub)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertTrue(self.product(sub / "tools", "tool").exists())
         # It resolved the nested manifest, not the enclosing one.
@@ -675,7 +678,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
         directives = '-- @envy root "false"\n'
         standalone = self.project("alone", '{ tool = "T" }', directives=directives)
         (standalone / ".git").mkdir()
-        self.assertEqual(0, self.sync(standalone / "envy.lua", cwd=standalone).returncode)
+        self.assertEqual(0, self.install(standalone / "envy.lua", cwd=standalone).returncode)
 
         self.project("super", '{ tool = "T" }')
         nested = self.project(
@@ -683,7 +686,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
             root=self.tree / "super" / "src" / "nested",
         )
         (nested / ".git").write_text("gitdir: x\n", encoding="utf-8")
-        self.assertEqual(0, self.run_envy("sync", "--subproject", cwd=nested).returncode)
+        self.assertEqual(0, self.run_envy("install", "--subproject", cwd=nested).returncode)
 
         for name in (self.product_name("tool"), self.launcher_name()):
             self.assertEqual(
@@ -703,7 +706,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
             bin_value="../shared-bin",
             root=self.tree / "mono" / "proj",
         )
-        run = self.run_envy("sync", "--subproject", cwd=proj)
+        run = self.run_envy("install", "--subproject", cwd=proj)
         self.assertNotEqual(0, run.returncode)
         self.assertPathContains(run.stderr, "shared-bin")
 
@@ -721,7 +724,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
             (root / "envy.lua").read_text(encoding="utf-8"), encoding="utf-8"
         )
 
-        run = self.run_envy("sync", "--manifest", root / "variants" / "ci.lua", cwd=root)
+        run = self.run_envy("install", "--manifest", root / "variants" / "ci.lua", cwd=root)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("not named envy.lua", run.stderr)
         self.assertNotIn("has to sit under", run.stderr)
@@ -730,7 +733,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
         """A .git in between stops discovery, so the scripts resolve nothing at all."""
         x = self.project("x", '{ tool = "X-tool" }', bin_value="repo/tools")
         (x / "repo" / ".git").mkdir(parents=True, exist_ok=True)
-        run = self.sync(x / "envy.lua", cwd=x)
+        run = self.install(x / "envy.lua", cwd=x)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("no manifest", run.stderr)
 
@@ -743,13 +746,13 @@ class TestBinDirRoundTrip(_AnchorTestBase):
     def test_bin_dir_equal_to_the_manifest_dir(self):
         """'@envy bin "."' -- the bin dir is the project root itself."""
         p = self.project("flat", '{ tool = "FLAT-tool" }', bin_value=".")
-        run = self.sync(p / "envy.lua", cwd=p)
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("@@", self.product(p, "tool").read_text(encoding="utf-8"))
 
     def test_an_ordinary_layout_is_silent(self):
         p = self.project("plain", '{ tool = "PLAIN-tool" }', bin_value="build/tools")
-        run = self.sync(p / "envy.lua", cwd=p)
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("would resolve", run.stderr)
         self.assertNotIn("no manifest", run.stderr)
@@ -773,7 +776,7 @@ class TestAnchoredExecutionEnvironment(_AnchorTestBase):
         b = self.tree / "b"
         (b / "tools").mkdir(parents=True)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             "DEFAULT_SHELL = function()\n"
             f'  envy.run("pwd > {marker.as_posix()}")\n'
             "  return ENVY_SHELL.BASH\n"
@@ -820,7 +823,7 @@ class TestDeepBinDir(_AnchorTestBase):
 
     def test_a_deep_bin_dir_deploys_both_scripts_without_complaint(self):
         root = self.deep_project()
-        run = self.sync(root / "envy.lua", cwd=root)
+        run = self.install(root / "envy.lua", cwd=root)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertNotIn("would resolve", run.stderr)
         self.assertNotIn("no manifest", run.stderr)
@@ -834,7 +837,7 @@ class TestDeepBinDir(_AnchorTestBase):
         payload = self.payload('echo "ROOT=$ENVY_PROJECT_ROOT"', "echo ROOT=%ENVY_PROJECT_ROOT%")
         env = self.seed_launcher_binary()
         root = self.deep_project(f'{{ tool = "{self.lua_path(payload)}" }}')
-        self.assertEqual(0, self.sync(root / "envy.lua", cwd=root, env=env).returncode)
+        self.assertEqual(0, self.install(root / "envy.lua", cwd=root, env=env).returncode)
 
         result = test_config.run(
             [str(self.product(self.deep_bin(root), "tool"))],
@@ -850,7 +853,7 @@ class TestDeepBinDir(_AnchorTestBase):
         payload = self.payload('echo "FIRST=${PATH%%:*}"', "echo FIRST=%PATH%")
         env = self.seed_launcher_binary()
         root = self.deep_project(f'{{ tool = "{self.lua_path(payload)}" }}')
-        self.assertEqual(0, self.sync(root / "envy.lua", cwd=root, env=env).returncode)
+        self.assertEqual(0, self.install(root / "envy.lua", cwd=root, env=env).returncode)
 
         result = test_config.run(
             [str(self.product(self.deep_bin(root), "tool"))],
@@ -865,7 +868,7 @@ class TestDeepBinDir(_AnchorTestBase):
         """Four levels of `d="${d%/*}"`, from a CWD in neither project."""
         env = self.seed_launcher_binary()
         root = self.deep_project()
-        self.assertEqual(0, self.sync(root / "envy.lua", cwd=root, env=env).returncode)
+        self.assertEqual(0, self.install(root / "envy.lua", cwd=root, env=env).returncode)
 
         result = test_config.run(
             [str(self.launcher(self.deep_bin(root))), "product", "tool"],
@@ -880,8 +883,8 @@ class TestDeepBinDir(_AnchorTestBase):
         env = self.seed_launcher_binary()
         deep = self.deep_project()
         other = self.project("other", '{ tool = "OTHER-tool" }')
-        self.assertEqual(0, self.sync(deep / "envy.lua", cwd=deep, env=env).returncode)
-        self.assertEqual(0, self.sync(other / "envy.lua", cwd=other, env=env).returncode)
+        self.assertEqual(0, self.install(deep / "envy.lua", cwd=deep, env=env).returncode)
+        self.assertEqual(0, self.install(other / "envy.lua", cwd=other, env=env).returncode)
 
         result = test_config.run(
             [str(self.launcher(self.deep_bin(deep))), "product", "tool"],
@@ -898,7 +901,7 @@ class TestDeepBinDir(_AnchorTestBase):
         (root / "a" / "b" / "envy.lua").write_text(
             '-- @envy bin "bin"\nPACKAGES = {}\n', encoding="utf-8"
         )
-        run = self.sync(root / "envy.lua", cwd=root)
+        run = self.install(root / "envy.lua", cwd=root)
         self.assertNotEqual(0, run.returncode)
         self.assertPathContains(run.stderr, "a/b/envy.lua")
 
@@ -909,7 +912,7 @@ class TestDeepBinDir(_AnchorTestBase):
             '-- @envy bin "bin"\n-- @envy root "false"\nPACKAGES = {}\n',
             encoding="utf-8",
         )
-        run = self.sync(root / "envy.lua", cwd=root)
+        run = self.install(root / "envy.lua", cwd=root)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertTrue(self.product(self.deep_bin(root), "tool").exists())
 
@@ -917,7 +920,7 @@ class TestDeepBinDir(_AnchorTestBase):
         """A repo boundary halts the walk, so the scripts resolve nothing at all."""
         root = self.deep_project()
         (root / "a" / "b" / ".git").mkdir(parents=True, exist_ok=True)
-        run = self.sync(root / "envy.lua", cwd=root)
+        run = self.install(root / "envy.lua", cwd=root)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("no manifest", run.stderr)
 

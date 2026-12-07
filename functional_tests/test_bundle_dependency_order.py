@@ -95,13 +95,13 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_sync_with_trace(self, manifest: Path, install_all: bool = True):
+    def run_install_with_trace(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
             f"--trace=file:{self.trace_file}",
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -177,7 +177,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync_with_trace(manifest=manifest)
+        result = self.run_install_with_trace(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         # Parse trace and verify ordering
@@ -254,7 +254,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync_with_trace(manifest=manifest)
+        result = self.run_install_with_trace(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         events = self.parse_trace_events()
@@ -316,7 +316,7 @@ PACKAGES = {{
 """
         )
 
-        result = self.run_sync_with_trace(manifest=manifest)
+        result = self.run_install_with_trace(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         events = self.parse_trace_events()

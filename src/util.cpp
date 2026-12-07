@@ -140,6 +140,21 @@ file_ptr_t util_open_file(std::filesystem::path const &path, char const *mode) {
 #endif
 }
 
+bool util_iequals_ascii(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) {
+    return std::tolower(static_cast<unsigned char>(x)) ==
+           std::tolower(static_cast<unsigned char>(y));
+  });
+}
+
+std::string util_read_file_or_empty(std::filesystem::path const &path) {
+  std::ifstream in{ path, std::ios::binary };
+  if (!in) { return {}; }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path) {
   auto file{ util_open_file(path, "rb") };
   if (!file) { throw_runtime_error({ "util_load_file: failed to open file: ", path }); }
@@ -181,7 +196,7 @@ void util_write_file(std::filesystem::path const &path,
     std::string const pid{ std::to_string(platform::get_process_id()) };
     for (int attempt{ 0 }; attempt < 64; ++attempt) {
       fs::path p{ path.parent_path() /
-                  (".envy-tmp-" + pid + "." + std::to_string(s_seq++)) };
+                  (std::string{ kUtilTempPrefix } + pid + "." + std::to_string(s_seq++)) };
       if (file_ptr_t f{ util_open_file(p, "wbx") }) {
         return std::pair{ p, std::move(f) };
       }
@@ -648,13 +663,11 @@ bool util_platform_matches_platform_id(std::vector<std::string> const &constrain
   return false;
 }
 
-std::vector<platform_id> util_parse_platform_flag(std::string const &value) {
-  if (value.empty()) { return { platform::native() }; }
-  if (value == "posix") { return { platform_id::POSIX }; }
-  if (value == "windows") { return { platform_id::WINDOWS }; }
-  if (value == "all") { return { platform_id::POSIX, platform_id::WINDOWS }; }
-  throw_runtime_error(
-      { "invalid --platform value '", value, "': expected posix, windows, or all" });
+std::optional<std::vector<platform_id>> util_parse_platforms(std::string_view value) {
+  if (value == "posix") { return std::vector{ platform_id::POSIX }; }
+  if (value == "windows") { return std::vector{ platform_id::WINDOWS }; }
+  if (value == "all") { return std::vector{ platform_id::POSIX, platform_id::WINDOWS }; }
+  return std::nullopt;
 }
 
 void util_apply_script_eol(std::string &script, platform_id plat) {
@@ -671,14 +684,18 @@ script_write util_write_script(std::filesystem::path const &path,
                                platform_id plat) {
   util_apply_script_eol(content, plat);
 
-  auto const existing{ [&]() -> std::string {
-    std::ifstream in{ path, std::ios::binary };
-    if (!in) { return {}; }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-  }() };
-  if (existing == content) { return script_write::UNCHANGED; }
+  auto const existing{ util_read_file_or_empty(path) };
+  // Same bytes, no owner +x: a POSIX script committed from Windows. Mode bits, not
+  // access(2), which a deny ACL or noexec mount fails on every run.
+  auto const has_exec_bit{ [&] {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto const perms{ fs::status(path, ec).permissions() };
+    return !ec && (perms & fs::perms::owner_exec) != fs::perms::none;
+  } };
+  if (existing == content && (plat == platform_id::WINDOWS || has_exec_bit())) {
+    return script_write::UNCHANGED;
+  }
 
   // A WINDOWS-target script is data on a POSIX host -- cross-deploying one and then
   // marking it executable only invites the shell to try to run a batch file.
@@ -701,8 +718,7 @@ void scoped_path_cleanup::reset(std::filesystem::path path) {
 
 void scoped_path_cleanup::cleanup() {
   if (path_.empty()) { return; }
-  std::error_code ec;
-  std::filesystem::remove(path_, ec);
+  static_cast<void>(platform::remove_all_with_retry(path_));  // a file or a whole tree
   path_.clear();
 }
 

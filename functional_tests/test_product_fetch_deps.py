@@ -121,7 +121,7 @@ PACKAGES = {{ {{ spec = "corp.thing@r1", bundle = "corp" }} }}
         provider through install before this fetch function started.
         """
         manifest = self.bundle_manifest(self.strong_dep(), self.probe("jf"))
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("PROBE ok=true", run.stderr)
@@ -142,7 +142,7 @@ PACKAGES = {{ {{ spec = "corp.thing@r1", bundle = "corp" }} }}
         manifest = self.bundle_manifest(
             self.strong_dep(product="jf"), self.probe("jf")
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("PROBE ok=true", run.stderr)
@@ -156,7 +156,7 @@ PACKAGES = {{ {{ spec = "corp.thing@r1", bundle = "corp" }} }}
         local ok, v = pcall(function() return envy.package("local.tool@v1") end)
         envy.info("PACKAGE ok=" .. tostring(ok) .. " -> " .. tostring(v))
 """
-        run = self.sync(self.bundle_manifest(self.strong_dep(), body))
+        run = self.install(self.bundle_manifest(self.strong_dep(), body))
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("PRODUCT ok=true", run.stderr)
@@ -205,7 +205,7 @@ SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }
 """,
         )
         dep = '{ spec = "local.a@v1", source = "' + self.lua_path(a) + '" }'
-        run = self.sync(self.bundle_manifest(dep, self.probe("jf")))
+        run = self.install(self.bundle_manifest(dep, self.probe("jf")))
 
         self.assertIn("PROBE ok=false", run.stderr)
         # Names the provider it found and what is missing -- not "unknown product".
@@ -218,7 +218,7 @@ SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }
 
     def test_unknown_product_is_rejected(self):
         """Registry miss and no declaration: the pre-existing error, unchanged."""
-        run = self.sync(self.bundle_manifest(self.strong_dep(), self.probe("nosuch")))
+        run = self.install(self.bundle_manifest(self.strong_dep(), self.probe("nosuch")))
 
         self.assertIn("PROBE ok=false", run.stderr)
         self.assertIn("does not declare product dependency on 'nosuch'", run.stderr)
@@ -231,7 +231,7 @@ SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }
         manifest = self.bundle_manifest(
             self.strong_dep(product="nope"), self.probe("nope")
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertIn("PROBE ok=false", run.stderr)
         self.assertIn("Product 'nope' not found in provider 'local.tool@v1'", run.stderr)
@@ -280,7 +280,7 @@ end
             + self.lua_path(consumer)
             + '" } }'
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("AT_FETCH ok=false", run.stderr)
@@ -302,14 +302,14 @@ end
         Rejected at parse, before the entry (which carries an empty identity) can
         reach the graph and be pushed into the weak pass as an empty query.
         """
-        run = self.sync(self.bundle_manifest('{ product = "jf" }', ""))
+        run = self.install(self.bundle_manifest('{ product = "jf" }', ""))
 
         self.assertNotEqual(0, run.returncode)
         self.assertIn("must be a strong reference", run.stderr)
 
     def test_product_fetch_dep_without_source_is_rejected(self):
         """A product entry naming a spec but no source is still a weak reference."""
-        run = self.sync(
+        run = self.install(
             self.bundle_manifest('{ spec = "local.tool@v1", product = "jf" }', "")
         )
 
@@ -335,7 +335,7 @@ PACKAGES = {{
 
         messages = set()
         for _ in range(3):
-            run = self.sync(manifest)
+            run = self.install(manifest)
             self.assertNotEqual(0, run.returncode)
             line = next(
                 ln
@@ -407,7 +407,7 @@ end
             + "\n".join(packages)
             + "\n}\n"
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertEqual(0, run.returncode, run.stderr)
         for i in range(count):
@@ -483,7 +483,7 @@ PACKAGES = {{
 }}
 """
         )
-        run = self.sync(manifest)
+        run = self.install(manifest)
 
         self.assertIn("PROBE ok=false", run.stderr)
         self.assertIn("'local.tool@v1' provides product 'wk'", run.stderr)

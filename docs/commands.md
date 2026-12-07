@@ -26,9 +26,9 @@ Commands that load a manifest walk upward looking for `envy.lua`, honoring `@env
 **`--subproject`** — anchors on the CWD by definition ("nearest manifest to where I stand"), so it overrides `--project`. Per-subcommand.
 **CWD** — the default.
 
-Every command that loads a manifest honors `--project`, and it goes before the subcommand: `envy --project ~/proj sync`. Which project won is a trace event — `manifest_resolved{path, anchor, mode, nearest}` — not a log line.
+Every command that loads a manifest honors `--project`, and it goes before the subcommand: `envy --project ~/proj install`. Which project won is a trace event — `manifest_resolved{path, anchor, mode, nearest}` — not a log line.
 
-The launcher `sync`/`deploy` writes into `@envy bin` injects `--project` with its own directory ahead of your argv. That is what makes a project's tools work from any working directory: the bin dir decides the project, not the CWD. A hand-typed `--project` still wins, because the option takes the last value.
+The launcher `install` writes into `@envy bin` injects `--project` with its own directory ahead of your argv. That is what makes a project's tools work from any working directory: the bin dir decides the project, not the CWD. A hand-typed `--project` still wins, because the option takes the last value.
 
 ```bash
 cd ~/other-project
@@ -37,7 +37,7 @@ cd ~/other-project
 
 Product scripts hand off to `envy product --run <name>`: the tool runs in its project's activation — bin dir on `PATH`, `ENVY_PROJECT_ROOT`, every installed package's `ENV` — whoever calls it: CI, an IDE, another project's activated shell or tool.
 
-Because those scripts resolve their project by walking up from the bin dir, `deploy` refuses a *root* manifest whose bin dir walks up to a **different** `envy.lua` — `@envy bin "../shared"`, or a `--manifest` outside the bin dir's tree — since every script written there would hand out another project's tools. It warns instead when the walk finds nothing (a `.git` in between) or when the manifest is not named `envy.lua` (a variant build, invisible to the walk by construction).
+Because those scripts resolve their project by walking up from the bin dir, `install` refuses a *root* manifest whose bin dir walks up to a **different** `envy.lua` — `@envy bin "../shared"`, or a `--manifest` outside the bin dir's tree — since every script written there would hand out another project's tools. It warns instead when the walk finds nothing (a `.git` in between) or when the manifest is not named `envy.lua` (a variant build, invisible to the walk by construction).
 
 `@envy root "false"` opts out of that check: it *declares* that the walk continues past this manifest, so its bin dir resolving the enclosing project is the design. Nothing deployed into a bin dir names its own tree — no absolute paths, no project-root stamp — so a superproject checkout can restamp a nested submodule's committed bin dir in place, byte-for-byte identically to a standalone clone. `--subproject` is what targets it (nearest manifest, `@envy root` ignored).
 
@@ -45,7 +45,7 @@ Because those scripts resolve their project by walking up from the bin dir, `dep
 
 ### Bootstrap boundary
 
-The root manifest's header is the sole bootstrap authority. A subproject pulled in with `envy.subproject` is a manifest the root *reads*, not a project envy joins: its `version`, `sha256sums`, `mirror`, `cache-local`, `cache-mode`, `state-dir`, `bin`, `deploy` and `root` are inert—never read by the launchers, never re-exec, never pick a cache tree, never deploy. One tree, one cache root, one envy binary per run, all decided from the root header before any Lua runs.
+The root manifest's header is the sole bootstrap authority. A subproject pulled in with `envy.subproject` is a manifest the root *reads*, not a project envy joins: its `version`, `sha256sums`, `mirror`, `cache-local`, `cache-mode`, `state-dir`, `bin`, `deploy`, `platforms` and `root` are inert—never read by the launchers, never re-exec, never pick a cache tree, never deploy. One tree, one cache root, one envy binary per run, all decided from the root header before any Lua runs.
 
 The one exception is advisory and in-binary: a subproject's `@envy version` above the root pin is an error (bootstrap already chose the binary from the root header), and any other mismatch warns. Subprojects are visible as `subproject_loaded{path, parent}`; discovery never sees the file, so no `manifest_resolved` names it.
 
@@ -58,17 +58,24 @@ Globals follow the same rule. `PACKAGES` and `BUNDLES` are read back out of a su
 **`envy version`** — Print envy version and third-party component versions.
 **`envy licenses`** — Emit envy’s license followed by every bundled third-party license; canonical source for compliance exports.
 
-**`envy use <version> [--manifest=...] [--subproject] [--mirror=...] [--pin-sums|--no-pin-sums] [--force]`** — Retarget the manifest's `@envy version` and refresh its `@envy sha256sums` in one step; upgrades and downgrades alike. Splices values into the existing header lines, so comments, indentation and CRLF survive. Reads the header directly instead of loading the manifest—no re-exec, no Lua—so it repairs the state nothing else can: a manifest already naming a version whose pin is stale, which cannot download its own binary. Pinning follows the manifest (pinned stays pinned, unpinned stays unpinned) unless `--pin-sums`/`--no-pin-sums` says otherwise. SHA256SUMS is fetched from the manifest's `@envy mirror` (or `ENVY_MIRROR`, or `--mirror`) even when there is no pin to write—that fetch is what turns a typo'd or unmirrored version into an error here rather than a failed bootstrap elsewhere; `--force` skips it, and is refused when a pin is in play. Network before file: a failed run leaves the manifest byte-for-byte unchanged. A manifest with no `@envy version` is an error, not a conversion—that project floats to `latest` deliberately. Edits the manifest only: the bootstrap scripts and `.luarc.json` are stamped from the *running* binary's version, so the retargeted envy has to restamp them—`sync`/`deploy` do that after re-execing, and `use` prints a reminder.
+**`envy use <version> [--manifest=...] [--subproject] [--mirror=...] [--pin-sums|--no-pin-sums] [--force]`** — Retarget the manifest's `@envy version` and refresh its `@envy sha256sums` in one step; upgrades and downgrades alike. Splices values into the existing header lines, so comments, indentation and CRLF survive. Reads the header directly instead of loading the manifest—no re-exec, no Lua—so it repairs the state nothing else can: a manifest already naming a version whose pin is stale, which cannot download its own binary. Pinning follows the manifest (pinned stays pinned, unpinned stays unpinned) unless `--pin-sums`/`--no-pin-sums` says otherwise. SHA256SUMS is fetched from the manifest's `@envy mirror` (or `ENVY_MIRROR`, or `--mirror`) even when there is no pin to write—that fetch is what turns a typo'd or unmirrored version into an error here rather than a failed bootstrap elsewhere; `--force` skips it, and is refused when a pin is in play. Network before file: a failed run leaves the manifest byte-for-byte unchanged. A manifest with no `@envy version` is an error, not a conversion—that project floats to `latest` deliberately. Edits the manifest only: the bootstrap scripts and `.luarc.json` are stamped from the *running* binary's version, so the retargeted envy has to restamp them—`install --sync-only` does that after re-execing, and `use` prints a reminder.
 
 ```bash
 envy use 0.1.6                          # root manifest
 cd subproject && envy use 0.1.6 --subproject
-envy sync                               # restamps scripts + .luarc.json as the new envy
+envy install --sync-only                # restamps scripts + .luarc.json as the new envy
 ```
 
 ### Package Management
 
-A manifest `DEFAULT_SHELL` function is evaluated on the first string verb that needs it, and its `DEPENDS` interpreter is installed no earlier. `deploy` and a bare `envy product` listing resolve the graph and run no payload phase, so they normally never fetch it; `package`, `product <name>` and `export` install what they name, and pay for the shell only if that work runs a string verb. See `docs/architecture.md` for the bootstrap-shell rule.
+A manifest `DEFAULT_SHELL` function is evaluated on the first string verb that needs it, and its `DEPENDS` interpreter is installed no earlier. `install --sync-only` and a bare `envy product` listing resolve the graph and run no payload phase, so they normally never fetch it; `package`, `product <name>` and `export` install what they name, and pay for the shell only if that work runs a string verb. See `docs/architecture.md` for the bootstrap-shell rule.
+
+**`envy install [query…] [--manifest=...|--subproject] [--sync-only] [--strict] [--ignore-depot]`** — Install every host package (or each query and its closure); under `@envy deploy "true"`, then stamp `@envy bin`: launcher and product scripts per OS in `@envy platforms` (required to stamp), envy's own for other OSs deleted. A whole run of `envy.lua` also deletes envy-managed scripts no product names, resolving—and fetching—other platforms' specs to decide; a query or variant `--manifest` only adds. `--sync-only` takes no query and installs no package: it stamps launchers and `.luarc.json` regardless of `@envy deploy`, product scripts only when it is on (else warns)—resolving specs then, which can install what a spec's fetch depends on; undeclared OSs' scripts are deleted either way. `--strict` errors on a non-envy file where a script goes; a product name ending `.bat` (another product's Windows script) or starting `.envy-tmp-` (envy's temp files) is refused.
+
+```bash
+envy install                 # install everything, then stamp the bin dir
+envy install --sync-only     # restamp only: after 'envy use', or an '@envy platforms' edit
+```
 
 **`envy vendor <query>... | --all [--force] [--dry-run] [--manifest=...]`** — Restore vendored copies in the project tree. Runs the named packages (or every package the manifest vendors) to completion, exactly as `install` would, with the vendor step as the point: a destination that is absent, edited or stale is wiped and recopied from the cache. Either name what to restore or say `--all`—there is no "all by default", because this command deletes directories. The plan is resolved over the whole manifest, so a collision or a nesting anywhere is still an error before a byte is written, but only what was named is copied: a vendored *dependency* of a target keeps whatever it has. `--force` ignores `vendor.auto_sync = false`, which is the only way to discard deliberate edits to an exempt copy. `--dry-run` decides the same way and touches no vendored file, reporting what it would have done and what it would have cost (it is not "no writes at all": the ladder still runs, so an uncached package is still fetched and installed, and the cache still records the digest either way) (`vendor_result` then carries `dry_run: true`, and `files`/`bytes` are what a copy would write). `--threads` (0 = the performance-core count) exists for `tools/bench_vendor.py`, as `envy hash --tree --threads` does. A package with no `vendor` entry is an error naming it, not a silent no-op.
 
@@ -94,7 +101,7 @@ envy vendor patched --force         # throw away deliberate edits to an exempt c
 
 **`envy state clean [query…]`** — Delete state entries whatever their permissions, Go's read-only module cache included; links inside are unlinked in place. A query is a package (`go`, `envy.go`, `envy.go@r0`), a product, or an entry's own name, the form that reaches an orphan. Every query resolves before the first deletion; an ambiguous one is an error. One dir serves every revision and option set of a spec, and the removal names them. Bare `clean` reads only the `@envy` header and empties `.envy/state`, so it resets a project whose manifest fails to load. Both forms require `.envy` and `.envy/state` to be real directories, and `@envy state-dir` and `cache-local` outside `.envy/state`, under any `--cache-root`. A query matching two of package, product and entry is ambiguous; a package key leaving `.envy/state` is an error.
 
-A whole-manifest `install` or `sync` (no query, `--manifest` or `--subproject`) ends with one INFO line naming the entries its host graph leaves unused; they stay in place, since a branch switch makes a live cache look unused.
+A whole-manifest `install` (no query, `--manifest` or `--subproject`) ends with one INFO line naming the entries its host graph leaves unused; they stay in place, since a branch switch makes a live cache look unused.
 
 ```bash
 envy state                    # sizes; unused entries flagged

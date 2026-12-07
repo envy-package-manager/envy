@@ -30,12 +30,12 @@ class TestLoadenvBasic(EnvyTestCase):
         helper_path.write_text(content, encoding="utf-8")
         return helper_path
 
-    def run_sync(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
             str(self.cache_root),
-            "install" if install_all else "sync",
+            "install",
             "--manifest",
             str(manifest),
         ]
@@ -63,7 +63,7 @@ PACKAGES = helper.PACKAGES or {{}}
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -104,7 +104,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -143,7 +143,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -195,7 +195,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -239,7 +239,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -262,7 +262,7 @@ PACKAGES = envy.extend(helper.HELPER_PACKAGES or {{}}, {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -313,7 +313,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -329,7 +329,7 @@ class TestLoadenvErrors(EnvyTestCase):
     def lua_path(path: Path) -> str:
         return path.as_posix()
 
-    def run_sync(self, manifest: Path):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -375,7 +375,7 @@ PACKAGES = {{
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(manifest_content, encoding="utf-8")
 
-        result = self.run_sync(manifest=manifest_path)
+        result = self.run_install(manifest=manifest_path)
 
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(

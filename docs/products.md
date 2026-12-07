@@ -16,13 +16,14 @@ PRODUCTS = {                        -- or function(options) returning the same t
 ```
 
 Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces — they become
-deployed script names. Values are non-empty, and for a cache-managed spec must be a
+deployed script names, so a scripted one may neither end in `.bat` (another key's Windows script)
+nor start with `.envy-tmp-` (envy's temp files). Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
 script. `script = false`
-suppresses the deployed wrapper (see `docs/commands.md` for `deploy`).
+suppresses the deployed wrapper (see `docs/commands.md` for `install`).
 
 ## Commands
 

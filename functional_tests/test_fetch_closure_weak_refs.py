@@ -104,7 +104,7 @@ PACKAGES = {{
     def sync_closure(self, dependencies: str, extra_packages: str = "") -> EnvyRun:
         """Run local.p@v1 as the bundle's sole fetch dependency, declaring `dependencies`."""
         spec = self.closure_pkg("p.lua", "local.p@v1", dependencies)
-        return self.sync(
+        return self.install(
             self.bundle_manifest(
                 f'{{ spec = "local.p@v1", source = "{self.lua_path(spec)}" }}',
                 extra_packages,
@@ -172,7 +172,7 @@ DEPENDENCIES = {
 SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }
 """,
         )
-        run = self.sync(
+        run = self.install(
             self.write_manifest(
                 f"""
 PACKAGES = {{
@@ -209,12 +209,12 @@ PACKAGES = {{
         Measured before enforcement: the consumer's fetch function ran at seq <=11
         while the entry's provider had not started its spec_fetch until seq 14.
         """
-        run = self.sync(self.bundle_manifest('{ spec = "local.prov" }', self.prov_root()))
+        run = self.install(self.bundle_manifest('{ spec = "local.prov" }', self.prov_root()))
         self.assertRejected(run, "must be a strong reference")
 
     def test_weak_fetch_prerequisite_with_fallback_is_rejected(self):
         """The `weak = { ... }` fallback form is rejected on the same grounds."""
-        run = self.sync(
+        run = self.install(
             self.bundle_manifest(
                 '{ spec = "local.helper", weak = { spec = "local.prov@v1", '
                 f'source = "{self.lua_path(self.prov)}" }} }}',
@@ -263,7 +263,7 @@ PACKAGES = {{
         spec = self.closure_pkg(
             "p.lua", "local.p@v1", '{ product = "wk", needed_by = "build" }'
         )
-        run = self.sync(
+        run = self.install(
             self.write_manifest(
                 f"""
 PACKAGES = {{
@@ -315,7 +315,7 @@ SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }
         before the conversion this read `entry '' ... must be a strong reference` and
         the product name was lost. Asserting the name is what distinguishes the two.
         """
-        run = self.sync(self.pure_bundle_dep_manifest('{ product = "wk" }'))
+        run = self.install(self.pure_bundle_dep_manifest('{ product = "wk" }'))
         self.assertRejected(run, "must be a strong reference", "product wk")
 
     def test_pure_bundle_dep_rejects_product_entry_without_spec(self):
@@ -325,7 +325,7 @@ SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }
         "Invalid identity (missing namespace)" instead of naming the real problem.
         """
         src = self.lua_path(self.prov)
-        run = self.sync(
+        run = self.install(
             self.pure_bundle_dep_manifest(f'{{ product = "wk", source = "{src}" }}')
         )
         self.assertRejected(run, "must name a 'spec'", "wk")

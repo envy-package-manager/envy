@@ -144,7 +144,7 @@ DEFAULT_SHELL = {
 **Semantics:**
 - Value forms (constant, custom table) resolve at manifest load; a function is evaluated once, by a single-step `#default_shell` engine task mirroring `#depot`—it starts on the first request that needs it, its edges hold it until `DEPENDS` is installed, and it publishes the result for the run. Evaluating at load is impossible—no package exists yet to own the interpreter dependency.
 - **Bootstrap-shell rule:** the platform built-in is used wherever the manifest shell cannot exist yet—no package context at all, a package in *any* bootstrap closure (`DEFAULT_SHELL` `DEPENDS`, `PACKAGE_DEPOTS` `DEPENDS`, `source.dependencies`), and any Lua running in the manifest state (a manifest bundle's `source.fetch`, a depot `FETCH`, the `SHELL` function itself). One rule, not three carve-outs: bootstrap work runs before the shell exists, and evaluating the shell needs the manifest's single non-recursive Lua lock, so it can never nest inside itself. Bootstrap specs need no annotation—membership is enough.
-- Lazy: `DEPENDS` starts on the first request for a shell, so a run that executes no string verb never fetches the interpreter—`envy deploy` and a bare `envy product` listing resolve only, and ask for one just if a custom fetch runs a string verb. `DEPENDS` is interned during resolution regardless, so a bad identity still fails early.
+- Lazy: `DEPENDS` starts on the first request for a shell, so a run that executes no string verb never fetches the interpreter—`envy install --sync-only` and a bare `envy product` listing resolve only, and ask for one just if a custom fetch runs a string verb. `DEPENDS` is interned during resolution regardless, so a bad identity still fails early.
 - `DEPENDS` is a strong-only closure, like `source.dependencies`; a weak reference in it is an error. `DEPENDS` without a function `SHELL` is rejected.
 - Root manifest only: a subproject that declares `DEFAULT_SHELL` is an error unless the root adopts the value—see the bootstrap boundary in `docs/commands.md`.
 - The function authorizes against a synthetic consumer, `envy.DEFAULT_SHELL@v1`, holding one edge per `DEPENDS` entry—wired through the same `wire_dependency` path as every other edge, so it appears in the access traces and in errors.
@@ -397,7 +397,7 @@ ratchets it through `export`, so export overlaps dependents' builds.
 
 A manifest can ask for a package's payload to be copied out of the cache and into the
 project tree, for an IDE or a non-envy build that cannot consult the cache. `envy install`
-and `envy sync` do it as part of the ladder; `envy vendor` is the same ladder run for the
+does it as part of the ladder; `envy vendor` is the same ladder run for the
 sake of that one step, and the only way to override `auto_sync` or to ask what would
 happen without it happening.
 
@@ -646,8 +646,8 @@ void cmd_install::execute() {
   eng.run_full(targets);  // spawns workers, joins them, throws on any failure
 }
 ```
-`run_full` runs the whole ladder; `resolve_graph` stops at `spec_fetch`, which is what
-the query commands (`deploy`, `product`, `package`, `export`) build on.
+`run_full` runs the whole ladder; `resolve_graph` stops at `spec_fetch`, which is
+what `install --sync-only` and the query commands (`product`, `package`, `export`) build on.
 
 **Parallelism:** Each task (package or SETUP pair) gets its own `std::thread` worker. Workers block on dependency watermarks via condition variables — legal because workers are plain threads, not pooled. Dependency edges wait to "setup complete" while ratcheting the dependency through export, so export overlaps dependents' builds.
 

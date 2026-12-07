@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -36,6 +37,19 @@ std::string embedded_windows_template() {
 }
 
 }  // namespace
+
+TEST_CASE("deploy: deploy_platforms maps each value and refuses the rest") {
+  using envy::platform_id;
+  auto const platforms{ [](char const *v) {
+    return envy::deploy_platforms(envy::envy_meta{ .platforms = v });
+  } };
+  CHECK(platforms("posix") == std::vector{ platform_id::POSIX });
+  CHECK(platforms("windows") == std::vector{ platform_id::WINDOWS });
+  CHECK(platforms("all") == std::vector{ platform_id::POSIX, platform_id::WINDOWS });
+  CHECK_THROWS_WITH(platforms("linux"), doctest::Contains("'@envy platforms' must be"));
+  CHECK_THROWS_WITH(envy::deploy_platforms(envy::envy_meta{}),
+                    doctest::Contains("lacks '@envy platforms'"));
+}
 
 TEST_CASE("deploy: kProductScriptVersion is positive") {
   CHECK(envy::kProductScriptVersion > 0);

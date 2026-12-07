@@ -172,7 +172,6 @@ cli_args cli_parse(int argc, char **argv) {
   register_cmds.operator()<cmd_activate,
                            cmd_cache,
                            cmd_deactivate,
-                           cmd_deploy,
                            cmd_export,
                            cmd_extract,
                            cmd_fetch,
@@ -194,7 +193,7 @@ cli_args cli_parse(int argc, char **argv) {
       cmd_state::register_cli(app, std::get<cmd_state::cfg>(store))
           .set_id(cfg_index<cmd_state::cfg>()));
 
-  register_cmds.operator()<cmd_sync, cmd_use, cmd_vendor, cmd_version>(app);
+  register_cmds.operator()<cmd_use, cmd_vendor, cmd_version>(app);
 
   cli_args args{};
   std::optional<cli_args::cmd_cfg_t> cmd_cfg;
