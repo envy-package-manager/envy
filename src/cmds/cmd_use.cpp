@@ -244,7 +244,7 @@ void cmd_use::execute() {
   }
 
   // The bootstrap scripts and .luarc.json are stamped from the *running* binary's version,
-  // so only the newly pinned envy can restamp them -- one re-exec away, on next install.
+  // so only the newly pinned envy can restamp them, after 'install' re-execs into it.
   if (version_changed) {
     tui::info(
         "run 'envy install --sync-only' to restamp the bootstrap scripts and "

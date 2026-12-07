@@ -6,7 +6,7 @@ Complements test_trace_schema.py (registry contract) and test_trace_parser.py
     across installed / cache_hit
   - download_start/complete on a successful fetch, download_failed on a bad source
   - product_resolved when a product dependency resolves
-  - deploy_script on `sync` with product deployment enabled
+  - deploy_script on `install` with product deployment enabled
   - -q/--quiet suppresses the INFO outcome line; --verbose surfaces the DEBUG
     decision narrative
   - undecorated warnings/errors are compiler-style tagged
@@ -177,14 +177,14 @@ class TestObservability(EnvyTestCase):
         )
         manifest = self.test_dir / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             "PACKAGES = {\n"
             f'  {{ spec = "local.provider@v1", source = "{lua_path(provider)}" }},\n'
             f'  {{ spec = "local.consumer@v1", source = "{lua_path(consumer)}" }},\n'
             "}\n",
             encoding="utf-8",
         )
-        # sync resolves every manifest package, so the provider registers its
+        # install resolves every manifest package, so the provider registers its
         # products before the consumer's weak "tool" reference resolves.
         trace = self.cache_root / "prod.jsonl"
         r = test_config.run(
@@ -210,7 +210,7 @@ class TestObservability(EnvyTestCase):
 
 
 class TestDeployObservability(EnvyTestCase):
-    """deploy_script events require a full `sync` (deploy is command-level)."""
+    """deploy_script events require an `install` that stamps the bin dir."""
 
     def setUp(self):
         super().setUp()
@@ -228,7 +228,7 @@ class TestDeployObservability(EnvyTestCase):
             encoding="utf-8",
         )
         (self.project / "envy.lua").write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy deploy "true"\n'
             f'PACKAGES = {{ {{ spec = "local.deploytool@v1", '
             f'source = "{lua_path(spec)}" }} }}\n',

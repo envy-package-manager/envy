@@ -1,5 +1,5 @@
 """`envy state` lists and cleans .envy/state/<ns.name> entries, read-only trees included;
-a whole-manifest install or sync names the unused ones."""
+a whole-manifest install names the unused ones."""
 
 from __future__ import annotations
 
@@ -487,7 +487,7 @@ class TestState(EnvyTestCase):
         self.tool_manifest()
         self.assertIn("No package state in", self.ok("state", "clean").stderr)
 
-    # -- the report after install and sync ----------------------------------
+    # -- the report after install ---------------------------------------------
 
     def test_install_reports_unused_state_and_keeps_it(self):
         self.tool_manifest()
@@ -511,12 +511,6 @@ class TestState(EnvyTestCase):
 
         unused = self.unused(self.ok("install").stderr)
         self.assertEqual(unused, ["local.dep", "local.other"])
-
-    def test_install_reports_unused_state(self):
-        self.tool_manifest()
-        self.state_dir("acme.gone")
-
-        self.assertEqual(self.unused(self.ok("install").stderr), ["acme.gone"])
 
     def test_partial_runs_skip_the_report(self):
         """A query, --manifest or --subproject resolves a graph other than the top's."""

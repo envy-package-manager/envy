@@ -124,9 +124,9 @@ TEST_CASE("reexec_argv_without: keeps every other option in order") {
 }
 
 TEST_CASE("reexec_argv_without: absent option leaves argv untouched") {
-  auto argv{ make_argv({ "envy", "sync", "--verbose" }) };
+  auto argv{ make_argv({ "envy", "install", "--verbose" }) };
   auto const kept{ to_strings(envy::reexec_argv_without(argv.data(), "--envy-version")) };
-  CHECK(kept == std::vector<std::string>{ "envy", "sync", "--verbose" });
+  CHECK(kept == std::vector<std::string>{ "envy", "install", "--verbose" });
 }
 
 TEST_CASE("reexec_argv_without: trailing option with no value") {

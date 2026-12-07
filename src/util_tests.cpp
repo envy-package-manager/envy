@@ -1354,36 +1354,19 @@ TEST_CASE("util_parse_archive_filename: revision with hyphen") {
   CHECK_FALSE(r.has_value());
 }
 
-TEST_CASE("util_parse_platform_flag empty string returns native platform") {
-  auto const result{ envy::util_parse_platform_flag("") };
-  REQUIRE(result.size() == 1);
-  CHECK(result[0] == envy::platform::native());
+TEST_CASE("util_parse_platforms names each script platform set") {
+  using envy::platform_id;
+  CHECK(envy::util_parse_platforms("posix") == std::vector{ platform_id::POSIX });
+  CHECK(envy::util_parse_platforms("windows") == std::vector{ platform_id::WINDOWS });
+  CHECK(envy::util_parse_platforms("all") ==
+        std::vector{ platform_id::POSIX, platform_id::WINDOWS });
 }
 
-TEST_CASE("util_parse_platform_flag posix") {
-  auto const result{ envy::util_parse_platform_flag("posix") };
-  REQUIRE(result.size() == 1);
-  CHECK(result[0] == envy::platform_id::POSIX);
-}
-
-TEST_CASE("util_parse_platform_flag windows") {
-  auto const result{ envy::util_parse_platform_flag("windows") };
-  REQUIRE(result.size() == 1);
-  CHECK(result[0] == envy::platform_id::WINDOWS);
-}
-
-TEST_CASE("util_parse_platform_flag all returns both platforms") {
-  auto const result{ envy::util_parse_platform_flag("all") };
-  REQUIRE(result.size() == 2);
-  CHECK(result[0] == envy::platform_id::POSIX);
-  CHECK(result[1] == envy::platform_id::WINDOWS);
-}
-
-TEST_CASE("util_parse_platform_flag invalid value throws") {
-  CHECK_THROWS_WITH(envy::util_parse_platform_flag("linux"),
-                    doctest::Contains("invalid --platform value"));
-  CHECK_THROWS_WITH(envy::util_parse_platform_flag("macos"),
-                    doctest::Contains("invalid --platform value"));
+TEST_CASE("util_parse_platforms rejects everything else, the host included") {
+  for (auto const *v : { "", "linux", "darwin", "All", "both", "posix,windows" }) {
+    CAPTURE(v);
+    CHECK_FALSE(envy::util_parse_platforms(v).has_value());
+  }
 }
 
 TEST_CASE("util_apply_script_eol: WINDOWS expands every LF, POSIX leaves them alone") {

@@ -54,6 +54,7 @@ class _AnchorTestBase(EnvyTestCase):
         directives: str = "",
         root: Path | None = None,
         version: str = PINNED_VERSION,
+        platforms: str = test_config.HOST_PLATFORMS,
     ) -> Path:
         """A project rooted at `root or tree/name`, providing `products`."""
         root = root or (self.tree / name)
@@ -64,6 +65,7 @@ class _AnchorTestBase(EnvyTestCase):
         (root / "envy.lua").write_text(
             f'-- @envy bin "{bin_value}"\n'
             f'-- @envy deploy "true"\n'
+            f'-- @envy platforms "{platforms}"\n'
             f'-- @envy version "{version}"\n'
             f"{directives}"
             f'PACKAGES = {{\n  {{ spec = "local.{name}@v1", '
@@ -99,8 +101,8 @@ class _AnchorTestBase(EnvyTestCase):
 
     # -- deployed script names ----------------------------------------------
     #
-    # A plain `sync` deploys the host platform only, so a test that names 'tool' finds
-    # nothing on Windows, where deploy writes 'tool.bat'.
+    # A host-platforms manifest deploys this host's scripts only, so a test that names
+    # 'tool' finds nothing on Windows, where install writes 'tool.bat'.
 
     @staticmethod
     def product_name(name: str) -> str:
@@ -220,7 +222,7 @@ class TestAnchoredCommands(_AnchorTestBase):
     def test_install_anchors_on_project(self):
         self.assert_anchored("--project", self.b, "install", expect=self.b)
 
-    def test_deploy_anchors_on_project(self):
+    def test_sync_only_anchors_on_project(self):
         self.assert_anchored("--project", self.b, "install", "--sync-only", expect=self.b)
         self.assertTrue(self.product(self.b / "tools", "tool").exists())
         self.assertFalse(self.product(self.a / "tools", "tool").exists())
@@ -243,7 +245,7 @@ class TestAnchoredCommands(_AnchorTestBase):
         b = self.tree / "cachey"
         (b / "tools").mkdir(parents=True)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy cache-local "local-cache"\n'
             "PACKAGES = {}\n",
             encoding="utf-8",
@@ -557,7 +559,7 @@ class TestStampedVersionSkew(_AnchorTestBase):
         spec = self.write_spec("f.lua", _spec("local.f@v1", '{ tool = "F" }'),
                                directory=b)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n-- @envy deploy "true"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n-- @envy deploy "true"\n'
             'PACKAGES = { { spec = "local.f@v1", '
             f'source = "{self.lua_path(spec)}" }} }}\n',
             encoding="utf-8",
@@ -598,8 +600,9 @@ class TestWindowsProductScript(_AnchorTestBase):
 
     def test_bat_hands_the_tool_to_its_sibling_launcher_and_writes_nothing(self):
         """envy owns PATH, ENVY_PROJECT_ROOT and the activation; the .bat sets nothing."""
-        p = self.project("winny", '{ tool = "W-tool" }', bin_value="build/tools")
-        run = self.install(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', bin_value="build/tools",
+                         platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         script = (p / "build" / "tools" / "tool.bat").read_text(encoding="utf-8")
@@ -608,8 +611,8 @@ class TestWindowsProductScript(_AnchorTestBase):
         self.assertNotIn("set ", script.lower())
 
     def test_bat_launcher_injects_the_anchor(self):
-        p = self.project("winny", '{ tool = "W-tool" }')
-        run = self.install(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         launcher = (p / "tools" / "envy.bat").read_text(encoding="utf-8")
@@ -618,8 +621,8 @@ class TestWindowsProductScript(_AnchorTestBase):
     def test_bat_launcher_starts_envy_outside_its_own_scope(self):
         """endlocal first: no launcher variable reaches envy, and a `!` argument survives.
         The failed goto ends the batch, so envy runs last and its exit code is the batch's."""
-        p = self.project("winny", '{ tool = "W-tool" }')
-        run = self.install(p / "envy.lua", "--platform", "all", cwd=p)
+        p = self.project("winny", '{ tool = "W-tool" }', platforms="all")
+        run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
         lines = (p / "tools" / "envy.bat").read_text(encoding="utf-8").splitlines()
@@ -773,7 +776,7 @@ class TestAnchoredExecutionEnvironment(_AnchorTestBase):
         b = self.tree / "b"
         (b / "tools").mkdir(parents=True)
         (b / "envy.lua").write_text(
-            '-- @envy bin "tools"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             "DEFAULT_SHELL = function()\n"
             f'  envy.run("pwd > {marker.as_posix()}")\n'
             "  return ENVY_SHELL.BASH\n"

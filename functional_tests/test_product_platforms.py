@@ -101,14 +101,13 @@ class TestProductPlatforms(EnvyTestCase):
             make_manifest("PACKAGES = {\n" + "\n".join(entries) + "\n}\n", deploy=True),
             encoding="utf-8",
         )
+        test_config.set_manifest_platforms(manifest, "all")
         result = test_config.run(
             [
                 str(self.envy),
                 "--cache-root",
                 str(self.cache_root),
                 "install", "--sync-only",
-                "--platform",
-                "all",
                 "--manifest",
                 str(manifest),
             ],

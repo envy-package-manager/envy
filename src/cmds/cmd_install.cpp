@@ -13,8 +13,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace envy {
@@ -23,18 +23,17 @@ namespace fs = std::filesystem;
 
 cli_cmd &cmd_install::register_cli(cli_cmd &app, cfg &c) {
   auto &sub{ app.sub("install", "Install packages and deploy product scripts") };
-  sub.pos("queries", c.queries, "Package queries to install (install all if omitted)");
+  auto const queries{
+    sub.pos("queries", c.queries, "Package queries to install (install all if omitted)")
+  };
   auto const manifest_opt{
     sub.opt("--manifest", c.manifest_path, "Path to envy.lua manifest")
   };
   sub.flag("--subproject", c.subproject, "Use nearest manifest instead of walking to root")
       .excludes(manifest_opt);
-  sub.flag("--sync-only", c.sync_only, "Deploy product scripts; install nothing");
+  sub.flag("--sync-only", c.sync_only, "Stamp the bin dir; install only what specs need")
+      .excludes(queries);  // pruning stale scripts needs the whole graph
   sub.flag("--strict", c.strict, "Error on non-envy-managed product script conflicts");
-  sub.opt("--platform",
-          c.platform_flag,
-          "Script platform: posix, windows, or all (default: current OS)")
-      .one_of("posix,windows,all");
   sub.flag("--ignore-depot", c.ignore_depot, "Ignore package depot; rebuild from source")
       .envname("ENVY_IGNORE_DEPOT");
   return sub;
@@ -53,72 +52,72 @@ void cmd_install::execute() {
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };
-  auto const bin_dir{ [&]() -> std::optional<fs::path> {  // --sync-only, or '@envy deploy'
-    if (!m->meta.bin) {
-      if (cfg_.sync_only) {
-        throw_runtime_error({ "install: --sync-only needs an '@envy bin' directive" });
-      }
-      return std::nullopt;
-    }
-    if (!cfg_.sync_only && !m->meta.deploy.value_or(false)) { return std::nullopt; }
-    return manifest_dir / *m->meta.bin;
-  }() };
+  fs::path const bin_dir{ manifest_dir / *m->meta.bin };  // manifest::load requires it
+  bool const deploy{ m->meta.deploy.value_or(false) };
+  bool const stamp{ cfg_.sync_only || deploy };
 
-  if (bin_dir) {
-    update_luarc_types_path(manifest_dir, m->meta);
+  // Before any package runs: a bad declaration or layout fails with nothing installed.
+  auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
+  if (stamp) {
     std::error_code ec;
-    fs::create_directories(*bin_dir, ec);
+    fs::create_directories(bin_dir, ec);
     if (ec) {
       throw_runtime_error(
-          { "install: failed to create bin directory ", *bin_dir, ": ", ec.message() });
+          { "install: failed to create bin directory ", bin_dir, ": ", ec.message() });
     }
+    deploy_verify_bin_dir(bin_dir, m->manifest_path, m->meta);
   }
 
   auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "install") };
-  if (targets.empty()) { return; }
+  if (targets.empty() && !stamp) { return; }  // an empty manifest's bin dir still stamps
 
   engine eng{ *c, m.get() };
   if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
-  // Before the run, so a collision fails with nothing copied.
-  eng.set_vendor_plan(m->resolve_vendor_plan());
 
-  bool const whole{ cfg_.queries.empty() };  // only the whole graph knows what is stale
-  auto const stamp{ [&](bool prune) {
-    deploy_finalize(*bin_dir,
+  if (stamp) { update_luarc_types_path(manifest_dir, m->meta); }
+  // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
+  bool const whole{ cfg_.queries.empty() && m->manifest_path.filename() == "envy.lua" };
+  auto const finalize{ [&](bool prune) {
+    deploy_finalize(bin_dir,
                     eng.collect_all_products(),
-                    util_parse_platform_flag(cfg_.platform_flag),
+                    platforms,
                     cfg_.strict,
                     m->manifest_path,
                     m->meta,
                     prune);
   } };
 
-  if (cfg_.sync_only) {  // no payload phase runs, so other platforms' packages resolve too
-    eng.resolve_graph(targets);
-    stamp(whole);
+  if (cfg_.sync_only || targets.empty()) {
+    // Products feed only product scripts: deployment off, launchers need no resolve.
+    if (deploy && !targets.empty()) { eng.resolve_graph(targets); }  // installs nothing
+    finalize(whole);
     return;
   }
 
   auto const host{ engine_filter_host_platform(targets) };
-  std::vector<pkg_cfg const *> other_platforms;
-  std::ranges::copy_if(targets, std::back_inserter(other_platforms), [&](auto const *t) {
-    return std::ranges::find(host, t) == host.end();
-  });
+  auto const other{ [&] {  // their scripts live here too (a query names host packages only)
+    std::vector<pkg_cfg const *> v;
+    std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
+      return std::ranges::find(host, t) == host.end();
+    });
+    return v;
+  }() };
 
-  // Stamped before any phase runs: a phase finds its dependencies' products by bare name
-  // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
+  eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
   eng.resolve_graph(host);
-  if (bin_dir) { stamp(whole && other_platforms.empty()); }
-  eng.run_to_completion();
+  // Stamped before any phase runs: phases find their dependencies' products by bare name
+  // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
+  if (stamp) { finalize(whole && other.empty()); }
+  eng.run_to_completion();  // throws on failure
 
   // Activation keeps state under the top project; the report reads this host's graph.
-  if (whole && !cfg_.manifest_path && !cfg_.subproject) {
+  if (cfg_.queries.empty() && !cfg_.manifest_path && !cfg_.subproject) {
     pkg_state_report_unused(eng, *m);
   }
 
-  if (bin_dir && whole && !other_platforms.empty()) {
-    eng.resolve_graph(other_platforms);
-    stamp(true);
+  if (stamp && !other.empty()) {
+    eng.resolve_graph(other);
+    finalize(whole);
   }
 }
 

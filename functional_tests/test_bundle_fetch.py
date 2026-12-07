@@ -102,7 +102,7 @@ class TestBundleFetchLocal(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_install(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         """Run 'envy install' and return the result."""
         cmd = [
             str(self.envy),

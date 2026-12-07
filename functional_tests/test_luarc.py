@@ -23,7 +23,7 @@ def _find_envy_entries(library: list[str]) -> list[str]:
 
 
 class TestLuarcTypesPathUpdate(EnvyTestCase):
-    """Test that sync/deploy maintain .luarc.json envy types paths."""
+    """Test that install and install --sync-only maintain .luarc.json envy types paths."""
 
     def setUp(self) -> None:
         self._temp_dir = self.make_temp_dir("_temp_dir")
@@ -40,7 +40,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     def _run_init(self) -> subprocess.CompletedProcess[str]:
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
-        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir)]
+        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS]
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
     def _run_install(self) -> subprocess.CompletedProcess[str]:
@@ -67,7 +67,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     # -- stale path updates --
 
     def test_install_updates_stale_luarc(self) -> None:
-        """envy sync updates stale .luarc.json envy types path."""
+        """envy install updates stale .luarc.json envy types path."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -77,7 +77,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         self.assertIn("0.0.0-stale", luarc.read_text())
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         library = data["workspace.library"]
@@ -90,14 +90,14 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
             self.assertNotIn("0.0.0-stale", entry)
 
     def test_sync_only_updates_stale_luarc(self) -> None:
-        """envy deploy updates stale .luarc.json envy types path."""
+        """envy install --sync-only updates stale .luarc.json envy types path."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
         self._make_stale_luarc()
 
         result = self._run_sync_only()
-        self.assertEqual(0, result.returncode, f"deploy stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"--sync-only stderr: {result.stderr}")
 
         luarc = self._project_dir / ".luarc.json"
         data = json.loads(luarc.read_text())
@@ -112,7 +112,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     # -- preserving custom content --
 
     def test_install_preserves_other_luarc_content(self) -> None:
-        """envy sync preserves non-envy content in .luarc.json."""
+        """envy install preserves non-envy content in .luarc.json."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -126,14 +126,14 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.write_text(content.replace(self._version, "0.0.0-stale"))
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         self.assertIn("/my/custom/lib", data["workspace.library"])
         self.assertEqual("preserved", data.get("custom.setting"))
 
     def test_install_preserves_custom_entries_when_readding(self) -> None:
-        """envy sync preserves all custom library entries when re-adding envy."""
+        """envy install preserves all custom library entries when re-adding envy."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -143,7 +143,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.write_text(json.dumps(data))
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         library = data["workspace.library"]
@@ -156,7 +156,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     # -- file absent --
 
     def test_install_noop_when_luarc_absent(self) -> None:
-        """envy sync is a no-op when .luarc.json doesn't exist."""
+        """envy install is a no-op when .luarc.json doesn't exist."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -164,12 +164,12 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.unlink()
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         self.assertFalse(luarc.exists())
 
     def test_install_noop_when_luarc_has_no_workspace_library(self) -> None:
-        """envy sync leaves .luarc.json alone if it has no workspace.library key."""
+        """envy install leaves .luarc.json alone if it has no workspace.library key."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -178,7 +178,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.write_text(json.dumps(custom))
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         self.assertNotIn("workspace.library", data)
@@ -187,7 +187,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     # -- idempotency --
 
     def test_install_idempotent_no_rewrite(self) -> None:
-        """envy sync does not rewrite .luarc.json when already correct."""
+        """envy install does not rewrite .luarc.json when already correct."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -195,7 +195,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         content_before = luarc.read_text()
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         content_after = luarc.read_text()
         self.assertEqual(content_before, content_after)
@@ -204,7 +204,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
     # -- deleted envy entry re-added --
 
     def test_install_readds_deleted_envy_entry(self) -> None:
-        """envy sync re-adds envy types entry if user deleted it."""
+        """envy install re-adds envy types entry if user deleted it."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -214,7 +214,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.write_text(json.dumps(data))
 
         result = self._run_install()
-        self.assertEqual(0, result.returncode, f"sync stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         library = data["workspace.library"]
@@ -227,7 +227,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
             self.assertIn(self._version, entry)
 
     def test_sync_only_readds_deleted_envy_entry(self) -> None:
-        """envy deploy re-adds envy types entry if user deleted it."""
+        """envy install --sync-only re-adds envy types entry if user deleted it."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"init stderr: {result.stderr}")
 
@@ -237,7 +237,7 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         luarc.write_text(json.dumps(data))
 
         result = self._run_sync_only()
-        self.assertEqual(0, result.returncode, f"deploy stderr: {result.stderr}")
+        self.assertEqual(0, result.returncode, f"--sync-only stderr: {result.stderr}")
 
         data = json.loads(luarc.read_text())
         library = data["workspace.library"]

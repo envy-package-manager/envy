@@ -30,7 +30,7 @@ class TestLoadenvBasic(EnvyTestCase):
         helper_path.write_text(content, encoding="utf-8")
         return helper_path
 
-    def run_install(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",

@@ -75,7 +75,7 @@ class TestSubproject(EnvyTestCase):
         pin = f'-- @envy version "{version}"\n' if version else ""
         manifest = self.sub / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "sub-bin"\n'
+            f'-- @envy bin "sub-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy root "false"\n'
             '-- @envy deploy "true"\n'
             f"{pin}"
@@ -94,7 +94,7 @@ class TestSubproject(EnvyTestCase):
         pin = f'-- @envy version "{version}"\n' if version else ""
         manifest = self.tree / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy deploy "true"\n'
             f"{pin}"
             'local sub = envy.subproject("sub")\n'
@@ -135,7 +135,7 @@ class TestSubproject(EnvyTestCase):
         )
         top = self.tree / "envy.lua"
         top.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             f'-- @envy version "{PINNED_VERSION}"\n'
             'PACKAGES = envy.subproject("mid").PACKAGES\n',
             encoding="utf-8",
@@ -236,7 +236,7 @@ class TestSubproject(EnvyTestCase):
         self.write_sub()
         manifest = self.tree / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             f'-- @envy version "{PINNED_VERSION}"\n'
             'local sub = envy.subproject("sub")\n'
             f"PACKAGES = envy.extend({{\n{entries}}}, sub.PACKAGES)\n",
@@ -351,7 +351,7 @@ class TestSubproject(EnvyTestCase):
             sub = self.tree / name
             sub.mkdir()
             (sub / "envy.lua").write_text(
-                '-- @envy bin "bin"\n'
+                f'-- @envy bin "bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
                 '-- @envy root "false"\n'
                 "BUNDLES = {\n"
                 f'  tc = {{ identity = "shared.tc@v1", source = "{url}" }},\n'
@@ -364,7 +364,7 @@ class TestSubproject(EnvyTestCase):
 
         manifest = self.tree / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             'PACKAGES = envy.extend(envy.subproject("one").PACKAGES,\n'
             '                       envy.subproject("two").PACKAGES)\n',
             encoding="utf-8",
@@ -379,7 +379,7 @@ class TestSubproject(EnvyTestCase):
     def test_a_missing_subproject_names_the_argument_and_the_resolved_path(self):
         manifest = self.tree / "envy.lua"
         manifest.write_text(
-            '-- @envy bin "envy-bin"\nPACKAGES = envy.subproject("nope").PACKAGES\n',
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\nPACKAGES = envy.subproject("nope").PACKAGES\n',
             encoding="utf-8",
         )
         run = self.install(manifest)

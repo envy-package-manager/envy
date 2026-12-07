@@ -647,8 +647,9 @@ void cmd_install::execute() {
 }
 ```
 `run_full` runs the whole ladder: `resolve_graph`, which stops at `spec_fetch` and is
-what the query commands (`product`, `package`, `export`) build on, then
-`run_to_completion`. `install` acts between the two: it stamps the bin dir phases read.
+what `install --sync-only` and the query commands (`product`, `package`, `export`) build
+on, then `run_to_completion`. `install` acts between the two: it stamps the bin dir
+phases read.
 
 **Parallelism:** Each task (package or SETUP pair) gets its own `std::thread` worker. Workers block on dependency watermarks via condition variables — legal because workers are plain threads, not pooled. Dependency edges wait to "setup complete" while ratcheting the dependency through export, so export overlaps dependents' builds.
 

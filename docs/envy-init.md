@@ -2,7 +2,7 @@
 
 ## Philosophy
 
-Envy's core promise: **100% project-localized tooling with zero system installation.** Users clone a repo and run `./tools/envy install`—no homebrew, no apt, no manual downloads. The bootstrap loader is the final piece of this puzzle: envy itself requires no installation.
+Envy's core promise: **100% project-localized tooling with zero system installation.** Users clone a repo and run `./envy install`—no homebrew, no apt, no manual downloads. The bootstrap loader is the final piece of this puzzle: envy itself requires no installation.
 
 The bootstrap scripts (`envy` for Unix, `envy.bat` for Windows) each:
 1. Read the pinned envy version from the manifest (`@envy version`)
@@ -32,11 +32,12 @@ The version is the *only* project value a script carries. The mirror and the sum
 ## Command Signature
 
 ```
-envy init <project-dir> <bin-dir> [--envy-version=X.Y.Z] [--mirror=URL] [--pin-sums]
+envy init <project-dir> <bin-dir> --platform=posix|windows|all [--envy-version=X.Y.Z] [--mirror=URL] [--pin-sums]
 ```
 
-- `project-dir`: Where manifest (`envy.lua`) and IDE config (`.luarc.json`) live
+- `project-dir`: Where manifest (`envy.lua`) and IDE config (`.luarc.json`) live; one already holding `envy.lua` is refused—`install --sync-only` restamps, `envy use` retargets
 - `bin-dir`: Where bootstrap script (`envy`) lives. Relative values resolve against `project-dir`, not the cwd—`envy init proj bin` writes `proj/bin` from anywhere. A bin dir outside a root project warns: its scripts resolve whichever project encloses them
+- `--platform`: Required, no default; stamped as `@envy platforms`
 - `--envy-version`: Initialize the project at this version instead of the running binary's. Every version `init` writes is the running binary's, so this re-execs into the requested one—downloading it to a temp dir if the cache lacks it—and that binary does the init. The flag is parent-side and is stripped from the child's argv: a plain `init` stamps its own version, which is the requested one, and every release predating the flag would reject it as an unknown option. A dev build (0.0.0) or `ENVY_NO_REEXEC` cannot re-exec: `init` warns and stamps itself
 - `--mirror`: Override default GitHub releases URL (for enterprise/air-gapped environments). Also where `--envy-version` downloads the requested release from, since the flag's value is the `@envy mirror` the project is about to get—so precedence is the usual `ENVY_MIRROR` > `--mirror` > envy upstream, and an air-gapped init needs no env var
 - `--pin-sums`: Fetch this release's `SHA256SUMS` and pin its hash, so bootstrap attests every envy binary it downloads. Needs network; fails before writing anything. Runs after the `--envy-version` re-exec, so the pin describes the version actually stamped
@@ -47,10 +48,10 @@ envy init <project-dir> <bin-dir> [--envy-version=X.Y.Z] [--mirror=URL] [--pin-s
 
 | File | Location | Checked In | Purpose |
 |------|----------|------------|---------|
-| `envy` | bin-dir | Yes | Unix bootstrap script (bash) |
-| `envy.bat` | bin-dir | Yes | Windows bootstrap script (batch) |
+| `envy` | bin-dir | Yes | Unix bootstrap script (bash); `posix`/`all` |
+| `envy.bat` | bin-dir | Yes | Windows bootstrap script (batch); `windows`/`all` |
 | `envy.lua` | project-dir | Yes | Manifest with `@envy` directives |
-| `.luarc.json` | project-dir | Yes | lua_ls IDE config (merged if exists) |
+| `.luarc.json` | project-dir | Yes | lua_ls IDE config (written if absent) |
 
 ---
 
@@ -79,6 +80,7 @@ All values are quoted. Escaping is supported:
 | `version` | Yes* | Pinned envy version (semver) |
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` / `bin-dir` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
+| `platforms` | When `install` stamps | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
 | `deploy` | Optional | `"true"` has `install` stamp product scripts into `bin`; absent or `"false"`, none |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
 | `cache-mode` | Optional | `"local"` or `"shared"`; only needed to override what `cache-local` implies |
@@ -222,7 +224,20 @@ Cache key: BLAKE3("envy-bootstrap{version=1.2.3,platform=darwin,arch=arm64}")
 
 Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its platform, easier to read/debug, and the manifest `@envy version` directive is the single source of truth.
 
-`envy init` creates both scripts; cross-platform projects commit both.
+`envy init --platform` writes the declared launchers; cross-platform projects declare `all` and commit both.
+
+### Platforms
+
+`@envy platforms` fixes a bin dir's contents: `install` writes the launcher—and, under `@envy deploy "true"`, product scripts—for each declared OS and deletes envy's own for any other, so the bin dir depends on the manifest, not the host. Without it `install` refuses to stamp; a host default would let a macOS run restamp `envy` and leave `envy.bat` stale.
+
+```lua
+-- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.bat
+```
+
+- **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.
+- **Only `envy-managed` files are deleted**; a hand-written `tool.bat` or `envy.bat` stays.
+- **Every host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a valid freshness check on any CI runner.
+- **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
 **Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp location and exec from there. The envy binary self-deploys to the cache on startup. This keeps bootstrap scripts simple and makes envy the single authority on cache layout.
 
@@ -285,11 +300,11 @@ curl -fsSL https://github.com/envy-package-manager/envy/releases/latest/download
 
 # 2. Initialize project
 mkdir my-project && cd my-project
-/tmp/envy init . ./tools
+/tmp/envy init . ./tools --platform=all
 
 # Creates:
 #   ./envy.lua          - manifest with @envy version "x.y.z"
-#   ./tools/envy        - bootstrap script
+#   ./tools/envy{,.bat} - bootstrap scripts
 #   ./.luarc.json       - IDE config
 
 # 3. From now on, use the bootstrap script
@@ -325,8 +340,7 @@ cd my-project
 
 # 3. IDE setup (one-time)
 #   - .luarc.json already exists in repo
-#   - If cache path differs, run: ./tools/envy init . ./tools
-#   - This updates .luarc.json with correct local cache path
+#   - install rewrote .luarc.json's types path for this machine (under @envy deploy)
 ```
 
 **Result:** Bob clones and runs. Zero manual installation.
@@ -368,7 +382,7 @@ git commit -m "chore: move envy to 1.4.0"
 
 `envy use` reads the manifest header rather than loading the manifest, so it never re-execs. That is what lets it repair a manifest already naming a version whose pin is stale: the pinned binary cannot be downloaded, so no other command can run at all.
 
-**Step 2 is not optional, and the order is load-bearing.** The bootstrap scripts and `.luarc.json` are stamped from the *running* binary's version (`@@ENVY_VERSION@@` in the scripts, `ENVY_VERSION_STR` in the luarc types path), never from `@envy version`. So `envy use` — still the old binary, by design — cannot restamp them without writing the version it is replacing. `install --sync-only` (or plain `install`, with `@envy deploy "true"`) re-execs into the newly pinned envy first, and that binary rewrites both: `bootstrap_write_script` per platform, then `update_luarc_types_path`. `envy use` prints a reminder whenever it moves the version.
+**Step 2 is not optional, and the order is load-bearing.** The bootstrap scripts and `.luarc.json` are stamped from the *running* binary's version (`@@ENVY_VERSION@@` in the scripts, `ENVY_VERSION_STR` in the luarc types path), never from `@envy version`. So `envy use` — still the old binary, by design — cannot restamp them without writing the version it is replacing. `install --sync-only` re-execs into the newly pinned envy first, and that binary rewrites both: `update_luarc_types_path`, then `bootstrap_write_script` per declared platform. `envy use` prints a reminder whenever it moves the version.
 
 ---
 
@@ -417,11 +431,11 @@ envy mirror-envy 1.2.3 ./staged --from=https://internal.corp/envy-releases
 #    -- @envy version "1.2.3"
 #    -- @envy mirror "s3://my-envy-mirror/releases"
 #    -- @envy sha256sums "9f86d081..."   # attests every download against the mirror
-envy init . ./tools --mirror=s3://my-envy-mirror/releases --pin-sums
+envy init . ./tools --platform=all --mirror=s3://my-envy-mirror/releases --pin-sums
 
 # 3. Developers clone and run normally
 aws sso login              # only for a credential-gated bucket
-./tools/envy install          # downloads from the internal mirror
+./tools/envy install       # downloads from the internal mirror
 ```
 
 Pin `@envy version`, or publish the `latest` file `mirror-envy` writes — otherwise a
@@ -507,16 +521,10 @@ require('lspconfig').lua_ls.setup {
 
 #### Updating .luarc.json After Clone
 
-If you clone on a different machine, the cache path in `.luarc.json` may be wrong:
+If you clone on a different machine, the cache path in `.luarc.json` may be wrong. `install` rewrites its envy types paths whenever it stamps the bin dir; `install --sync-only` does it without installing:
 
 ```bash
-# Re-run init to update .luarc.json with local cache path
-./tools/envy init . ./tools
-
-# This merges your existing .luarc.json, only updating:
-#   - workspace.library (cache path)
-#   - diagnostics.globals (if new globals added)
-# Your custom settings are preserved.
+./tools/envy install --sync-only   # types paths, launchers, product scripts; installs nothing
 ```
 
 #### Making .luarc.json Portable
@@ -530,45 +538,15 @@ Option A: Use environment variable (requires shell setup)
 Set `export ENVY_CACHE_ROOT=~/.cache/envy` in your shell profile.
 
 Option B: Accept per-machine paths (simpler)
-- Each developer runs `./tools/envy init . ./tools` once after clone
+- Each developer's first stamping `install` (or `install --sync-only`) rewrites it
 - `.luarc.json` has correct local path
 - Small git churn (acceptable)
 
 ---
 
-## .luarc.json Merge Behavior
+## .luarc.json Updates
 
-`envy init` is **non-destructive**. It merges envy's requirements with existing settings:
-
-**Before (user's custom config):**
-```json
-{
-  "runtime.version": "Lua 5.4",
-  "workspace.library": ["./my-lua-libs"],
-  "diagnostics.severity": { "lowercase-global": "Warning" }
-}
-```
-
-**After `envy init . ./tools`:**
-```json
-{
-  "runtime.version": "Lua 5.4",
-  "workspace.library": [
-    "./my-lua-libs",
-    "/Users/alice/Library/Caches/envy/envy/1.2.3"
-  ],
-  "diagnostics.severity": { "lowercase-global": "Warning" },
-  "diagnostics.globals": [
-    "envy", "IDENTITY", "PACKAGES", "DEPENDENCIES", "PRODUCTS",
-    "FETCH", "STAGE", "BUILD", "INSTALL", "SETUP"
-  ]
-}
-```
-
-**Merge rules:**
-- `workspace.library`: append envy types path if not present
-- `diagnostics.globals`: append envy globals if not present
-- All other settings: preserve user's values
+`envy init` writes `.luarc.json` only if absent, else prints the `workspace.library` entries to add; a stamping `install` then rewrites only envy's types paths.
 
 ---
 
@@ -625,30 +603,30 @@ function STAGE(fetch_dir, stage_dir, tmp_dir) end
 
 ## What Happens: Step by Step
 
-### `envy init . ./tools`
+### `envy init . ./tools --platform=all`
 
 1. **Validate arguments**
+   - Refuse if `envy.lua` exists
    - project-dir exists (or create)
    - bin-dir exists (or create)
 
 2. **Write bootstrap scripts** to `./tools/`
-   - `envy` (bash) and `envy.bat` (batch)
+   - `envy` (bash) and/or `envy.bat` (batch), per `--platform`
    - Stamp `FALLBACK_VERSION` with running envy's version
    - Stamp `ENVY_MIRROR` if `--mirror` provided
    - Set executable bit on `envy` (Unix)
 
 3. **Write manifest template** to `./envy.lua`
-   - Skip if already exists
    - Stamp `-- @envy version "X.Y.Z"` with running envy's version
+   - Stamp `-- @envy platforms` from `--platform`
 
 4. **Extract type definitions** to `$CACHE/envy/$VERSION/`
    - Write embedded lua types
    - Write `envy.lua` alongside binary
 
-5. **Write/merge .luarc.json** to `./`
-   - If doesn't exist: create with envy settings
-   - If exists: parse JSON, merge arrays, preserve other settings
-   - Point `workspace.library` to `$CACHE/envy/$VERSION/`
+5. **Write .luarc.json** to `./`
+   - If doesn't exist: create with envy settings, `workspace.library` at `$CACHE/envy/$VERSION/`
+   - If exists: leave it; print the entries to add
 
 ### `./tools/envy install` (cached)
 
@@ -658,7 +636,7 @@ function STAGE(fetch_dir, stage_dir, tmp_dir) end
 4. **Resolve cache dir** (override > markers > directives > platform default)
 5. **Check candidates** → `$CACHE/envy/1.2.3/envy` is a non-empty executable file
 6. **exec** → replace shell with envy binary, pass all args
-7. **envy install runs** → normal install
+7. **envy install runs** → normal package installation
 
 Total overhead: ~1-2ms (grep + sed unescape + exec)
 
@@ -671,7 +649,7 @@ Total overhead: ~1-2ms (grep + sed unescape + exec)
 5. **exec** → the user-wide binary, with no download at all
 6. **envy self-deploys** → copies it into `<project>/out/.envy/envy/1.2.3/`, types alongside;
    shell hooks skipped, because this is a project-local tree
-7. **envy install runs** → normal install
+7. **envy install runs** → normal package installation
 
 The local tree is self-contained from here, so tarring it to a machine with no user-wide cache
 still runs. A `@envy sha256sums` pin skips step 4 and downloads instead.
@@ -686,7 +664,7 @@ still runs. A `@envy sha256sums` pin skips step 4 and downloads instead.
 6. **Download to temp** → `curl https://github.com/.../envy-darwin-arm64.tar.gz` → unpack to `/tmp/envy-1.2.3-$$`
 7. **exec** → temp binary (bootstrap's job is done)
 8. **envy self-deploys** → copies self to `$CACHE/envy/1.2.3/envy`, extracts types alongside
-9. **envy install runs** → normal install
+9. **envy install runs** → normal package installation
 
 Next bootstrap run finds the cached version and skips download.
 

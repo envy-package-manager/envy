@@ -777,6 +777,26 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
                             "'" });
     }
 
+    if (script && key_str.size() > 4 &&
+        util_iequals_ascii(std::string_view{ key_str }.substr(key_str.size() - 4),
+                           ".bat")) {
+      throw_runtime_error({ "PRODUCTS key '",
+                            key_str,
+                            "' ends in '.bat', the bin-dir name of another product's "
+                            "Windows script, in spec '",
+                            id,
+                            "'" });
+    }
+    if (script && key_str.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
+      throw_runtime_error({ "PRODUCTS key '",
+                            key_str,
+                            "' starts with '",
+                            kUtilTempPrefix,
+                            "', reserved for envy's temp files, in spec '",
+                            id,
+                            "'" });
+    }
+
     if (auto const *const path{ std::get_if<std::string>(&product) }) {
       if (path->empty()) {
         throw_runtime_error({ "PRODUCTS value cannot be empty in spec '", id, "'" });

@@ -1,6 +1,6 @@
-"""Functional tests for 'envy sync' and 'envy deploy' commands.
+"""Functional tests for 'envy install': packages, the bin dir it stamps, and --sync-only.
 
-Tests syncing (install + deploy), deploy-only, specific identities,
+Covers whole-manifest and query runs, product and launcher scripts per '@envy platforms',
 error handling, and transitive dependencies.
 """
 
@@ -8,6 +8,7 @@ import hashlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Optional, List
 
 from . import test_config
-from .env import EnvyTestCase
+from .env import EnvyRun, EnvyTestCase
 from .test_config import make_manifest
 from .trace_parser import TraceParser
 
@@ -301,8 +302,8 @@ PACKAGES = {{
         self.assertTrue(simple_cache.exists())
         self.assertTrue(build_dep_cache.exists())
 
-    def test_install_identity_not_in_manifest_errors(self):
-        """Sync with identity not in manifest returns error."""
+    def test_install_query_not_in_manifest_errors(self):
+        """Install with a query not in the manifest returns error."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -317,8 +318,8 @@ PACKAGES = {{
         self.assertIn("not found in manifest", result.stderr.lower())
         self.assertIn("local.missing@v1", result.stderr)
 
-    def test_install_partial_missing_identities_errors(self):
-        """Sync with some valid and some invalid identities returns error."""
+    def test_install_partial_missing_queries_errors(self):
+        """Install with some valid and some invalid queries returns error."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -392,7 +393,7 @@ PACKAGES = {{
         )
 
     def test_install_no_stdout_output(self):
-        """Sync command produces no stdout output."""
+        """Install command produces no stdout output."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -404,7 +405,7 @@ PACKAGES = {{
         result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        self.assertEqual(result.stdout, "", "Expected no stdout output from sync")
+        self.assertEqual(result.stdout, "", "Expected no stdout output from install")
 
     def test_install_respects_cache_root(self):
         """Install respects --cache-root flag."""
@@ -435,7 +436,7 @@ PACKAGES = {{
         self.assertTrue(simple_cache.exists())
 
     def test_install_empty_manifest(self):
-        """Sync with empty manifest succeeds silently."""
+        """Install with empty manifest succeeds silently."""
         manifest = self.create_manifest("PACKAGES = {}")
 
         result = self.run_install(manifest=manifest)
@@ -459,7 +460,7 @@ PACKAGES = {{
 
 
 class TestInstallProductScripts(EnvyTestCase):
-    """Tests for product script deployment via 'envy sync'."""
+    """Tests for product script deployment via 'envy install'."""
 
     def setUp(self):
         super().setUp()
@@ -490,43 +491,30 @@ class TestInstallProductScripts(EnvyTestCase):
     def run_install(
         self,
         manifest: Path,
-        identities: Optional[List[str]] = None,
         strict: bool = False,
-        platform: Optional[str] = None,
+        platforms: Optional[str] = None,
     ):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install"]
         if strict:
             cmd.append("--strict")
-        if platform:
-            cmd.extend(["--platform", platform])
-        if identities:
-            cmd.extend(identities)
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
-    def run_sync_only(
-        self,
-        manifest: Path,
-        identities: Optional[List[str]] = None,
-        strict: bool = False,
-        platform: Optional[str] = None,
-    ):
+    def run_sync_only(self, manifest: Path, platforms: Optional[str] = None):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install", "--sync-only"]
-        if strict:
-            cmd.append("--strict")
-        if platform:
-            cmd.extend(["--platform", platform])
-        if identities:
-            cmd.extend(identities)
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
     def test_install_creates_product_scripts(self):
-        """Default sync creates product scripts in bin directory."""
+        """Default install creates product scripts in bin directory."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -583,7 +571,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -593,7 +581,7 @@ PACKAGES = {{
             self.assertTargetNewlines(path)
 
     def test_install_renormalizes_an_envy_managed_script_both_directions(self):
-        """Deploy restamps a mis-terminated envy-managed script, whichever way it is wrong.
+        """Install restamps a mis-terminated envy-managed script, whichever way it is wrong.
 
         The LF-to-CRLF direction is the reported bug: a `.gitattributes eol=crlf` checkout
         landed CRLF shims and the next envy run wrote them back as LF.
@@ -612,7 +600,7 @@ PACKAGES = {{
         (bin_dir / "tool").write_bytes(b"# envy-managed OLD\r\nold content\r\n")
         (bin_dir / "tool.bat").write_bytes(b"rem envy-managed OLD\nold content\n")
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         for name in ("tool", "tool.bat"):
@@ -622,7 +610,7 @@ PACKAGES = {{
             self.assertNotIn(b"old content", path.read_bytes())
 
     def test_install_updates_envy_managed_scripts(self):
-        """Sync updates existing envy-managed scripts."""
+        """Install updates existing envy-managed scripts."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -647,7 +635,7 @@ PACKAGES = {{
         self.assertIn("envy-managed", content)
 
     def test_install_skips_non_envy_file_conflict(self):
-        """Sync silently skips user-owned (non-envy-managed) product scripts."""
+        """Install silently skips user-owned (non-envy-managed) product scripts."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -670,7 +658,7 @@ PACKAGES = {{
         self.assertEqual(script_path.read_text(), user_content)
 
     def test_install_strict_errors_on_non_envy_file_conflict(self):
-        """Sync --strict errors if non-envy-managed file conflicts with product name."""
+        """Install --strict errors if non-envy-managed file conflicts with product name."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -692,7 +680,7 @@ PACKAGES = {{
         self.assertIn("not envy-managed", result.stderr.lower())
 
     def test_install_removes_obsolete_scripts(self):
-        """Sync removes obsolete envy-managed scripts."""
+        """Install removes obsolete envy-managed scripts."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -714,7 +702,7 @@ PACKAGES = {{
         self.assertFalse(obsolete_path.exists())
 
     def test_install_preserves_envy_executable_content_when_unchanged(self):
-        """Sync does not rewrite bootstrap script when content matches."""
+        """Install does not rewrite bootstrap script when content matches."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -723,7 +711,7 @@ PACKAGES = {{
 }}
 """)
 
-        # Run sync once to create bootstrap
+        # Run install once to create bootstrap
         result1 = self.run_install(manifest=manifest)
         self.assertEqual(result1.returncode, 0, f"stderr: {result1.stderr}")
 
@@ -736,7 +724,7 @@ PACKAGES = {{
         jan_1_2000 = time.mktime((2000, 1, 1, 0, 0, 0, 0, 0, 0))
         os.utime(envy_path, (jan_1_2000, jan_1_2000))
 
-        # Run sync again
+        # Run install again
         result2 = self.run_install(manifest=manifest)
         self.assertEqual(result2.returncode, 0, f"stderr: {result2.stderr}")
 
@@ -746,71 +734,32 @@ PACKAGES = {{
             mtime_after, jan_1_2000, "Bootstrap should not be rewritten when unchanged"
         )
 
-    def test_partial_run_keeps_other_scripts(self):
-        """A query resolves part of the graph; scripts outside it are not stale."""
-        tool = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-        cross = self.write_spec("cross_tool", SPEC_PRODUCT_ALL_PLATFORMS)
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{tool}" }},
-    {{ spec = "local.cross_tool@v1", source = "{cross}" }},
-}}
-""")
-        result = self.run_install(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        result = self.run_install(manifest=manifest, identities=["local.product_provider@v1"])
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-
-        ext = ".bat" if sys.platform == "win32" else ""
-        self.assertTrue((self.test_dir / "envy-bin" / f"tool{ext}").exists())
-        self.assertTrue((self.test_dir / "envy-bin" / f"cross{ext}").exists())
-
-    def test_sync_only_stamps_without_installing(self):
-        """--sync-only resolves the graph and stamps scripts; no package is installed."""
+    def test_sync_only_stamps_after_an_install_that_did_not(self):
+        """--sync-only writes the scripts a deploy-off install left out, installing nothing."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(f"""
+        manifest = self.create_manifest(
+            f"""
 PACKAGES = {{
     {{ spec = "local.product_provider@v1", source = "{product_path}" }},
 }}
-""")
+""",
+            deploy=False,
+        )
+        result = self.run_install(manifest=manifest)
+        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+        bin_dir = self.test_dir / "envy-bin"
+        self.assertFalse(bin_dir.exists())
+
+        manifest.write_text(
+            manifest.read_text().replace("PACKAGES", '-- @envy deploy "true"\nPACKAGES', 1)
+        )
         result = self.run_sync_only(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-
         script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        self.assertTrue((self.test_dir / "envy-bin" / script_name).exists())
-        pkg_path = self.cache_root / "packages" / "local.product_provider@v1"
-        self.assertFalse(pkg_path.exists())
-
-    def test_install_installs_and_deploys_in_one_shot(self):
-        """Sync installs packages AND deploys product scripts in one invocation."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""")
-
-        # Single sync: should install packages and deploy scripts
-        result = self.run_install(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-
-        # Verify packages were installed
-        pkg_path = self.cache_root / "packages" / "local.product_provider@v1"
-        self.assertTrue(pkg_path.exists(), "Package not installed by sync")
-
-        # Verify product scripts were deployed
-        bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-        self.assertTrue(script_path.exists(), "Product script not deployed by sync")
-
-        content = script_path.read_text()
-        self.assertIn("envy-managed", content)
+        self.assertTrue((bin_dir / script_name).exists())
 
     def test_install_timestamp_preserved_when_content_unchanged(self):
-        """Sync preserves file timestamps when content is unchanged."""
+        """Install preserves file timestamps when content is unchanged."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -917,7 +866,7 @@ PACKAGES = {{
 
         self.assertEqual(
             result.returncode, 0,
-            f"Strict sync rejected a legacy envy-managed stamp as a conflict; stderr: {result.stderr}",
+            f"Strict install rejected a legacy envy-managed stamp as a conflict; stderr: {result.stderr}",
         )
         self.assertNotIn("not envy-managed", result.stderr.lower())
 
@@ -927,7 +876,7 @@ PACKAGES = {{
         self.assertNotIn("legacy", migrated)
 
     def test_install_legacy_migration_settles_into_idempotence(self):
-        """After a legacy-stamp script is migrated, the next sync is a no-op (mtime unchanged)."""
+        """After a legacy-stamp script is migrated, the next install is a no-op (mtime unchanged)."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -957,12 +906,12 @@ PACKAGES = {{
         mtime_after = script_path.stat().st_mtime
         self.assertEqual(
             mtime_after, jan_1_2000,
-            "Post-migration sync should be a no-op, but the script was rewritten",
+            "Post-migration install should be a no-op, but the script was rewritten",
         )
         self.assertEqual(script_path.read_text(), migrated)
 
     def test_install_rewrites_script_with_mismatched_schema_version(self):
-        """A stamped script whose schema version drifts gets re-stamped on next sync."""
+        """A stamped script whose schema version drifts gets re-stamped on next install."""
         import re
 
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
@@ -1053,7 +1002,7 @@ PACKAGES = {{
 }}
 """)
 
-        # Run sync to create product script
+        # Run install to create product script
         result = self.run_install(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -1192,7 +1141,7 @@ PACKAGES = {{
         )
 
     def test_install_platform_posix_creates_only_posix_scripts(self):
-        """--platform posix creates only POSIX product scripts and bootstrap."""
+        """platforms "posix" creates only POSIX product scripts and bootstrap."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -1201,7 +1150,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="posix")
+        result = self.run_install(manifest=manifest, platforms="posix")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1215,7 +1164,7 @@ PACKAGES = {{
         )
 
     def test_install_platform_windows_creates_only_windows_scripts(self):
-        """--platform windows creates only Windows product scripts and bootstrap."""
+        """platforms "windows" creates only Windows product scripts and bootstrap."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -1224,7 +1173,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="windows")
+        result = self.run_install(manifest=manifest, platforms="windows")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1240,7 +1189,7 @@ PACKAGES = {{
         )
 
     def test_install_platform_all_creates_both_platform_scripts(self):
-        """--platform all creates both POSIX and Windows product scripts."""
+        """platforms "all" creates both POSIX and Windows product scripts."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -1249,7 +1198,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1268,7 +1217,7 @@ PACKAGES = {{
 
     @unittest.skipIf(sys.platform == "win32", "Unix permissions test")
     def test_install_platform_all_posix_scripts_are_executable(self):
-        """--platform all sets executable bit on POSIX scripts only."""
+        """platforms "all" sets executable bit on POSIX scripts only."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -1277,15 +1226,17 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue(os.access(bin_dir / "tool", os.X_OK))
         self.assertTrue(os.access(bin_dir / "envy", os.X_OK))
+        self.assertFalse(os.access(bin_dir / "tool.bat", os.X_OK))
+        self.assertFalse(os.access(bin_dir / "envy.bat", os.X_OK))
 
     def test_install_platform_all_cleanup_removes_obsolete_for_both(self):
-        """--platform all removes obsolete envy-managed scripts for both platforms."""
+        """platforms "all" removes obsolete envy-managed scripts for both platforms."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -1301,7 +1252,7 @@ PACKAGES = {{
         (bin_dir / "old_tool").write_text("# envy-managed v1.0.0\nold posix\n")
         (bin_dir / "old_tool.bat").write_text("REM envy-managed v1.0.0\nold windows\n")
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         self.assertFalse((bin_dir / "old_tool").exists())
@@ -1317,7 +1268,7 @@ PACKAGES = {{
 }}
 """)
 
-        # First sync to install the package
+        # First install to install the package
         result = self.run_install(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -1349,7 +1300,7 @@ PACKAGES = {{
 }}
 """)
 
-        # First sync to install the package
+        # First install to install the package
         result = self.run_install(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -1397,26 +1348,26 @@ class TestInstallPlatformConstraints(EnvyTestCase):
         manifest_path.write_text(make_manifest(content, deploy=True), encoding="utf-8")
         return manifest_path
 
-    def run_install(self, manifest: Path, platform: Optional[str] = None):
+    def run_install(self, manifest: Path, platforms: Optional[str] = None):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install"]
-        if platform:
-            cmd.extend(["--platform", platform])
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
-    def run_sync_only(self, manifest: Path, platform: Optional[str] = None):
+    def run_sync_only(self, manifest: Path, platforms: Optional[str] = None):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install", "--sync-only"]
-        if platform:
-            cmd.extend(["--platform", platform])
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
     def test_manifest_platforms_constraint_filters_install_targets(self):
-        """Package with platforms not matching host is skipped during sync."""
+        """Package with platforms not matching host is skipped during install."""
         # Use a platform that doesn't match the current host
         non_host = "windows" if sys.platform != "win32" else "linux"
         spec_path = self.write_spec("simple", SPEC_SIMPLE)
@@ -1451,13 +1402,12 @@ PACKAGES = {{
         result = self.run_install(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-    def test_deploy_platform_all_skips_scripts_for_nonmatching_spec_platforms(self):
-        """deploy --platform all with PLATFORMS=linux creates posix script but no .bat."""
+    def test_sync_only_platform_all_skips_scripts_for_nonmatching_spec_platforms(self):
+        """--sync-only with platforms "all", PLATFORMS=linux: posix script, no .bat."""
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
         cross_path = self.write_spec("cross_tool", SPEC_PRODUCT_ALL_PLATFORMS)
 
-        # Use deploy (not sync) to avoid host-platform target filtering.
-        # Deploy resolves all packages and filters at script generation time.
+        # --sync-only resolves every package and filters at script generation time.
         manifest = self.create_manifest(f"""
 PACKAGES = {{
     {{ spec = "local.linux_tool@v1", source = "{linux_path}",
@@ -1466,7 +1416,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1492,7 +1442,7 @@ PACKAGES = {{
         )
 
     def test_install_platform_all_resolves_nonhost_for_scripts(self):
-        """sync --platform all resolves non-host packages for script generation."""
+        """install with platforms "all" resolves non-host packages for script generation."""
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
         cross_path = self.write_spec("cross_tool", SPEC_PRODUCT_ALL_PLATFORMS)
 
@@ -1506,7 +1456,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1514,7 +1464,7 @@ PACKAGES = {{
         # linux-only product: posix yes (linux maps to posix), .bat no
         self.assertTrue(
             (bin_dir / "aptutil").exists(),
-            "POSIX script for linux-only product should exist after sync --platform all",
+            "POSIX script for linux-only product should exist after install with platforms all",
         )
         self.assertFalse(
             (bin_dir / "aptutil.bat").exists(),
@@ -1526,8 +1476,8 @@ PACKAGES = {{
         self.assertTrue((bin_dir / "cross.bat").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS-specific test")
-    def test_deploy_platform_all_darwin_only_creates_posix_not_bat(self):
-        """darwin-only spec with --platform all creates POSIX script, not .bat."""
+    def test_sync_only_platform_all_darwin_only_creates_posix_not_bat(self):
+        """darwin-only spec with platforms "all" creates POSIX script, not .bat."""
         darwin_path = self.write_spec("darwin_tool", SPEC_PRODUCT_DARWIN_ONLY)
 
         manifest = self.create_manifest(f"""
@@ -1537,7 +1487,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1551,7 +1501,7 @@ PACKAGES = {{
         )
 
     def test_platform_all_cleanup_respects_constraints(self):
-        """--platform all cleanup does not remove scripts for constrained products."""
+        """platforms "all" cleanup does not remove scripts for constrained products."""
         cross_path = self.write_spec("cross_tool", SPEC_PRODUCT_ALL_PLATFORMS)
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
 
@@ -1570,7 +1520,7 @@ PACKAGES = {{
         (bin_dir / "obsolete").write_text("# envy-managed v1.0.0\nold\n")
         (bin_dir / "obsolete.bat").write_text("REM envy-managed v1.0.0\nold\n")
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         # Obsolete scripts should be removed
@@ -1583,12 +1533,9 @@ PACKAGES = {{
             "Obsolete Windows script should be removed",
         )
 
-        # linux-only product: .bat should NOT have been created and should not
-        # cause cleanup to remove something that was never there
-        self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
-            "Windows script for linux-only product should never exist",
-        )
+        # The linux-only product keeps its POSIX script and never gets a .bat.
+        self.assertTrue((bin_dir / "aptutil").exists())
+        self.assertFalse((bin_dir / "aptutil.bat").exists())
 
     def test_empty_platforms_matches_all(self):
         """Package without platforms field gets scripts on all requested platforms."""
@@ -1600,7 +1547,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1612,7 +1559,7 @@ PACKAGES = {{
         # Spec declares PLATFORMS = {"linux"} (linux only)
         # Manifest also constrains to platforms = {"linux"}
         # Effective: linux only — no .bat should be generated
-        # Use deploy (not sync) to avoid host-platform target filtering.
+        # --sync-only resolves every package, not just this host's.
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
 
         manifest = self.create_manifest(f"""
@@ -1622,7 +1569,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1647,7 +1594,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1672,7 +1619,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1722,7 +1669,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_sync_only(manifest=manifest, platform="all")
+        result = self.run_sync_only(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -1747,8 +1694,8 @@ PACKAGES = {{
             "Windows script for unconstrained dependency should exist",
         )
 
-    def test_install_after_deploy_does_not_remove_nonhost_scripts(self):
-        """sync --platform all should not remove scripts deploy created for non-host packages."""
+    def test_install_after_sync_only_keeps_nonhost_scripts(self):
+        """install with platforms "all" keeps scripts --sync-only made for non-host packages."""
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
         cross_path = self.write_spec("cross_tool", SPEC_PRODUCT_ALL_PLATFORMS)
 
@@ -1760,36 +1707,36 @@ PACKAGES = {{
 }}
 """)
 
-        # Deploy first — creates scripts for all packages including non-host
-        result = self.run_sync_only(manifest=manifest, platform="all")
-        self.assertEqual(result.returncode, 0, f"deploy stderr: {result.stderr}")
+        # --sync-only first: scripts for every package, non-host included
+        result = self.run_sync_only(manifest=manifest, platforms="all")
+        self.assertEqual(result.returncode, 0, f"--sync-only stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        # linux-only product should have POSIX script after deploy
+        # linux-only product should have POSIX script after --sync-only
         self.assertTrue(
             (bin_dir / "aptutil").exists(),
-            "POSIX script for linux-only product should exist after deploy",
+            "POSIX script for linux-only product should exist after --sync-only",
         )
 
-        # Sync should not remove the linux-only script
-        result = self.run_install(manifest=manifest, platform="all")
-        self.assertEqual(result.returncode, 0, f"sync stderr: {result.stderr}")
+        # Install should not remove the linux-only script
+        result = self.run_install(manifest=manifest, platforms="all")
+        self.assertEqual(result.returncode, 0, f"install stderr: {result.stderr}")
 
         self.assertTrue(
             (bin_dir / "aptutil").exists(),
-            "POSIX script for linux-only product should survive sync",
+            "POSIX script for linux-only product should survive install",
         )
         self.assertTrue(
             (bin_dir / "cross").exists(),
-            "POSIX script for cross-platform product should exist after sync",
+            "POSIX script for cross-platform product should exist after install",
         )
         self.assertTrue(
             (bin_dir / "cross.bat").exists(),
-            "Windows script for cross-platform product should exist after sync",
+            "Windows script for cross-platform product should exist after install",
         )
 
     def test_install_platform_all_creates_nonhost_scripts(self):
-        """sync --platform all should create scripts for non-host packages."""
+        """install with platforms "all" should create scripts for non-host packages."""
         linux_path = self.write_spec("linux_tool", SPEC_PRODUCT_LINUX_ONLY)
 
         manifest = self.create_manifest(f"""
@@ -1799,14 +1746,14 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
         # linux maps to posix — script should be created
         self.assertTrue(
             (bin_dir / "aptutil").exists(),
-            "POSIX script for linux-only product should exist after sync --platform all",
+            "POSIX script for linux-only product should exist after install with platforms all",
         )
         # linux does not map to windows — no .bat
         self.assertFalse(
@@ -1816,7 +1763,7 @@ PACKAGES = {{
 
 
 class TestInstallDeployDirective(EnvyTestCase):
-    """Tests for @envy deploy directive behavior in 'envy sync'."""
+    """'@envy deploy' gates a plain install's stamp; --sync-only always stamps launchers."""
 
     def setUp(self):
         super().setUp()
@@ -1840,137 +1787,70 @@ class TestInstallDeployDirective(EnvyTestCase):
     def create_manifest(self, content: str, deploy: Optional[str] = None) -> Path:
         """Create manifest with optional deploy directive."""
         manifest_path = self.test_dir / "envy.lua"
-        header = '-- @envy bin "envy-bin"\n'
+        header = f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
         if deploy is not None:
             header += f'-- @envy deploy "{deploy}"\n'
         manifest_path.write_text(header + content, encoding="utf-8")
         return manifest_path
 
-    def run_sync_only(self, manifest: Path):
-        cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install", "--sync-only"]
+    def run_install(self, manifest: Path, *args: str):
+        cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install", *args]
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
-    def run_install(self, manifest: Path):
-        cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install"]
-        cmd.extend(["--manifest", str(manifest)])
-        return test_config.run(
-            cmd, cwd=self.project_root, capture_output=True, text=True
+    def product_manifest(self, deploy: Optional[str]) -> Path:
+        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
+        return self.create_manifest(
+            f"""
+PACKAGES = {{
+    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
+}}
+""",
+            deploy=deploy,
         )
 
     def test_install_deploy_true_creates_scripts(self):
-        """Sync with deploy=true creates product scripts."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""",
-            deploy="true",
-        )
-
-        result = self.run_install(manifest=manifest)
+        result = self.run_install(self.product_manifest("true"))
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        bin_dir = self.test_dir / "envy-bin"
         script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-        self.assertTrue(script_path.exists())
+        self.assertTrue((self.test_dir / "envy-bin" / script_name).exists())
 
-    def test_sync_only_deploy_false_no_scripts(self):
-        """--sync-only with deploy=false creates no product scripts, and says why."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
+    def test_install_without_deploy_leaves_the_bin_dir_alone(self):
+        """Deployment off or absent: a plain install never touches the bin dir."""
+        for deploy in ("false", None):
+            with self.subTest(deploy=deploy):
+                shutil.rmtree(self.test_dir / "envy-bin", ignore_errors=True)
+                result = self.run_install(self.product_manifest(deploy))
+                self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+                self.assertFalse((self.test_dir / "envy-bin").exists())
+                self.assertNotIn("deployment is disabled", result.stderr)
 
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""",
-            deploy="false",
-        )
-
-        result = self.run_sync_only(manifest=manifest)
+    def test_sync_only_deploy_true_creates_scripts(self):
+        result = self.run_install(self.product_manifest("true"), "--sync-only")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        bin_dir = self.test_dir / "envy-bin"
         script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-        self.assertFalse(script_path.exists())
-        self.assertIn("deployment is disabled", result.stderr)
+        self.assertTrue((self.test_dir / "envy-bin" / script_name).exists())
 
-    def test_sync_only_deploy_absent_warns(self):
-        """--sync-only with deploy absent warns: the user asked for scripts."""
-        simple_path = self.write_spec("simple", SPEC_SIMPLE)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{simple_path}" }},
-}}
-""")  # No deploy directive
-
-        result = self.run_sync_only(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        self.assertIn("deployment is disabled", result.stderr)
-        self.assertIn("@envy deploy", result.stderr)
-
-    def test_install_no_deploy_warning(self):
-        """Install does not warn about deploy directive."""
-        simple_path = self.write_spec("simple", SPEC_SIMPLE)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{simple_path}" }},
-}}
-""")  # No deploy directive
-
-        result = self.run_install(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        self.assertNotIn("deployment is disabled", result.stderr)
-
-    def test_deploy_deploy_true_creates_scripts(self):
-        """Deploy standalone with deploy=true creates product scripts."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(
-            f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""",
-            deploy="true",
-        )
-
-        result = self.run_sync_only(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-
-        bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-        self.assertTrue(script_path.exists())
-
-    def test_deploy_deploy_absent_warns(self):
-        """Deploy standalone with deploy absent warns user."""
-        simple_path = self.write_spec("simple", SPEC_SIMPLE)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{simple_path}" }},
-}}
-""")  # No deploy directive
-
-        result = self.run_sync_only(manifest=manifest)
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        self.assertIn("deployment is disabled", result.stderr)
-        self.assertIn("@envy deploy", result.stderr)
+    def test_sync_only_without_deploy_stamps_launchers_and_warns(self):
+        for deploy in ("false", None):
+            with self.subTest(deploy=deploy):
+                shutil.rmtree(self.test_dir / "envy-bin", ignore_errors=True)
+                result = self.run_install(self.product_manifest(deploy), "--sync-only")
+                self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+                launcher = "envy.bat" if sys.platform == "win32" else "envy"
+                self.assertEqual(
+                    [launcher], [p.name for p in (self.test_dir / "envy-bin").iterdir()]
+                )
+                self.assertIn("deployment is disabled", result.stderr)
+                self.assertIn("@envy deploy", result.stderr)
 
 
 class TestInstallBootstrap(EnvyTestCase):
-    """Tests for bootstrap script update via 'envy sync'."""
+    """Tests for bootstrap script update via 'envy install'."""
 
     def setUp(self):
         super().setUp()
@@ -2000,19 +1880,19 @@ class TestInstallBootstrap(EnvyTestCase):
         )
         return manifest_path
 
-    def run_install(self, manifest: Path, platform: Optional[str] = None):
+    def run_install(self, manifest: Path, platforms: Optional[str] = None):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install"]
-        if platform:
-            cmd.extend(["--platform", platform])
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
         )
 
-    def run_sync_only(self, manifest: Path, platform: Optional[str] = None):
+    def run_sync_only(self, manifest: Path, platforms: Optional[str] = None):
+        if platforms:
+            test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install", "--sync-only"]
-        if platform:
-            cmd.extend(["--platform", platform])
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
@@ -2024,7 +1904,7 @@ class TestInstallBootstrap(EnvyTestCase):
         return bin_dir / script_name
 
     def test_install_creates_bootstrap_if_missing(self):
-        """Sync creates bootstrap script if it doesn't exist."""
+        """Install creates bootstrap script if it doesn't exist."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -2063,7 +1943,7 @@ echo "old bootstrap"
 """
 
     def test_install_updates_bootstrap_on_version_change(self):
-        """Sync updates bootstrap when version differs."""
+        """Install updates bootstrap when version differs."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -2096,7 +1976,7 @@ PACKAGES = {{
         self.assertIn("envy-managed", new_content)
 
     def test_install_leaves_bootstrap_unchanged_when_current(self):
-        """Sync does not rewrite bootstrap when content matches."""
+        """Install does not rewrite bootstrap when content matches."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -2105,7 +1985,7 @@ PACKAGES = {{
 }}
 """)
 
-        # First sync to create bootstrap
+        # First install to create bootstrap
         result1 = self.run_install(manifest=manifest)
         self.assertEqual(result1.returncode, 0, f"stderr: {result1.stderr}")
 
@@ -2115,7 +1995,7 @@ PACKAGES = {{
         jan_1_2000 = time.mktime((2000, 1, 1, 0, 0, 0, 0, 0, 0))
         os.utime(bootstrap_path, (jan_1_2000, jan_1_2000))
 
-        # Second sync should not update
+        # Second install should not update
         result2 = self.run_install(manifest=manifest)
         self.assertEqual(result2.returncode, 0, f"stderr: {result2.stderr}")
         self.assertNotIn("Updated bootstrap script", result2.stderr)
@@ -2124,7 +2004,7 @@ PACKAGES = {{
         self.assertEqual(mtime_after, jan_1_2000, "Bootstrap should not be rewritten")
 
     def test_install_errors_on_non_envy_managed_bootstrap(self):
-        """Sync errors if bootstrap exists but is not envy-managed."""
+        """Install errors if bootstrap exists but is not envy-managed."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -2171,13 +2051,13 @@ PACKAGES = {{
         self.assertTrue(mode & stat.S_IXOTH, "Others execute bit should be set")
 
     def test_sync_only_updates_bootstrap_regardless_of_deploy_directive(self):
-        """--sync-only updates the bootstrap even when deploy is disabled."""
+        """--sync-only refreshes the launcher even when deployment is disabled."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         # Create manifest with deploy=false
         manifest_path = self.test_dir / "envy.lua"
         manifest_path.write_text(
-            f'-- @envy bin "envy-bin"\n-- @envy deploy "false"\nPACKAGES = {{\n'
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n-- @envy deploy "false"\nPACKAGES = {{\n'
             f'    {{ spec = "local.simple@v1", source = "{simple_path}" }},\n}}\n',
             encoding="utf-8",
         )
@@ -2196,7 +2076,7 @@ PACKAGES = {{
         )
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        # Bootstrap should still be updated even though deploy is false
+        # --sync-only updates the bootstrap even though deployment is off
         self.assertIn("Updated bootstrap script", result.stderr)
 
         new_content = bootstrap_path.read_text()
@@ -2210,7 +2090,7 @@ PACKAGES = {{
         self.assertNotIn(old_version_token, new_content)
 
     def test_install_platform_all_creates_both_bootstraps(self):
-        """--platform all creates both POSIX and Windows bootstrap scripts."""
+        """platforms "all" creates both POSIX and Windows bootstrap scripts."""
         simple_path = self.write_spec("simple", SPEC_SIMPLE)
 
         manifest = self.create_manifest(f"""
@@ -2219,7 +2099,7 @@ PACKAGES = {{
 }}
 """)
 
-        result = self.run_install(manifest=manifest, platform="all")
+        result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
@@ -2232,7 +2112,7 @@ PACKAGES = {{
         self.assertIn("envy-managed", windows_content)
 
     def test_init_then_install_preserves_bootstrap_mtime(self):
-        """Init creates bootstrap, sync preserves it when unchanged (mtime test)."""
+        """Init creates bootstrap, install preserves it when unchanged (mtime test)."""
         envy_main = test_config.get_envy_executable()
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self.cache_root)
@@ -2241,7 +2121,7 @@ PACKAGES = {{
         bin_dir = project_dir / "bin"
 
         # Run envy init to create bootstrap and manifest
-        init_cmd = [str(envy_main), "init", str(project_dir), str(bin_dir)]
+        init_cmd = [str(envy_main), "init", str(project_dir), str(bin_dir), "--platform", test_config.HOST_PLATFORMS]
         init_result = test_config.run(
             init_cmd, capture_output=True, text=True, env=env, timeout=30
         )
@@ -2262,7 +2142,7 @@ PACKAGES = {{
         mtime_before = bootstrap_path.stat().st_mtime
         self.assertEqual(mtime_before, jan_1_2000, "Failed to set mtime to Jan 1, 2000")
 
-        # Run envy sync
+        # Run envy install
         manifest_path = project_dir / "envy.lua"
         sync_cmd = [
             str(self.envy),
@@ -2276,7 +2156,7 @@ PACKAGES = {{
             sync_cmd, cwd=self.project_root, capture_output=True, text=True
         )
         self.assertEqual(
-            sync_result.returncode, 0, f"sync stderr: {sync_result.stderr}"
+            sync_result.returncode, 0, f"install stderr: {sync_result.stderr}"
         )
 
         # Bootstrap should NOT be updated (content unchanged)
@@ -2288,8 +2168,299 @@ PACKAGES = {{
             mtime_after,
             jan_1_2000,
             f"Bootstrap mtime changed from {mtime_before} to {mtime_after}; "
-            "sync should not rewrite when content unchanged",
+            "install should not rewrite when content unchanged",
         )
+
+
+
+class TestDeclaredPlatforms(EnvyTestCase):
+    """Each declared OS gets its scripts; envy's own for other OSs are deleted; stamping
+    without '@envy platforms' fails."""
+
+    def setUp(self):
+        super().setUp()
+        archive = self.work / "test.tar.gz"
+        spec = SPEC_PRODUCT_PROVIDER.format(
+            ARCHIVE_PATH=archive.as_posix(), ARCHIVE_HASH=create_test_archive(archive)
+        )
+        self.spec = self.write_spec("product_provider.lua", spec)
+        self.bin = self.work / "envy-bin"
+
+    def manifest(self, platforms: Optional[str], deploy: str = "true") -> Path:
+        header = f'-- @envy bin "envy-bin"\n-- @envy deploy "{deploy}"\n'
+        if platforms:
+            header += f'-- @envy platforms "{platforms}"\n'
+        path = self.work / "envy.lua"
+        path.write_text(
+            header + "PACKAGES = {\n"
+            f'  {{ spec = "local.product_provider@v1", source = "{self.lua_path(self.spec)}" }},\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def sync_only(self, manifest: Path) -> EnvyRun:
+        return self.run_envy("install", "--sync-only", "--manifest", manifest)
+
+    def plant(self, *names: str, managed: bool = True) -> None:
+        self.bin.mkdir(exist_ok=True)
+        for name in names:
+            (self.bin / name).write_text("# envy-managed\n" if managed else "mine\n")
+
+    def listing(self) -> list[str]:
+        return sorted(p.name for p in self.bin.iterdir())
+
+    def test_missing_directive_fails_install_before_installing(self):
+        run = self.install(self.manifest(None))
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("@envy platforms", run.stderr)
+        self.assertEqual({}, run.outcomes(), "no package may run first")
+        self.assertFalse(self.bin.exists())
+
+    def test_missing_directive_fails_sync_only(self):
+        run = self.sync_only(self.manifest(None))
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("@envy platforms", run.stderr)
+        self.assertFalse(self.bin.exists())
+
+    def test_platforms_required_only_when_install_stamps(self):
+        """Deployment off: a plain install writes nothing, so it needs no declaration."""
+        run = self.install(self.manifest(None, deploy="false"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertFalse(self.bin.exists())
+
+        run = self.sync_only(self.manifest(None, deploy="false"))
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("@envy platforms", run.stderr)
+
+    def test_a_query_only_adds_but_still_drops_undeclared_platforms(self):
+        """A query never prunes product scripts but still deletes undeclared platforms'."""
+        self.plant("other", "other.bat")
+        manifest = self.manifest("posix")
+
+        run = self.install(manifest, "local.product_provider@v1")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "other", "tool"], self.listing())
+
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "tool"], self.listing())
+
+    def test_posix_removes_envy_managed_windows_scripts(self):
+        self.plant("tool.bat", "gone.bat", "envy.bat")
+        self.plant("mine.bat", managed=False)
+        run = self.sync_only(self.manifest("posix"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "mine.bat", "tool"], self.listing())
+
+    def test_windows_removes_envy_managed_posix_scripts(self):
+        self.plant("tool", "gone", "envy")
+        self.plant("mine", managed=False)
+        run = self.sync_only(self.manifest("windows"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy.bat", "mine", "tool.bat"], self.listing())
+
+    def test_narrowing_all_to_posix_removes_windows_scripts(self):
+        """Narrowing all to posix deletes envy's Windows scripts on the next --sync-only."""
+        self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
+        self.assertEqual(["envy", "envy.bat", "tool", "tool.bat"], self.listing())
+
+        run = self.sync_only(self.manifest("posix"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "tool"], self.listing())
+        removed = [
+            (e.raw["product"], e.raw["platform"])
+            for e in run.events("deploy_script")
+            if e.raw["action"] == "removed"
+        ]
+        self.assertEqual([("tool", "windows")], removed)
+
+    def test_launchers_follow_every_platforms_change(self):
+        """After each '@envy platforms' edit, the launchers are exactly the declared set."""
+        steps = [
+            ("posix", ["envy"]),
+            ("all", ["envy", "envy.bat"]),
+            ("windows", ["envy.bat"]),
+            ("posix", ["envy"]),
+            ("windows", ["envy.bat"]),
+            ("all", ["envy", "envy.bat"]),
+        ]
+        # A plain install stamps only under '@envy deploy'; --sync-only stamps regardless.
+        for args, deploy in ((["install"], "true"), (["install", "--sync-only"], "false")):
+            shutil.rmtree(self.bin, ignore_errors=True)
+            for platforms, launchers in steps:
+                with self.subTest(args=args, platforms=platforms):
+                    manifest = self.manifest(platforms, deploy)
+                    run = self.run_envy(*args, "--manifest", manifest)
+                    self.assertEqual(0, run.returncode, run.stderr)
+                    self.assertEqual(
+                        launchers, [n for n in self.listing() if n in ("envy", "envy.bat")]
+                    )
+                    for name in launchers:  # re-added ones are full, fresh stamps
+                        self.assertIn("envy-managed", (self.bin / name).read_text())
+                        self.assertTargetNewlines(self.bin / name)
+                    if "envy" in launchers and sys.platform != "win32":
+                        self.assertTrue(os.access(self.bin / "envy", os.X_OK))
+
+    def test_undeclared_launcher_the_user_owns_survives(self):
+        """An undeclared launcher without the envy-managed marker survives."""
+        self.plant("envy.bat", managed=False)
+        run = self.sync_only(self.manifest("posix"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "envy.bat", "tool"], self.listing())
+        self.assertEqual("mine\n", (self.bin / "envy.bat").read_text())
+
+    def test_deployment_off_still_drops_undeclared_platforms(self):
+        """Deployment off writes no product script but deletes undeclared OSs' scripts: each
+        sources the launcher that goes with them."""
+        self.plant("tool", "tool.bat", "envy.bat")
+        run = self.sync_only(self.manifest("posix", deploy="false"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "tool"], self.listing())
+
+    def test_a_variant_manifest_never_prunes_envy_luas_scripts(self):
+        """'--manifest ci.lua' shares envy.lua's bin dir, so it never prunes."""
+        self.assertEqual(0, self.install(self.manifest("posix")).returncode)
+        self.plant("other")  # a product only envy.lua declares
+        variant = self.work / "ci.lua"
+        variant.write_text((self.work / "envy.lua").read_text(), encoding="utf-8")
+        run = self.install(variant)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "other", "tool"], self.listing())
+
+    def test_a_concurrent_runs_temp_file_survives_the_sweep(self):
+        """A concurrent install renames its '.envy-tmp-*' file into place; deleting it fails."""
+        self.plant(".envy-tmp-1.0")
+        run = self.sync_only(self.manifest("windows"))  # posix undeclared: stale if a script
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn(".envy-tmp-1.0", self.listing())
+
+    def test_a_refused_launcher_leaves_envys_own_in_place(self):
+        """A user's envy.bat refuses a windows declaration before anything is deleted."""
+        self.assertEqual(0, self.sync_only(self.manifest("posix")).returncode)
+        self.plant("envy.bat", managed=False)
+        run = self.sync_only(self.manifest("windows"))
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("not envy-managed", run.stderr)
+        self.assertEqual(["envy", "envy.bat", "tool"], self.listing())
+
+    def test_an_empty_manifest_still_reconciles_its_bin_dir(self):
+        self.plant("old", "envy.bat")
+        self.plant("tool.bat", managed=False)
+        manifest = self.manifest("posix")
+        manifest.write_text(manifest.read_text().split("PACKAGES")[0] + "PACKAGES = {}\n")
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy", "tool.bat"], self.listing())
+
+    def test_a_second_run_changes_nothing(self):
+        """Backs 'install --sync-only && git diff --exit-code bin/' as a freshness check."""
+        manifest = self.manifest("all")
+        self.assertEqual(0, self.sync_only(manifest).returncode)
+        snapshot = lambda: {  # noqa: E731
+            p.name: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_mode)
+            for p in self.bin.iterdir()
+        }
+        before = snapshot()
+        run = self.sync_only(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"unchanged"}, {e.raw["action"] for e in run.events("deploy_script")})
+        self.assertEqual(before, snapshot())
+
+    def test_a_bad_platforms_value_fails_only_stamping(self):
+        """Checked only when stamping, so other commands, and an older envy re-execing into
+        a newer pin, read past an unknown value."""
+        manifest = self.manifest("linux")
+        run = self.run_envy("product", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        run = self.sync_only(manifest)
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("'@envy platforms' must be", run.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ACLs")
+    def test_the_exec_check_reads_mode_bits(self):
+        """A deny-execute ACL fails access(X_OK) on a 0755 script; no rewrite, or every run
+        would rewrite it."""
+        manifest = self.manifest("posix")
+        self.assertEqual(0, self.sync_only(manifest).returncode)
+        subprocess.run(["chmod", "+a", "everyone deny execute", str(self.bin / "tool")],
+                       check=True)
+        run = self.sync_only(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        actions = {e.raw["product"]: e.raw["action"] for e in run.events("deploy_script")}
+        self.assertEqual({"tool": "unchanged"}, actions)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+    def test_restores_exec_bit_on_unchanged_posix_scripts(self):
+        """A POSIX script committed from Windows checks out 0644; --sync-only restores +x.
+        0641's other-execute bit does not let the owner run it either."""
+        manifest = self.manifest("all")
+        for mode in (0o644, 0o641):
+            with self.subTest(mode=oct(mode)):
+                self.assertEqual(0, self.sync_only(manifest).returncode)
+                for name in ("envy", "tool"):
+                    (self.bin / name).chmod(mode)
+
+                run = self.sync_only(manifest)
+                self.assertEqual(0, run.returncode, run.stderr)
+                for name in ("envy", "tool"):
+                    self.assertTrue(os.access(self.bin / name, os.X_OK), name)
+                actions = {
+                    (e.raw["product"], e.raw["platform"]): e.raw["action"]
+                    for e in run.events("deploy_script")
+                }
+                self.assertEqual(
+                    {("tool", "posix"): "updated", ("tool", "windows"): "unchanged"},
+                    actions,
+                )
+
+    def test_a_mention_of_the_marker_is_not_ownership(self):
+        """With '@envy bin "."' the sweep walks the project root; a file that only mentions
+        envy-managed, envy.lua included, is not a script envy wrote."""
+        manifest = self.work / "envy.lua"
+        manifest.write_text(
+            '-- @envy bin "."\n-- @envy platforms "windows"\n-- @envy deploy "false"\n'
+            "-- not envy-managed\nPACKAGES = {}\n"
+        )
+        notes = self.work / "NOTES"
+        notes.write_text("scripts here are envy-managed\n")
+        run = self.sync_only(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(manifest.exists() and notes.exists())
+
+    def test_a_differently_cased_bat_is_still_a_windows_script(self):
+        """On a case-insensitive filesystem an unchanged 'envy.BAT' keeps its case; the
+        sweep must not read it, or 'TOOL.BAT', as a POSIX file."""
+        self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
+        if not (self.bin / "ENVY.BAT").exists():
+            self.skipTest("case-sensitive filesystem")
+        (self.bin / "envy.bat").rename(self.bin / "envy.BAT")
+        (self.bin / "tool.bat").rename(self.bin / "TOOL.BAT")
+        run = self.sync_only(self.manifest("windows"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["TOOL.BAT", "envy.BAT"], self.listing())
+
+    def test_deployment_off_sync_only_resolves_nothing(self):
+        """Launchers and .luarc.json need no product, so an unresolvable spec can't block
+        their restamp."""
+        manifest = self.manifest("posix", deploy="false")
+        manifest.write_text(
+            manifest.read_text().replace(
+                self.lua_path(self.spec), self.lua_path(self.work / "missing.lua")
+            )
+        )
+        run = self.sync_only(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["envy"], self.listing())
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX symlinks")
+    def test_a_users_symlink_to_a_script_survives(self):
+        """Only regular files envy wrote are swept, not links to them."""
+        self.assertEqual(0, self.install(self.manifest("posix")).returncode)
+        (self.bin / "alias").symlink_to("tool")
+        run = self.install(self.manifest("posix"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["alias", "envy", "tool"], self.listing())
 
 
 if __name__ == "__main__":

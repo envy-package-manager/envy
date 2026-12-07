@@ -88,7 +88,7 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_install(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",
@@ -487,7 +487,7 @@ class TestRequireInBundle(EnvyTestCase):
         manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
-    def run_install(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",

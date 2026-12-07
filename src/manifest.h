@@ -34,6 +34,7 @@ struct envy_meta {
   std::optional<std::string> bin;         // @envy bin "relative/path/to/bin"
   std::optional<bool> deploy;             // @envy deploy "true"/"false"
   std::optional<bool> root;               // @envy root "true"/"false"
+  std::optional<std::string> platforms;   // @envy platforms; checked where install stamps
 
   // Gathers the cache-root tiers this manifest contributes, so callers resolve once
   // instead of picking fields apart at each site.

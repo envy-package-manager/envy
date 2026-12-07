@@ -75,7 +75,7 @@ SETUP = {{
 
         return self.bundle_dir
 
-    def run_install(self, manifest: Path, install_all: bool = True):
+    def run_install(self, manifest: Path):
         cmd = [
             str(self.envy),
             "--cache-root",

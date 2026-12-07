@@ -219,6 +219,15 @@ file_ptr_t util_open_file(std::filesystem::path const &path, char const *mode);
 // Throws std::runtime_error if file cannot be opened or read.
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path);
 
+// A file's bytes as text; empty when it is absent or unreadable.
+std::string util_read_file_or_empty(std::filesystem::path const &path);
+
+// ASCII case-insensitive equality: Windows file names, and macOS's by default.
+bool util_iequals_ascii(std::string_view a, std::string_view b);
+
+// Names util_write_file's temp files, which sit beside the target until renamed over it.
+inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };
+
 // How util_write_file sets a file's POSIX mode before it appears (no-op on Windows).
 enum class util_file_mode { DEFAULT, EXECUTABLE, OWNER_ONLY };  // umask; +x; 0600
 
@@ -270,7 +279,8 @@ std::filesystem::path util_path_from_utf8(std::string_view utf8);
 // Forward-declared from platform.h (can't include here — platform.h includes util.h).
 enum class platform_id;
 
-std::vector<platform_id> util_parse_platform_flag(std::string const &value);
+// "posix", "windows" or "all" -> the script platforms it names; nullopt for anything else.
+std::optional<std::vector<platform_id>> util_parse_platforms(std::string_view value);
 
 // Target-keyed and idempotent: CRLF for WINDOWS (cmd.exe label seeks assume it), LF else.
 void util_apply_script_eol(std::string &script, platform_id plat);
@@ -349,6 +359,7 @@ struct parsed_archive_filename {
 // Returns nullopt on invalid format.
 std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_view stem);
 
+// Removes a file or directory tree when destroyed; best effort, errors ignored.
 class scoped_path_cleanup : public unmovable {
  public:
   explicit scoped_path_cleanup(std::filesystem::path path);

@@ -111,7 +111,7 @@ class VendorTestCase(EnvyTestCase):
         self.assertIn(identity, results, f"no vendor_result for {identity}")
         self.assertEqual(action, results[identity]["action"], results[identity])
         self.assertEqual(reason, results[identity]["reason"], results[identity])
-        # Defaulted, so every install/sync assertion in this file also pins that a
+        # Defaulted, so every install assertion in this file also pins that a
         # package outside `envy vendor --dry-run` is never merely contemplated.
         self.assertEqual(dry_run, results[identity]["dry_run"], results[identity])
 

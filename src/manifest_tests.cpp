@@ -1195,6 +1195,20 @@ PACKAGES = {}
 }
 
 // ============================================================================
+// @envy platforms directive tests
+// ============================================================================
+
+TEST_CASE("parse_envy_meta keeps platforms verbatim, unknown values included") {
+  for (char const *v : { "posix", "all", "linux" }) {  // install validates, not parsing
+    CAPTURE(v);
+    CHECK(envy::parse_envy_meta(std::string{ "-- @envy platforms \"" } + v +
+                                "\"\nPACKAGES = {}\n")
+              .platforms == v);
+  }
+  CHECK_FALSE(envy::parse_envy_meta("PACKAGES = {}\n").platforms.has_value());
+}
+
+// ============================================================================
 // @envy root directive tests
 // ============================================================================
 

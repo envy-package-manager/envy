@@ -413,18 +413,17 @@ PACKAGES = {{
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual("none\n", self._find_one("shell-seen.txt").read_text())
 
-    def test_deploy_does_not_install_the_interpreter(self):
+    def test_sync_only_does_not_install_the_interpreter(self):
         """Resolve-only commands never run a string verb, so no shell is ever needed."""
         manifest = self._manifest(SHELL_FN, deploy=True)
-        run = self.run_envy(
-            "install", "--sync-only", "local.ds_consumer@v1", "--manifest", manifest, timeout=90
-        )
+        run = self.run_envy("install", "--sync-only", "--manifest", manifest, timeout=90)
         self.assertEqual(0, run.returncode, run.stderr)
-        # Interned (DEPENDS is validated during resolution) but never started: no
-        # phase of its ladder runs, so nothing is fetched, built, or installed.
-        self.assertEqual([], run.events("phase_start", spec="local.ds_interp@v1"))
+        # A PACKAGES entry, so --sync-only resolves its spec; no payload phase runs, so
+        # nothing is fetched, built, or installed.
+        started = {e.raw["phase"] for e in run.events("phase_start", spec="local.ds_interp@v1")}
+        self.assertLessEqual(started, {"spec_fetch"})
         self.assertFalse(
-            self.pkg_complete("local.ds_interp@v1"), "deploy installed the interpreter"
+            self.pkg_complete("local.ds_interp@v1"), "--sync-only installed the interpreter"
         )
         self.assertEqual([], run.events("default_shell_resolved"))
 

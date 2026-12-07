@@ -16,10 +16,9 @@ class cmd_install : public cmd {
   struct cfg : cmd_cfg<cmd_install>, cmd_project_anchor {
     std::vector<std::string> queries;  // Optional: if empty, install all manifest packages
     std::optional<std::filesystem::path> manifest_path;
-    bool subproject = false;    // If true, use nearest manifest instead of root
-    bool sync_only = false;     // Deploy product scripts; install nothing
-    bool strict = false;        // Error on non-envy-managed product script conflicts
-    std::string platform_flag;  // "posix", "windows", "all", or empty (current OS)
+    bool subproject = false;  // If true, use nearest manifest instead of root
+    bool sync_only = false;   // Stamp the bin dir; install nothing
+    bool strict = false;      // Error on non-envy-managed product script conflicts
     bool ignore_depot = false;
   };
 

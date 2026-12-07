@@ -6,7 +6,11 @@
 
 namespace envy {
 
-// Check if file contains "envy-managed" marker
+std::filesystem::path bootstrap_script_path(std::filesystem::path const &bin_dir,
+                                            platform_id platform);  // envy or envy.bat
+
+// Whether envy wrote `path`: a '#', 'rem' or '::' comment in its first three lines carries
+// the envy-managed marker. A mention anywhere else, as in envy.lua, is no claim.
 bool bootstrap_is_envy_managed(std::filesystem::path const &path);
 
 // Write bootstrap script to bin_dir for the given platform.

@@ -124,7 +124,7 @@ class TestBashHook(EnvyTestCase):
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         test_config.run(
-            [str(self._envy), "init", str(project_dir), str(bin_dir)],
+            [str(self._envy), "init", str(project_dir), str(bin_dir), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             text=True,
             env=env,
@@ -671,7 +671,7 @@ class TestZshHook(EnvyTestCase):
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         test_config.run(
-            [str(self._envy), "init", str(project_dir), str(bin_dir)],
+            [str(self._envy), "init", str(project_dir), str(bin_dir), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             text=True,
             env=env,
@@ -1141,7 +1141,7 @@ class TestFishHook(EnvyTestCase):
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         test_config.run(
-            [str(self._envy), "init", str(project_dir), str(bin_dir)],
+            [str(self._envy), "init", str(project_dir), str(bin_dir), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             text=True,
             env=env,
@@ -1437,7 +1437,7 @@ class TestPowerShellHook(EnvyTestCase):
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
         test_config.run(
-            [str(self._envy), "init", str(project_dir), str(bin_dir)],
+            [str(self._envy), "init", str(project_dir), str(bin_dir), "--platform", test_config.HOST_PLATFORMS],
             capture_output=True,
             text=True,
             env=env,
