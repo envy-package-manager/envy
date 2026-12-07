@@ -44,13 +44,12 @@ cmd_install::cmd_install(cfg cfg, std::optional<fs::path> const &cli_cache_root)
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_install::execute() {
-  auto const [m,
-              c]{ cmd_startup_load("install",
-                                   cfg_.manifest_path,
-                                   cli_cache_root_,
-                                   cfg_.subproject,
-                                   subproject_anchor(cfg_.subproject, cfg_.project_dir),
-                                   cmd_load::MUTATE) };
+  auto const [m, c]{ cmd_startup_load("install",
+                                      cfg_.manifest_path,
+                                      cli_cache_root_,
+                                      cfg_.subproject,
+                                      subproject_anchor(cfg_.subproject, cfg_.project_dir),
+                                      cmd_load::MUTATE) };
   activation_refresh_guard const refresh{ c->root(), m->manifest_path };
 
   fs::path const manifest_dir{ m->manifest_path.parent_path() };

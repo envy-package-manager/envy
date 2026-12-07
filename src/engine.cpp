@@ -1141,9 +1141,7 @@ void engine::on_spec_fetch_complete() {
   if (pending_spec_fetches_.fetch_sub(1) - 1 == 0) { core_.notify_global(); }
 }
 
-bool engine::builtin_shell_only(pkg const *p) const {
-  return !p || p->in_any_closure();
-}
+bool engine::builtin_shell_only(pkg const *p) const { return !p || p->in_any_closure(); }
 
 bool engine::default_shell_known(pkg const *p) const {
   return !default_shell_decl_.is_function || builtin_shell_only(p);

@@ -136,7 +136,7 @@ script_counts write_product_scripts(fs::path const &bin_dir,
                                     bool strict,
                                     std::vector<platform_id> const &platforms) {
   std::string const templates[]{ get_product_script_template(platform_id::POSIX),
-                                  get_product_script_template(platform_id::WINDOWS) };
+                                 get_product_script_template(platform_id::WINDOWS) };
   script_counts counts;
   for (auto const &product : products) {
     if (!product.script) { continue; }
@@ -160,8 +160,9 @@ script_counts write_product_scripts(fs::path const &bin_dir,
       // rather than silently trace the wrong action.
       auto const action{ [&]() -> char const * {
         std::string const &tmpl{ templates[plat == platform_id::WINDOWS] };
-        switch (util_write_script(
-            script_path, stamp_product_script(tmpl, product.product_name), plat)) {
+        switch (util_write_script(script_path,
+                                  stamp_product_script(tmpl, product.product_name),
+                                  plat)) {
           case script_write::UNCHANGED: ++counts.unchanged; return "unchanged";
           case script_write::CREATED:
             ++counts.created;

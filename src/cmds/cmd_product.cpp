@@ -5,10 +5,10 @@
 #include "engine.h"
 #include "env_ops.h"
 #include "manifest.h"
+#include "phases/phase_check.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_key.h"
-#include "phases/phase_check.h"
 #include "pkg_phase.h"
 #include "platform.h"
 #include "product_expand.h"
@@ -353,13 +353,13 @@ void cmd_product::execute() {
     return;
   }
 
-  auto const [m, c]{ cmd_startup_load("product",
-                                      cfg_.manifest_path,
-                                      cli_cache_root_,
-                                      false,
-                                      cfg_.project_dir,
-                                      cfg_.product_name.empty() ? cmd_load::QUERY
-                                                                : cmd_load::MUTATE) };
+  auto const [m, c]{ cmd_startup_load(
+      "product",
+      cfg_.manifest_path,
+      cli_cache_root_,
+      false,
+      cfg_.project_dir,
+      cfg_.product_name.empty() ? cmd_load::QUERY : cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // `$(envy product x)` wants the value, not news
   eng.resolve_graph({ m->packages.begin(), m->packages.end() });
