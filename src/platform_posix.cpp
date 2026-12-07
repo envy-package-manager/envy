@@ -3,7 +3,9 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
@@ -476,6 +478,37 @@ int exec_process(std::filesystem::path const &binary,
 
   execve(binary.c_str(), argv, envp.data());
   throw_runtime_error({ "exec_process: execve failed: ", std::strerror(errno) });
+}
+
+int run_process_quiet(std::filesystem::path const &binary,
+                      char **argv,
+                      std::vector<std::string> env) {
+  std::vector<char *> envp;
+  envp.reserve(env.size() + 1);
+  for (auto &e : env) { envp.push_back(e.data()); }
+  envp.push_back(nullptr);
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_adddup2(&actions, 1, 2);
+  pid_t pid{};
+  int const err{
+    ::posix_spawn(&pid, binary.c_str(), &actions, nullptr, argv, envp.data())
+  };
+  posix_spawn_file_actions_destroy(&actions);
+  if (err != 0) {
+    throw_system_error(err, std::generic_category(), { "posix_spawn ", binary });
+  }
+
+  int status{};
+  while (::waitpid(pid, &status, 0) == -1) {
+    if (errno != EINTR) {
+      throw_system_error(errno, std::generic_category(), { "waitpid ", binary });
+    }
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 std::string_view exe_suffix() { return ""; }

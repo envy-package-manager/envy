@@ -54,13 +54,13 @@ The `envy/` directory stores envy binaries and their lua_ls type definitions. Th
 1. `$CACHE/envy/$VERSION/envy` — the project's own tree, always tried first
 2. `$USER_WIDE/envy/$VERSION/envy` — **only** for a local tree with no `@envy sha256sums`
 
-A candidate that is not a regular, non-empty, executable file is skipped rather than run: `[[ -x ]]` and `if exist` both accept a directory and a file truncated to zero, and exec'ing either kills the launcher instead of falling through. If no candidate survives, the download goes to a temp directory and execs from there.
+A candidate that is not a regular, non-empty, executable file is skipped rather than run: `[[ -x ]]` and `if exist` both accept a directory and a file truncated to zero, and exec'ing either kills the launcher instead of falling through. If no candidate survives, the launcher or `reexec` downloads to a temp dir, runs the download once as `cache --self-deploy`, deletes the dir and execs the cache copy. The download runs from temp instead when nothing landed (an unwritable cache, a release predating the flag) and for `cache --local`/`--shared`, which deploys into the tree it switches to.
 
 The second candidate exists because a version-pinned envy binary is the same bytes in every project, so re-downloading 20 MB per checkout is pure waste. It is read-only: the binary that ends up running still self-deploys into the project's own tree, which is what keeps a populated local cache runnable after being tarred to a machine with no user-wide cache at all. A **sums pin turns it off** — the fast path never re-hashes, and the user-wide tree is written by every other project on the box, so a pinned project must not run bytes it never attested. A shared tree never looks in a project-local one: a hostile clone shipping its own `envy/<ver>/envy` would be arbitrary code execution on the first launcher run.
 
 The envy binary self-deploys on startup:
 
-1. **Lock-free check:** If `$CACHE/envy/$VERSION/envy` exists, continue immediately
+1. **Lock-free check:** If `$CACHE/envy/$VERSION/envy` is runnable with `envy.lua` beside it, continue immediately
 2. **Acquire lock:** `$CACHE/locks/envy.$VERSION.lock` (exclusive, blocking)
 3. **Re-check:** Another process may have completed deployment while waiting
 4. **Deploy:** Copy self to cache, extract embedded types alongside

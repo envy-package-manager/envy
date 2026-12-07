@@ -189,4 +189,10 @@ int exec_process(std::filesystem::path const &binary,
                  char **argv,
                  std::vector<std::string> env);
 
+// Run a child with this env and every stdio stream on the null device; its exit code (-1
+// if a signal ended it). Throws if it cannot start.
+int run_process_quiet(std::filesystem::path const &binary,
+                      char **argv,
+                      std::vector<std::string> env);
+
 }  // namespace envy::platform

@@ -51,12 +51,20 @@ cli_cmd &cmd_cache::register_cli(cli_cmd &app, cfg &c) {
   auto const shared_flag{
     sub.flag("--shared", c.want_shared, "Use the user-wide cache from now on")
   };
+  auto const self_deploy_flag{ sub.flag(
+      "--self-deploy",
+      c.want_self_deploy,
+      "Fail unless this envy is installed in the resolved cache root") };
 
   // One action per invocation: combining them would have to pick an order, and there is
   // no sensible one.
   root_flag.excludes(local_flag).excludes(shared_flag).excludes(user_wide_flag);
   user_wide_flag.excludes(local_flag).excludes(shared_flag);
   local_flag.excludes(shared_flag);
+  self_deploy_flag.excludes(root_flag)
+      .excludes(user_wide_flag)
+      .excludes(local_flag)
+      .excludes(shared_flag);
 
   sub.finalize(
       [](void *p) -> char const * {
@@ -65,6 +73,7 @@ cli_cmd &cmd_cache::register_cli(cli_cmd &app, cfg &c) {
         if (sel.want_user_wide) { sel.act = cfg::action::PRINT_USER_WIDE_ROOT; }
         if (sel.want_local) { sel.act = cfg::action::SET_LOCAL; }
         if (sel.want_shared) { sel.act = cfg::action::SET_SHARED; }
+        if (sel.want_self_deploy) { sel.act = cfg::action::SELF_DEPLOY; }
         return nullptr;
       },
       &c);
@@ -186,6 +195,14 @@ void cmd_cache::execute() {
 
   if (cfg_.act == cfg::action::PRINT_ROOT) {
     tui::print_stdout("%s\n", root.string().c_str());
+    return;
+  }
+
+  if (cfg_.act == cfg::action::SELF_DEPLOY) {  // main() deployed here; did it land?
+    if (!cache{ root }.envy_installed(ENVY_VERSION_STR)) {
+      throw_runtime_error(
+          { "cache: envy " ENVY_VERSION_STR " is not installed in ", root });
+    }
     return;
   }
 

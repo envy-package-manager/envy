@@ -76,6 +76,30 @@ std::vector<std::string> build_child_env() {
   return result;
 }
 
+// The launchers' install pass: the download deploys itself into this run's cache. Best
+// effort; the caller checks the cache either way.
+void run_install_pass(std::filesystem::path const &binary,
+                      cache_root_resolution const &resolved,
+                      std::filesystem::path const &manifest_dir) {
+  std::vector<std::string> args{ binary.string() };
+  if (resolved.tier == cache_root_tier::CLI_OVERRIDE) {  // a --cache-root isn't in the env
+    args.insert(args.end(), { "--cache-root", resolved.root.string() });
+  }
+  if (!manifest_dir.empty()) {
+    args.insert(args.end(), { "--project", manifest_dir.string() });
+  }
+  args.insert(args.end(), { "cache", "--self-deploy" });
+
+  std::vector<char *> argv;
+  for (auto &a : args) { argv.push_back(a.data()); }
+  argv.push_back(nullptr);
+  try {
+    platform::run_process_quiet(binary, argv.data(), build_child_env());
+  } catch (std::exception const &e) {
+    tui::debug("reexec: install pass did not run: %s", e.what());
+  }
+}
+
 }  // namespace
 
 std::vector<char *> reexec_argv_without(char **argv, std::string_view option) {
@@ -199,8 +223,7 @@ void reexec_if_needed(envy_meta const &meta,
     }
   }
 
-  // Slow path: download to temp dir, re-exec from there.
-  // The re-exec'd binary's own cache::ensure_envy() will install itself into cache.
+  // Slow path: download to a temp dir, let it install itself, re-exec the cache copy.
 
   std::string_view mirror{ kEnvyReleaseDownloadUrl };
   if (char const *env_mirror = std::getenv("ENVY_MIRROR"); env_mirror) {
@@ -214,10 +237,8 @@ void reexec_if_needed(envy_meta const &meta,
   };
   tui::info("reexec: downloading envy %s from %s", version.c_str(), url.c_str());
 
-  auto const pid{ platform::get_process_id() };
-  auto const tmp_dir{ std::filesystem::temp_directory_path() /
-                      ("envy-reexec-" + version + "-" + std::to_string(pid)) };
-  std::filesystem::create_directories(tmp_dir);
+  auto const tmp_dir{ platform::create_unique_temp_dir("envy-reexec") };
+  scoped_path_cleanup download{ tmp_dir };  // removed unless the child runs from it
 
   auto const archive_name{ envy_release_archive_name(platform::os_name(),
                                                      platform::arch_name()) };
@@ -284,7 +305,8 @@ void reexec_if_needed(envy_meta const &meta,
                                archive_name);
 
   std::error_code ec;
-  std::filesystem::remove(archive_path, ec);
+  std::filesystem::remove(archive_path, ec);  // a child run from here keeps only itself
+  std::filesystem::remove(sums_path, ec);
 
   auto const binary_path{ tmp_dir / platform::exe_name("envy") };
   if (!std::filesystem::exists(binary_path)) {
@@ -295,6 +317,11 @@ void reexec_if_needed(envy_meta const &meta,
   make_executable(binary_path);
   remove_quarantine(binary_path);
 
+  run_install_pass(binary_path, resolved, manifest_dir);
+  if (auto installed{ cache{ resolved.root }.envy_installed(version) }) {
+    throw reexec_request{ std::move(*installed), std::move(drop_options) };
+  }
+  download.release();  // didn't land (unwritable cache, older release): run from here
   throw reexec_request{ binary_path, std::move(drop_options) };
 }
 

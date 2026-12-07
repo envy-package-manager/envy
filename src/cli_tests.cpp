@@ -530,6 +530,31 @@ TEST_CASE("cli_parse: cmd_cache") {
     CHECK_FALSE(parsed.cmd_cfg.has_value());
     CHECK_FALSE(parsed.cli_output.empty());
   }
+
+  SUBCASE("--self-deploy selects SELF_DEPLOY") {
+    std::vector<std::string> args{ "envy", "cache", "--self-deploy" };
+    auto argv{ make_argv(args) };
+
+    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
+
+    REQUIRE(parsed.cmd_cfg.has_value());
+    auto const *cfg{ std::get_if<envy::cmd_cache::cfg>(&*parsed.cmd_cfg) };
+    REQUIRE(cfg != nullptr);
+    CHECK(cfg->act == envy::cmd_cache::cfg::action::SELF_DEPLOY);
+  }
+
+  SUBCASE("--self-deploy excludes every other action") {
+    for (char const *other : { "--root", "--user-wide-root", "--local", "--shared" }) {
+      CAPTURE(other);
+      std::vector<std::string> args{ "envy", "cache", "--self-deploy", other };
+      auto argv{ make_argv(args) };
+
+      auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
+
+      CHECK_FALSE(parsed.cmd_cfg.has_value());
+      CHECK_FALSE(parsed.cli_output.empty());
+    }
+  }
 }
 
 TEST_CASE("cli_parse: cmd_hash") {

@@ -787,6 +787,124 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertNotIn("Downloading", result2.stderr)
         self.assertIn("envy version", result2.stderr)
 
+    # --- the download's temp dir --------------------------------------------------
+    #
+    # A cold launcher has the download install itself (`cache --self-deploy`) and runs the
+    # cache copy, so nothing is left in TMPDIR to pile up across versions and clones.
+
+    def _scratch_tmp(self) -> tuple[Path, dict[str, str]]:
+        """A TMPDIR of the test's own, so whatever a launcher leaves there is observable."""
+        tmp = self._temp_dir / "tmp"
+        tmp.mkdir()
+        return tmp, dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
+
+    def _pin_served_version(self, bootstrap: Path) -> str:
+        """Pin the served binary's own version: the one its self-deploy installs as."""
+        version = test_config.get_envy_version()
+        self._write_verbatim(
+            bootstrap.parent.parent / "envy.lua",
+            f'-- @envy version "{version}"\nPACKAGES = {{}}\n',
+        )
+        return version
+
+    @staticmethod
+    def _running_binary(stderr: str) -> Path:
+        """The path `envy version` reports itself running from."""
+        for line in stderr.splitlines():
+            if line.startswith("envy version ") and line.endswith(")"):
+                return Path(line[line.index("(") + 1 : -1])
+        raise AssertionError(f"no version line in: {stderr}")
+
+    def test_a_cold_bootstrap_runs_the_cache_copy_and_leaves_no_temp(self) -> None:
+        bootstrap = self._setup_test_project("simple.lua")
+        version = self._pin_served_version(bootstrap)
+        tmp, env = self._scratch_tmp()
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn("Downloading envy", result.stderr)
+        cached = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
+        self.assertEqual(cached.resolve(), self._running_binary(result.stderr).resolve())
+        self.assertEqual([], list(tmp.iterdir()))
+
+    def test_a_download_that_cannot_install_runs_and_keeps_only_itself(self) -> None:
+        """An unwritable cache: the download runs from temp, minus its archive and sums."""
+        blocker = self._temp_dir / "a-file"
+        blocker.write_bytes(b"")  # a cache root beneath a file can never be created
+        for pin in (None, self._server.sums_pin):
+            with self.subTest(pinned=pin is not None):
+                bootstrap = self._setup_attested_project(pin, test_config.get_envy_version())
+                tmp = self.make_temp_dir("tmp")
+                env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
+
+                result = self._run_bootstrap(
+                    bootstrap, ["version"], cache_dir=blocker / "cache", env_overrides=env
+                )
+
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                running = self._running_binary(result.stderr).resolve()
+                self.assertEqual(tmp.resolve(), running.parent.parent)
+                self.assertEqual([running.parent.name], [p.name for p in tmp.iterdir()])
+                self.assertEqual([running.name], [p.name for p in running.parent.iterdir()])
+
+    def test_a_cold_bootstrap_repairs_a_truncated_cached_binary(self) -> None:
+        """Types beside a binary that cannot run are not an install; the pass replaces it."""
+        bootstrap = self._setup_test_project("simple.lua")
+        version = self._pin_served_version(bootstrap)
+        tmp, env = self._scratch_tmp()
+        cached = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
+        cached.parent.mkdir(parents=True)
+        self._write_empty_executable(cached)
+        (cached.parent / "envy.lua").write_bytes(b"")
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(cached.resolve(), self._running_binary(result.stderr).resolve())
+        self.assertEqual([], list(tmp.iterdir()))
+
+    def test_a_cold_local_project_installs_into_its_own_tree_from_anywhere(self) -> None:
+        """The pass is anchored on the launcher, not the cwd, like the command after it."""
+        version = test_config.get_envy_version()
+        project, script = self._local_cache_project("cold-local", version=version)
+        tmp, env = self._scratch_tmp()
+
+        result = self._run_local(script, ["cache", "--root"], cwd=self._temp_dir, env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual([], list(tmp.iterdir()))
+        local = project / "out" / ".envy" / "envy" / version / self._envy_binary.name
+        self.assertTrue(local.is_file())
+        self.assertFalse((self._sandbox_user_wide_root() / "envy").exists())
+
+    def test_leaving_a_local_cache_installs_nothing_there(self) -> None:
+        """A global flag ahead of `cache` must not hide the switch from the launcher."""
+        version = test_config.get_envy_version()
+        project, script = self._local_cache_project("leave-local", version=version)
+
+        result = self._run_local(script, ["-q", "cache", "--shared"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertFalse((project / "out").exists(), "the abandoned tree got a binary")
+
+    def test_leaving_the_shared_cache_installs_nothing_there(self) -> None:
+        version = test_config.get_envy_version()
+        project = self._temp_dir / "leave-shared"
+        (project / "tools").mkdir(parents=True)
+        self._write_verbatim(
+            project / "envy.lua",
+            f'-- @envy version "{version}"\n-- @envy bin "tools"\nPACKAGES = {{}}\n',
+        )
+        script = self._stamp_bootstrap(
+            project / "tools" / ("envy.bat" if sys.platform == "win32" else "envy"), version
+        )
+
+        result = self._run_local(script, ["--verbose", "cache", "--local"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertFalse((self._sandbox_user_wide_root() / "envy" / version).exists())
+
     def test_bootstrap_relative_cache_anchors_to_manifest(self) -> None:
         """A relative cache directive resolves against the manifest, not the caller's cwd.
 

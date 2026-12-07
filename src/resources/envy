@@ -330,7 +330,25 @@ if [[ -n "$ENVY_SUMS_PIN" ]]; then
 fi
 
 tar -xzf "$ENVY_TMP_DIR/$ENVY_ARCHIVE" -C "$ENVY_TMP_DIR" || die "Failed to extract envy from $ENVY_URL"
+rm -f "$ENVY_TMP_DIR/$ENVY_ARCHIVE" "$ENVY_TMP_DIR/SHA256SUMS"
 # tar exits 0 on an empty archive; without this, exec reports a confusing "no such file".
 [[ -f "$ENVY_TMP_DIR/envy" ]] || die "archive from $ENVY_URL contained no envy binary"
 [[ $ENVY_PLATFORM == darwin ]] && xattr -d com.apple.quarantine "$ENVY_TMP_DIR/envy" 2>/dev/null || true
-chmod +x "$ENVY_TMP_DIR/envy" && exec "$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" "$@"
+chmod +x "$ENVY_TMP_DIR/envy"
+
+# `cache --local|--shared` (no other command takes either) deploys into the tree it switches
+# to; a pass would fill the one being left, so it alone runs from TMPDIR.
+for ENVY_ARG in "$@"; do
+    case "$ENVY_ARG" in
+        --) break ;;
+        --local|--shared) exec "$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" "$@" ;;
+    esac
+done
+
+# Install pass: the download deploys itself and the cache copy runs. If nothing landed (an
+# unwritable cache, a release predating the flag), the download runs from TMPDIR.
+"$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" cache --self-deploy >/dev/null 2>&1 || true
+ENVY_BIN="$ENVY_CACHE/envy/$ENVY_VERSION/envy"
+if usable_envy "$ENVY_BIN"; then rm -rf "$ENVY_TMP_DIR" || true
+else ENVY_BIN="$ENVY_TMP_DIR/envy"; fi
+exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"

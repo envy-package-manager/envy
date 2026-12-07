@@ -225,7 +225,7 @@ class cache : unmovable {
     path envy_dir;                            // $CACHE/envy/$VERSION/
     path binary_path;                         // envy_dir / "envy" (or "envy.exe")
     path types_path;                          // envy_dir / "envy.lua"
-    bool already_cached;                      // true if binary+types already exist
+    bool already_cached;                      // true if the deploy is already whole
     std::optional<platform::file_lock> lock;  // held while !already_cached
   };
 
@@ -234,6 +234,9 @@ class cache : unmovable {
   // Otherwise acquires lock, creates directories, returns already_cached=false
   // with lock held so caller can deploy.
   envy_ensure_result ensure_envy(std::string_view version);
+
+  // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.
+  std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
 
   static bool is_entry_complete(std::filesystem::path const &entry_dir);
 

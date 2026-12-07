@@ -1018,12 +1018,29 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "ensure_envy returns already_cached after 
     // Simulate deployment: create the binary and types files
     std::ofstream{ result.binary_path } << "fake-binary";
     std::ofstream{ result.types_path } << "fake-types";
+    std::filesystem::permissions(result.binary_path,
+                                 std::filesystem::perms::owner_exec,
+                                 std::filesystem::perm_options::add);
   }
 
   // Second call: should be cached
   auto result{ cache->ensure_envy(ENVY_VERSION_STR) };
   CHECK(result.already_cached);
   CHECK_FALSE(result.lock.has_value());
+  CHECK(cache->envy_installed(ENVY_VERSION_STR) == result.binary_path);
+}
+
+TEST_CASE_FIXTURE(temp_cache_fixture, "ensure_envy redeploys a binary that cannot run") {
+  {
+    auto result{ cache->ensure_envy(ENVY_VERSION_STR) };
+    std::ofstream{ result.binary_path };  // truncated to zero, types intact
+    std::ofstream{ result.types_path } << "fake-types";
+  }
+
+  auto result{ cache->ensure_envy(ENVY_VERSION_STR) };
+  CHECK_FALSE(result.already_cached);
+  CHECK(result.lock.has_value());
+  CHECK_FALSE(cache->envy_installed(ENVY_VERSION_STR).has_value());
 }
 
 // --- cache key format tests ---

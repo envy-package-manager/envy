@@ -2,8 +2,8 @@
 
 Tests the behavior where a globally-installed envy detects a version mismatch
 against the manifest's @envy version, downloads the correct version to a temp
-directory, and re-execs itself. The re-exec'd binary's own cache::ensure_envy()
-then installs it into the cache for future fast-path re-exec.
+directory, installs it into the cache, deletes the download and re-execs the
+cache copy -- which every later run then takes from the fast path.
 
 Uses file:// mirror to avoid needing an HTTP server. The built envy itself is
 packaged into a tar.gz/zip archive that the re-exec download code fetches via
@@ -96,6 +96,7 @@ class _ReexecTestBase(EnvyTestCase):
         mirror: str | None = None,
         sums: str | None = None,
         pin: str | None = None,
+        binary: Path | None = None,
     ) -> str:
         """Create a project with version requirement and file:// mirror.
 
@@ -109,7 +110,7 @@ class _ReexecTestBase(EnvyTestCase):
         release_dir.mkdir(parents=True, exist_ok=True)
 
         archive_name = f"envy-{_OS_NAME}-{_ARCH}{_EXT}"
-        _create_envy_archive(release_dir / archive_name, self._envy)
+        _create_envy_archive(release_dir / archive_name, binary or self._envy)
 
         published_pin = ""
         if sums is not None and sums != "absent":
@@ -279,12 +280,14 @@ class TestReexecDownload(_ReexecTestBase):
     def test_an_unusable_cached_binary_falls_through_to_the_download(self) -> None:
         """`exists()` is too weak for a path about to be handed to exec.
 
-        A directory and a file truncated to zero both satisfy it, and exec_process then
-        fails and exits instead of falling back to the download that would have fixed it --
-        the same criteria the launchers apply before any envy binary exists to ask.
+        A directory, a file truncated to zero and one without its exec bit all satisfy it,
+        types beside them or not; exec then fails where the download would have worked.
         """
-        for label in ("directory", "empty-executable"):
-            with self.subTest(unusable=label):
+        variants = [("directory", False), ("empty-executable", True)]
+        if sys.platform != "win32":
+            variants.append(("not-executable", True))
+        for label, types in variants:
+            with self.subTest(unusable=label, types=types):
                 shutil.rmtree(self._cache_dir, ignore_errors=True)
                 self._setup_reexec_project("1.2.3")
 
@@ -292,14 +295,93 @@ class TestReexecDownload(_ReexecTestBase):
                 cached.parent.mkdir(parents=True, exist_ok=True)
                 if label == "directory":
                     cached.mkdir()
-                else:
+                elif label == "empty-executable":
                     cached.write_bytes(b"")
                     if sys.platform != "win32":
                         cached.chmod(cached.stat().st_mode | stat.S_IXUSR)
+                else:
+                    shutil.copy2(self._envy, cached)
+                    cached.chmod(0o644)
+                if types:
+                    (cached.parent / "envy.lua").write_bytes(b"")
 
                 env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
                 result = self._run_envy(["install"], cwd=self._project, env=env)
                 self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+
+
+class TestReexecDownloadCleanup(_ReexecTestBase):
+    """A download installs itself before it runs; its temp dir never outlives the run."""
+
+    def _tmp_env(self) -> tuple[Path, dict[str, str]]:
+        tmp = self.make_temp_dir("tmp")
+        tmp_vars = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
+        return tmp, self._get_env(ENVY_TEST_SELF_VERSION="9.9.9", **tmp_vars)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_the_download_installs_itself_and_the_cache_copy_runs(self) -> None:
+        """A stand-in installs itself as 1.2.3 when asked, else names the path it ran from."""
+        stand_in = self.make_temp_dir("stand-in") / _BINARY_NAME
+        stand_in.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in *"cache --self-deploy"*)\n'
+            '  echo "$*" > "$ENVY_CACHE_ROOT/pass-argv"; d="$ENVY_CACHE_ROOT/envy/1.2.3"\n'
+            '  mkdir -p "$d" && cp "$0" "$d/envy" && : > "$d/envy.lua"; exit ;;\n'
+            "esac\n"
+            'echo "RAN-FROM $0" >&2\n'
+        )
+        stand_in.chmod(0o755)
+        self._setup_reexec_project("1.2.3", binary=stand_in)
+        tmp, env = self._tmp_env()
+
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn(f"RAN-FROM {self._cached_binary_path('1.2.3')}", result.stderr)
+        self.assertEqual([], list(tmp.iterdir()))
+        self.assertIn(f"--project {self._project}", (self._cache_dir / "pass-argv").read_text())
+
+        shutil.rmtree(self._releases_dir)  # the next run must not need the mirror
+        again = self._run_envy(["install"], cwd=self._project, env=env)
+        self.assertEqual(0, again.returncode, f"stderr: {again.stderr}")
+
+    def test_a_download_that_cannot_land_runs_and_keeps_only_itself(self) -> None:
+        """This build installs itself as its own version, never as the pinned 1.2.3."""
+        for sums in (None, "good"):
+            with self.subTest(sums=sums):
+                self._setup_reexec_project("1.2.3", sums=sums)
+                tmp, env = self._tmp_env()
+
+                result = self._run_envy(["install"], cwd=self._project, env=env)
+
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                (download,) = tmp.iterdir()
+                self.assertEqual([_BINARY_NAME], [p.name for p in download.iterdir()])
+                self.assertFalse(self._cached_binary_path("1.2.3").exists())
+
+    def test_a_garbage_download_fails_cleanly_and_caches_nothing(self) -> None:
+        garbage = self.make_temp_dir("garbage") / _BINARY_NAME
+        garbage.write_bytes(b"\0not an executable\0" * 64)
+        garbage.chmod(0o755)
+        self._setup_reexec_project("1.2.3", binary=garbage)
+
+        result = self._run_envy(["install"], cwd=self._project, env=self._tmp_env()[1])
+
+        self.assertEqual(1, result.returncode, f"stderr: {result.stderr}")  # not an abort
+        self.assertFalse(self._cached_binary_path("1.2.3").exists())
+
+    def test_a_failed_download_leaves_no_temp(self) -> None:
+        for label in ("tampered", "unpublished"):
+            with self.subTest(label=label):
+                self._setup_reexec_project("1.2.3", sums="wrong" if label == "tampered" else None)
+                if label == "unpublished":
+                    shutil.rmtree(self._releases_dir / "v1.2.3")
+                tmp, env = self._tmp_env()
+
+                result = self._run_envy(["install"], cwd=self._project, env=env)
+
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual([], list(tmp.iterdir()))
 
 
 class TestReexecAttestation(_ReexecTestBase):
@@ -369,13 +451,11 @@ class TestReexecProductRun(_ReexecTestBase):
     def _publish_stand_in(self) -> None:
         """The pinned "envy": marks stderr, then runs this build. The marker proves the
         re-exec, not log text an exec may drop."""
-        self._setup_reexec_project("1.2.3")
         stand_in = self._temp_dir / "stand-in" / _BINARY_NAME
         stand_in.parent.mkdir()
         stand_in.write_text(f'#!/bin/sh\necho REEXEC-MARKER >&2\nexec "{self._envy}" "$@"\n')
         stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
-        archive = self._releases_dir / "v1.2.3" / f"envy-{_OS_NAME}-{_ARCH}{_EXT}"
-        _create_envy_archive(archive, stand_in)
+        self._setup_reexec_project("1.2.3", binary=stand_in)
 
     def test_run_activate_reexecs_even_when_the_activation_is_current(self) -> None:
         """Reusing the caller's activation must not skip the version pin."""

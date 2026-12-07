@@ -62,7 +62,8 @@ std::optional<cache_mode> mode_being_set(cli_args::cmd_cfg_t const &cfg) {
     case cmd_cache::cfg::action::SET_SHARED: return cache_mode::SHARED;
     case cmd_cache::cfg::action::REPORT:
     case cmd_cache::cfg::action::PRINT_ROOT:
-    case cmd_cache::cfg::action::PRINT_USER_WIDE_ROOT: break;
+    case cmd_cache::cfg::action::PRINT_USER_WIDE_ROOT:
+    case cmd_cache::cfg::action::SELF_DEPLOY: break;
   }
   return std::nullopt;
 }
