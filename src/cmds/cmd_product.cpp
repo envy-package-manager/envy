@@ -283,11 +283,10 @@ exec_request plan_run(cmd_product::cfg const &cfg,
   eng.resolve_graph(
       engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
   if (!at) { deploy_refresh(eng, *m); }  // under a phase, its command already did
-  auto plan{ at ? plan_phase_tool(eng, *at, cfg.product_name)
-                : plan_tool(eng,
-                            *m,
-                            install_provider(eng, cfg.product_name),
-                            cfg.product_name) };
+  auto plan{
+    at ? plan_phase_tool(eng, *at, cfg.product_name)
+       : plan_tool(eng, *m, install_provider(eng, cfg.product_name), cfg.product_name)
+  };
   for (auto const &arg : cfg.args) {  // main's argv is the native encoding
     plan.argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
   }

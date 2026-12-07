@@ -738,14 +738,15 @@ std::vector<std::string> product_phase_argv(pkg *p,
                                             std::string &program) {
   std::string const what{ p->cfg->identity + " during " +
                           std::string{ pkg_phase_name(phase) } };
-  return phase_argv_unresolved(p,
-                               product_authorize(p, phase, name, what, false).provider,
-                               name,
-                               phase,
-                               state_root,
-                               nullptr,
-                               [](pkg *q) { return pkg_predicted_path(q); },
-                               program);
+  return phase_argv_unresolved(
+      p,
+      product_authorize(p, phase, name, what, false).provider,
+      name,
+      phase,
+      state_root,
+      nullptr,
+      [](pkg *q) { return pkg_predicted_path(q); },
+      program);
 }
 
 std::filesystem::path product_payload_dir(pkg *consumer, pkg *provider) {
