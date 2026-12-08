@@ -18,6 +18,7 @@ struct reexec_request {
   // Parent-side flags the child must not see: an option consumed to choose *which* envy
   // runs means nothing to that envy, and a release predating it rejects it outright.
   std::vector<std::string> drop_options;
+  std::filesystem::path download;  // temp dir `binary` runs from; removed if exec fails
 };
 
 // Called by manifest-aware commands after discovering metadata.

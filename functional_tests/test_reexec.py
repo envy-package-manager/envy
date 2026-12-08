@@ -414,6 +414,20 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         self.assertFalse(self._cached_binary_path("1.2.3").exists())
         self.assertEqual([], list(tmp.iterdir()), "a download that cannot run stays behind")
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_a_download_whose_exec_fails_is_removed(self) -> None:
+        """Some libcs report a failed spawn only as exit 127, so the exec cleans up too."""
+        stand_in = self.make_temp_dir("stand-in") / _BINARY_NAME
+        stand_in.write_text('#!/bin/sh\nprintf "\\0garbage" > "$0"\nexit 127\n')
+        stand_in.chmod(0o755)
+        self._setup_reexec_project("1.2.3", binary=stand_in)
+        tmp, env = self._tmp_env()
+
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+
+        self.assertEqual(1, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual([], list(tmp.iterdir()))
+
     def test_a_failed_download_leaves_no_temp(self) -> None:
         for label in ("tampered", "unpublished"):
             with self.subTest(label=label):

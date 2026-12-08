@@ -76,8 +76,8 @@ std::vector<std::string> build_child_env() {
   return result;
 }
 
-// The launchers' install pass, into the root this run resolved. Its exit status is moot,
-// since the caller checks the cache; a download that cannot even start throws.
+// The launchers' install pass, into the root this run resolved. Best effort: the caller
+// checks the cache, and a download that cannot start fails again, for good, at exec.
 void run_install_pass(std::filesystem::path const &binary,
                       std::filesystem::path const &root) {
   std::vector<std::string> args{ binary.string(),
@@ -88,7 +88,9 @@ void run_install_pass(std::filesystem::path const &binary,
   std::vector<char *> argv;
   for (auto &a : args) { argv.push_back(a.data()); }
   argv.push_back(nullptr);
-  platform::run_process_quiet(binary, argv.data(), build_child_env());
+  try {
+    platform::run_process_quiet(binary, argv.data(), build_child_env());
+  } catch (std::exception const &) {}  // some libcs report this only as exit 127 anyway
 }
 
 }  // namespace
@@ -141,7 +143,14 @@ int reexec_exec(reexec_request const &request, char **argv) {
   tui::interactive_mode_guard const terminal_handoff;
   termination_restore_inherited();  // else the child records envy's SIGPIPE as inherited
 
-  return platform::exec_process(request.binary, child_argv.data(), build_child_env());
+  try {
+    return platform::exec_process(request.binary, child_argv.data(), build_child_env());
+  } catch (std::exception const &) {
+    if (!request.download.empty()) {  // a download that cannot run is nobody's to keep
+      static_cast<void>(platform::remove_all_with_retry(request.download));
+    }
+    throw;
+  }
 }
 
 std::string_view reexec_self_version() { return get_self_version(); }
@@ -313,7 +322,7 @@ void reexec_if_needed(envy_meta const &meta,
     throw reexec_request{ std::move(*installed), std::move(drop_options) };
   }
   download.release();  // didn't land (unwritable cache, older release): run from here
-  throw reexec_request{ binary_path, std::move(drop_options) };
+  throw reexec_request{ binary_path, std::move(drop_options), tmp_dir };
 }
 
 }  // namespace envy
