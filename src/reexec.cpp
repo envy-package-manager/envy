@@ -80,9 +80,11 @@ std::vector<std::string> build_child_env() {
 // since the caller checks the cache; a download that cannot even start throws.
 void run_install_pass(std::filesystem::path const &binary,
                       std::filesystem::path const &root) {
-  std::vector<std::string> args{
-    binary.string(), "--cache-root", root.string(), "cache", "--self-deploy"
-  };
+  std::vector<std::string> args{ binary.string(),
+                                 "--cache-root",
+                                 root.string(),
+                                 "cache",
+                                 "--self-deploy" };
   std::vector<char *> argv;
   for (auto &a : args) { argv.push_back(a.data()); }
   argv.push_back(nullptr);
