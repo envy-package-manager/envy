@@ -323,6 +323,7 @@ class TestCacheSelfDeploy(EnvyTestCase):
         version_dir = self.cache_root / "envy" / test_config.get_envy_version()
         self.assertTrue((version_dir / self.envy.name).is_file())
         self.assertTrue((version_dir / "envy.lua").is_file(), "types are half the install")
+        self.assertFalse((self.cache_root / "shell").exists(), "hooks are the command's job")
 
     def test_fails_naming_the_root_when_nothing_landed(self):
         blocker = self.make_temp_dir("blocker") / "a-file"

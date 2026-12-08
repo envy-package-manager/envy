@@ -341,14 +341,14 @@ chmod +x "$ENVY_TMP_DIR/envy"
 for ENVY_ARG in "$@"; do
     case "$ENVY_ARG" in
         --) break ;;
-        --local|--shared|--cache-root|--cache-root=*|--project|--project=*)
+        --local|--local=*|--shared|--shared=*|--cache-root|--cache-root=*|--project|--project=*)
             exec "$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" "$@" ;;
     esac
 done
 
-# Install pass: the download deploys itself and the cache copy runs. If nothing landed (an
-# unwritable cache, a release predating the flag), the download runs from TMPDIR.
-"$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" cache --self-deploy >/dev/null 2>&1 || true
+# Install pass: the download deploys itself here and the cache copy runs. If nothing landed
+# (an unwritable cache, a release predating the flag), the download runs from TMPDIR.
+"$ENVY_TMP_DIR/envy" --cache-root "$ENVY_CACHE" cache --self-deploy >/dev/null 2>&1 || true
 ENVY_BIN="$ENVY_CACHE/envy/$ENVY_VERSION/envy"
 if usable_envy "$ENVY_BIN"; then rm -rf "$ENVY_TMP_DIR" || true
 else ENVY_BIN="$ENVY_TMP_DIR/envy"; fi

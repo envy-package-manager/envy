@@ -44,8 +44,9 @@ int main(int argc, char *argv[]) {
     if (!args.cmd_cfg.has_value()) { return EXIT_FAILURE; }
 
     try {
-      auto const target{ envy::deploy_target(args) };
-      envy::self_deploy::ensure(target.root, target.mode);
+      if (auto const target{ envy::deploy_target(args) }) {
+        envy::self_deploy::ensure(target->root, target->mode);
+      }
 
       auto cmd{ envy::visit(
           [&args](auto const &cfg) { return envy::cmd::create(cfg, args.cache_root); },

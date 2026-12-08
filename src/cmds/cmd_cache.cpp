@@ -3,6 +3,7 @@
 #include "cache.h"
 #include "manifest.h"
 #include "platform.h"
+#include "self_deploy.h"
 #include "tui.h"
 #include "util.h"
 
@@ -198,8 +199,8 @@ void cmd_cache::execute() {
     return;
   }
 
-  if (cfg_.act == cfg::action::SELF_DEPLOY) {  // main() deployed here; did it land?
-    if (!cache{ root }.envy_installed(ENVY_VERSION_STR)) {
+  if (cfg_.act == cfg::action::SELF_DEPLOY) {
+    if (!self_deploy::install(root)) {
       throw_runtime_error(
           { "cache: envy " ENVY_VERSION_STR " is not installed in ", root });
     }

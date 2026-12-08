@@ -78,7 +78,12 @@ std::optional<std::filesystem::path> project_anchor(cli_args::cmd_cfg_t const &c
   return dir;
 }
 
-cache_root_resolution deploy_target(cli_args const &args) {
+std::optional<cache_root_resolution> deploy_target(cli_args const &args) {
+  if (args.cmd_cfg) {
+    auto const *cc{ std::get_if<cmd_cache::cfg>(&*args.cmd_cfg) };
+    if (cc && cc->act == cmd_cache::cfg::action::SELF_DEPLOY) { return std::nullopt; }
+  }
+
   // Silent on failure, and deliberately so: both discovery and directive parsing throw,
   // and this runs for every command, including ones that never load a manifest. Letting
   // either escape meant one bad directive in an ancestor broke `envy --version`, and

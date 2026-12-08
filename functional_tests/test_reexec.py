@@ -319,19 +319,17 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         return tmp, self._get_env(ENVY_TEST_SELF_VERSION="9.9.9", **tmp_vars)
 
     def _self_installing_stand_in(self) -> Path:
-        """Asked to self-deploy, installs itself as 1.2.3 where its pass points, refusing a
-        missing --project as envy does; otherwise names the path it ran from."""
+        """Asked to self-deploy, installs itself as 1.2.3 under the --cache-root its pass
+        names (and nowhere else); otherwise names the path it ran from."""
         stand_in = self.make_temp_dir("stand-in") / _BINARY_NAME
         stand_in.write_text(
             "#!/bin/sh\n"
             'case "$*" in *"cache --self-deploy"*) ;; *) echo "RAN-FROM $0" >&2; exit ;; esac\n'
-            'self="$0"; cr=""; pr=""\n'
-            'while [ $# -gt 0 ]; do case "$1" in\n'
-            '  --cache-root) cr="$2"; shift ;;\n'
-            '  --project) [ -d "$2" ] || exit 2; pr="$2" ;;\n'
-            "esac; shift; done\n"
-            'd="${cr:-$pr/local-cache}/envy/1.2.3"\n'
-            'mkdir -p "$d" && cp "$self" "$d/envy" && : > "$d/envy.lua"\n'
+            'self="$0"; cr=""\n'
+            'while [ $# -gt 0 ]; do case "$1" in --cache-root) cr="$2"; shift ;; esac; shift; done\n'
+            '[ -n "$cr" ] || exit 2\n'
+            'mkdir -p "$cr/envy/1.2.3" && cp "$self" "$cr/envy/1.2.3/envy" &&\n'
+            '  : > "$cr/envy/1.2.3/envy.lua"\n'
         )
         stand_in.chmod(0o755)
         return stand_in

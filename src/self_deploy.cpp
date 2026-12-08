@@ -85,6 +85,17 @@ bool copy_binary(path const &src, path const &dst) {
   return true;
 }
 
+// This binary and its types into `c`, `latest` bumped; false (warned) if the copy failed.
+bool deploy(cache &c) {
+  auto result{ c.ensure_envy(ENVY_VERSION_STR) };
+  if (!result.already_cached) {
+    if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
+    util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
+  }
+  update_latest_if_newer(result.envy_dir.parent_path(), ENVY_VERSION_STR);
+  return true;
+}
+
 }  // namespace
 
 std::unique_ptr<cache> self_deploy::ensure(path const &root, cache_mode mode) {
@@ -105,22 +116,20 @@ std::unique_ptr<cache> self_deploy::ensure(path const &root, cache_mode mode) {
   if (!first) { return c; }
 
   try {
-    auto result{ c->ensure_envy(ENVY_VERSION_STR) };
-
-    if (!result.already_cached) {
-      if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return c; }
-
-      util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
-    }
-
-    update_latest_if_newer(result.envy_dir.parent_path(), ENVY_VERSION_STR);
-
     // A copy here is never the one the profile sources, and writing the user-wide tree
     // instead would break the promise a local cache makes. So neither; `envy shell` says.
-    if (mode != cache_mode::LOCAL) { shell_hooks::ensure(c->root()); }
+    if (deploy(*c) && mode != cache_mode::LOCAL) { shell_hooks::ensure(c->root()); }
   } catch (std::exception const &e) { tui::warn("self-deploy: failed: %s", e.what()); }
 
   return c;
+}
+
+bool self_deploy::install(path const &root) {
+  cache c{ root };
+  try {
+    deploy(c);
+  } catch (std::exception const &e) { tui::warn("self-deploy: failed: %s", e.what()); }
+  return c.envy_installed(ENVY_VERSION_STR).has_value();
 }
 
 }  // namespace envy

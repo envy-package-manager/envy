@@ -901,32 +901,52 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertFalse((project / "out").exists())
 
-    def test_leaving_a_local_cache_installs_nothing_there(self) -> None:
-        """A global flag ahead of `cache` must not hide the switch from the launcher."""
-        version = test_config.get_envy_version()
-        project, script = self._local_cache_project("leave-local", version=version)
+    def _leave_local_cache(self, args: list[str]) -> None:
+        project, script = self._local_cache_project("leave-local", test_config.get_envy_version())
 
-        result = self._run_local(script, ["-q", "cache", "--shared"])
+        result = self._run_local(script, args)
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertFalse((project / "out").exists(), "the abandoned tree got a binary")
 
-    def test_leaving_the_shared_cache_installs_nothing_there(self) -> None:
-        version = test_config.get_envy_version()
-        project = self._temp_dir / "leave-shared"
+    def test_leaving_a_local_cache_installs_nothing_there(self) -> None:
+        self._leave_local_cache(["-q", "cache", "--shared"])  # a global flag ahead of `cache`
+
+    def test_leaving_a_local_cache_by_a_valued_flag_installs_nothing_there(self) -> None:
+        self._leave_local_cache(["cache", "--shared=true"])
+
+    def _shared_project(self, name: str, version: str) -> Path:
+        """A project on the user-wide cache, and its launcher."""
+        project = self._temp_dir / name
         (project / "tools").mkdir(parents=True)
         self._write_verbatim(
             project / "envy.lua",
             f'-- @envy version "{version}"\n-- @envy bin "tools"\nPACKAGES = {{}}\n',
         )
-        script = self._stamp_bootstrap(
+        return self._stamp_bootstrap(
             project / "tools" / ("envy.bat" if sys.platform == "win32" else "envy"), version
         )
+
+    def test_leaving_the_shared_cache_installs_nothing_there(self) -> None:
+        version = test_config.get_envy_version()
+        script = self._shared_project("leave-shared", version)
 
         result = self._run_local(script, ["--verbose", "cache", "--local"])
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertFalse((self._sandbox_user_wide_root() / "envy" / version).exists())
+
+    def test_a_cold_bootstrap_keeps_the_hook_restart_notice(self) -> None:
+        """The pass leaves hooks to the command, which tells the user to restart."""
+        script = self._shared_project("hooks", test_config.get_envy_version())
+        hook = self._sandbox_user_wide_root() / "shell" / "hook.zsh"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("stale\n")
+
+        result = self._run_local(script, ["version"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn("restart your shell", result.stderr)
 
     def test_bootstrap_relative_cache_anchors_to_manifest(self) -> None:
         """A relative cache directive resolves against the manifest, not the caller's cwd.
