@@ -318,20 +318,27 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         tmp_vars = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
         return tmp, self._get_env(ENVY_TEST_SELF_VERSION="9.9.9", **tmp_vars)
 
-    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
-    def test_the_download_installs_itself_and_the_cache_copy_runs(self) -> None:
-        """A stand-in installs itself as 1.2.3 when asked, else names the path it ran from."""
+    def _self_installing_stand_in(self) -> Path:
+        """Asked to self-deploy, installs itself as 1.2.3 where its pass points, refusing a
+        missing --project as envy does; otherwise names the path it ran from."""
         stand_in = self.make_temp_dir("stand-in") / _BINARY_NAME
         stand_in.write_text(
             "#!/bin/sh\n"
-            'case "$*" in *"cache --self-deploy"*)\n'
-            '  echo "$*" > "$ENVY_CACHE_ROOT/pass-argv"; d="$ENVY_CACHE_ROOT/envy/1.2.3"\n'
-            '  mkdir -p "$d" && cp "$0" "$d/envy" && : > "$d/envy.lua"; exit ;;\n'
-            "esac\n"
-            'echo "RAN-FROM $0" >&2\n'
+            'case "$*" in *"cache --self-deploy"*) ;; *) echo "RAN-FROM $0" >&2; exit ;; esac\n'
+            'self="$0"; cr=""; pr=""\n'
+            'while [ $# -gt 0 ]; do case "$1" in\n'
+            '  --cache-root) cr="$2"; shift ;;\n'
+            '  --project) [ -d "$2" ] || exit 2; pr="$2" ;;\n'
+            "esac; shift; done\n"
+            'd="${cr:-$pr/local-cache}/envy/1.2.3"\n'
+            'mkdir -p "$d" && cp "$self" "$d/envy" && : > "$d/envy.lua"\n'
         )
         stand_in.chmod(0o755)
-        self._setup_reexec_project("1.2.3", binary=stand_in)
+        return stand_in
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_the_download_installs_itself_and_the_cache_copy_runs(self) -> None:
+        self._setup_reexec_project("1.2.3", binary=self._self_installing_stand_in())
         tmp, env = self._tmp_env()
 
         result = self._run_envy(["install"], cwd=self._project, env=env)
@@ -339,11 +346,47 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn(f"RAN-FROM {self._cached_binary_path('1.2.3')}", result.stderr)
         self.assertEqual([], list(tmp.iterdir()))
-        self.assertIn(f"--project {self._project}", (self._cache_dir / "pass-argv").read_text())
 
         shutil.rmtree(self._releases_dir)  # the next run must not need the mirror
         again = self._run_envy(["install"], cwd=self._project, env=env)
         self.assertEqual(0, again.returncode, f"stderr: {again.stderr}")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_a_local_project_installs_the_download_into_its_own_tree(self) -> None:
+        self._setup_reexec_project("1.2.3", binary=self._self_installing_stand_in())
+        manifest = self._project / "envy.lua"
+        manifest.write_text('-- @envy cache-local "local-cache"\n' + manifest.read_text())
+        tmp, env = self._tmp_env()
+        env = test_config.sandbox_home_env(self._temp_dir / "home", env)
+
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        local = self._project / "local-cache" / "envy" / "1.2.3" / _BINARY_NAME
+        self.assertIn(f"RAN-FROM {local}", result.stderr)
+        self.assertEqual([], list(tmp.iterdir()))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_init_into_a_new_directory_installs_the_download(self) -> None:
+        """The target does not exist yet, so it cannot anchor the pass."""
+        release_dir = self._releases_dir / "v1.2.3"
+        release_dir.mkdir(parents=True)
+        _create_envy_archive(
+            release_dir / f"envy-{_OS_NAME}-{_ARCH}{_EXT}", self._self_installing_stand_in()
+        )
+        tmp, env = self._tmp_env()
+        env["ENVY_MIRROR"] = f"file://{self._releases_dir}"
+        target = self._temp_dir / "fresh"
+
+        result = self._run_envy(
+            ["init", target, target / "tools", "--envy-version", "1.2.3",
+             "--platform", test_config.HOST_PLATFORMS],
+            env=env,
+        )
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn(f"RAN-FROM {self._cached_binary_path('1.2.3')}", result.stderr)
+        self.assertEqual([], list(tmp.iterdir()))
 
     def test_a_download_that_cannot_land_runs_and_keeps_only_itself(self) -> None:
         """This build installs itself as its own version, never as the pinned 1.2.3."""
@@ -365,10 +408,13 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         garbage.chmod(0o755)
         self._setup_reexec_project("1.2.3", binary=garbage)
 
-        result = self._run_envy(["install"], cwd=self._project, env=self._tmp_env()[1])
+        tmp, env = self._tmp_env()
+
+        result = self._run_envy(["install"], cwd=self._project, env=env)
 
         self.assertEqual(1, result.returncode, f"stderr: {result.stderr}")  # not an abort
         self.assertFalse(self._cached_binary_path("1.2.3").exists())
+        self.assertEqual([], list(tmp.iterdir()), "a download that cannot run stays behind")
 
     def test_a_failed_download_leaves_no_temp(self) -> None:
         for label in ("tampered", "unpublished"):

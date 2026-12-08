@@ -76,19 +76,17 @@ std::vector<std::string> build_child_env() {
   return result;
 }
 
-// The launchers' install pass: the download deploys itself into this run's cache. Best
-// effort; the caller checks the cache either way.
+// The launchers' install pass; best effort, the caller checks the cache. A shared root is
+// named outright, a local one by its project so the download deploys as LOCAL (no hooks).
 void run_install_pass(std::filesystem::path const &binary,
                       cache_root_resolution const &resolved,
                       std::filesystem::path const &manifest_dir) {
-  std::vector<std::string> args{ binary.string() };
-  if (resolved.tier == cache_root_tier::CLI_OVERRIDE) {  // a --cache-root isn't in the env
-    args.insert(args.end(), { "--cache-root", resolved.root.string() });
-  }
-  if (!manifest_dir.empty()) {
-    args.insert(args.end(), { "--project", manifest_dir.string() });
-  }
-  args.insert(args.end(), { "cache", "--self-deploy" });
+  bool const local{ resolved.mode == cache_mode::LOCAL };
+  std::vector<std::string> args{ binary.string(),
+                                 local ? "--project" : "--cache-root",
+                                 (local ? manifest_dir : resolved.root).string(),
+                                 "cache",
+                                 "--self-deploy" };
 
   std::vector<char *> argv;
   for (auto &a : args) { argv.push_back(a.data()); }
@@ -150,7 +148,14 @@ int reexec_exec(reexec_request const &request, char **argv) {
   tui::interactive_mode_guard const terminal_handoff;
   termination_restore_inherited();  // else the child records envy's SIGPIPE as inherited
 
-  return platform::exec_process(request.binary, child_argv.data(), build_child_env());
+  try {
+    return platform::exec_process(request.binary, child_argv.data(), build_child_env());
+  } catch (std::exception const &) {
+    if (!request.download.empty()) {  // nothing else would ever remove it
+      static_cast<void>(platform::remove_all_with_retry(request.download));
+    }
+    throw;
+  }
 }
 
 std::string_view reexec_self_version() { return get_self_version(); }
@@ -322,7 +327,7 @@ void reexec_if_needed(envy_meta const &meta,
     throw reexec_request{ std::move(*installed), std::move(drop_options) };
   }
   download.release();  // didn't land (unwritable cache, older release): run from here
-  throw reexec_request{ binary_path, std::move(drop_options) };
+  throw reexec_request{ binary_path, std::move(drop_options), tmp_dir };
 }
 
 }  // namespace envy

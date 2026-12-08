@@ -878,6 +878,29 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertTrue(local.is_file())
         self.assertFalse((self._sandbox_user_wide_root() / "envy").exists())
 
+    def test_a_cache_root_override_never_gets_the_launchers_install(self) -> None:
+        """The command deploys into --cache-root; the launcher's own tree is not asked for."""
+        bootstrap = self._setup_test_project("simple.lua")
+        self._pin_served_version(bootstrap)
+        other = self._temp_dir / "other-cache"
+
+        result = self._run_bootstrap(bootstrap, ["--cache-root", str(other), "version"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertFalse((self._temp_dir / "cache" / "envy").exists())
+
+    def test_another_project_never_gets_this_launchers_install(self) -> None:
+        version = test_config.get_envy_version()
+        project, script = self._local_cache_project("this-one", version=version)
+        other = self._temp_dir / "other"
+        other.mkdir()
+        self._write_verbatim(other / "envy.lua", "PACKAGES = {}\n")
+
+        result = self._run_local(script, [f"--project={other}", "cache", "--root"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertFalse((project / "out").exists())
+
     def test_leaving_a_local_cache_installs_nothing_there(self) -> None:
         """A global flag ahead of `cache` must not hide the switch from the launcher."""
         version = test_config.get_envy_version()

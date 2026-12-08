@@ -372,12 +372,14 @@ del "!ENVY_TEMP_ZIP!" 2>nul
 del "!ENVY_TEMP_DIR!\SHA256SUMS" 2>nul
 REM tar succeeds on an empty archive; without this, :run reports a missing path instead.
 if not exist "!ENVY_TEMP_DIR!\envy.exe" (echo ERROR: archive from !ENVY_URL! contained no envy binary >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & exit /b 1)
-REM `cache --local|--shared` (no other command takes either) deploys into the tree it
-REM switches to; a pass would fill the one being left, so it alone runs from TEMP.
+REM These name a tree other than this launcher's (--local and --shared only `cache` takes),
+REM so a pass here would fill the wrong one: such a command runs from TEMP.
 set "ENVY_BIN=!ENVY_TEMP_DIR!\envy.exe"
 for %%A in ("%~1" "%~2" "%~3" "%~4" "%~5" "%~6" "%~7" "%~8" "%~9") do (
     if "%%~A"=="--local" goto :run
     if "%%~A"=="--shared" goto :run
+    if "%%~A"=="--cache-root" goto :run
+    if "%%~A"=="--project" goto :run
 )
 REM Install pass: the download deploys itself and the cache copy runs. If nothing landed (an
 REM unwritable cache, a release predating the flag), the download runs from TEMP.
