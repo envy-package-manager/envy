@@ -49,8 +49,8 @@ std::string_view envy_release_strip_trailing_slashes(std::string_view s) {
 std::string envy_release_mirror(char const *env_mirror,
                                 std::optional<std::string> const &manifest_mirror) {
   std::string_view const m{ env_mirror && *env_mirror ? env_mirror
-                            : manifest_mirror          ? *manifest_mirror
-                                                       : kEnvyReleaseDownloadUrl };
+                            : manifest_mirror         ? *manifest_mirror
+                                                      : kEnvyReleaseDownloadUrl };
   return std::string{ envy_release_strip_trailing_slashes(m) };
 }
 

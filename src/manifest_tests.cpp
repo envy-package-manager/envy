@@ -246,10 +246,10 @@ TEST_CASE("parse_envy_meta rejects a repeated directive") {
 TEST_CASE("parse_envy_meta rejects a comment starting @envy that is not a directive") {
   for (char const *line : { "--@envy version \"1.2.3\"",     // bat reads no such line
                             "-- @envy version\"1.2.3\"",     // nor this
-                            "-- @envy version 1.2.3",         // unquoted
-                            "-- @envy version \"1.2.3",       // unclosed
-                            "-- @envy Version \"1.2.3\"",     // hooks match keys exactly
-                            "-- @envy cache_local \"out\"",   // '_' is not a key byte
+                            "-- @envy version 1.2.3",        // unquoted
+                            "-- @envy version \"1.2.3",      // unclosed
+                            "-- @envy Version \"1.2.3\"",    // hooks match keys exactly
+                            "-- @envy cache_local \"out\"",  // '_' is not a key byte
                             "-- @envy",
                             "-- @envyish \"x\"" }) {
     CAPTURE(line);
@@ -264,8 +264,14 @@ TEST_CASE("parse_envy_meta rejects a comment starting @envy that is not a direct
 TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
   // Padding: bash trimmed it, envy kept it. Empty: launchers read "unset", envy "".
   // Non-ASCII: envy.bat reads the console codepage. '!': delayed expansion eats it.
-  for (char const *value : { " 1.2.3", "1.2.3 ", "\t1.2.3", "", "out/caf\xc3\xa9",
-                             "out/a!b", "out/a\tb", "out/a\x7f" }) {
+  for (char const *value : { " 1.2.3",
+                             "1.2.3 ",
+                             "\t1.2.3",
+                             "",
+                             "out/caf\xc3\xa9",
+                             "out/a!b",
+                             "out/a\tb",
+                             "out/a\x7f" }) {
     CAPTURE(value);
     CHECK_THROWS_WITH_AS(
         envy::parse_envy_meta(std::string{ "-- @envy cache-local \"" } + value + "\"\n"),
