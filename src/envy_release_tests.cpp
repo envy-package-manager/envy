@@ -6,6 +6,7 @@
 // doctest stringifies a failing CHECK's operands via operator<<. MSVC defines the
 // string_view overload in <string_view> but only forward-declares basic_ostream there, so
 // a string_view operand needs the complete type or instantiation fails.
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -86,12 +87,13 @@ TEST_CASE("envy_release_version_is_valid: normal version") {
   CHECK(envy::envy_release_version_is_valid("1.2.3"));
 }
 
-TEST_CASE("envy_release_version_is_valid: version with pre-release suffix") {
-  CHECK(envy::envy_release_version_is_valid("1.2.3-beta.1"));
-}
-
-TEST_CASE("envy_release_version_is_valid: version with underscore") {
-  CHECK(envy::envy_release_version_is_valid("1_2_3"));
+TEST_CASE("envy_release_version_is_valid: only MAJOR.MINOR.PATCH, as the launchers test") {
+  // One shape for every reader: the launchers' regex is ^[0-9]+\.[0-9]+\.[0-9]+$ (#448).
+  for (char const *v : { "1.2.3-beta.1", "1_2_3", "1.2", "1.2.3.4", "v1.2.3", ".1.2" }) {
+    CAPTURE(v);
+    CHECK_FALSE(envy::envy_release_version_is_valid(v));
+  }
+  CHECK(envy::envy_release_version_is_valid("0.10.0"));
 }
 
 TEST_CASE("envy_release_version_is_valid: empty string rejected") {
@@ -107,10 +109,8 @@ TEST_CASE("envy_release_version_is_valid: bare '.' and '..' rejected") {
   // '<cache>/envy/../envy' exists, so the re-exec fast path would try to exec it.
   CHECK_FALSE(envy::envy_release_version_is_valid("."));
   CHECK_FALSE(envy::envy_release_version_is_valid(".."));
-  // Only the whole component is special; a dot-led version is still a version.
-  CHECK(envy::envy_release_version_is_valid("..1"));
-  CHECK(envy::envy_release_version_is_valid("1.."));
-  CHECK(envy::envy_release_version_is_valid("..."));
+  CHECK_FALSE(envy::envy_release_version_is_valid("..1"));
+  CHECK_FALSE(envy::envy_release_version_is_valid("..."));
 }
 
 TEST_CASE("envy_release_version_is_valid: slash rejected") {
@@ -134,6 +134,28 @@ TEST_CASE("envy_release_version_is_valid: non-ASCII rejected regardless of local
 
 TEST_CASE("envy_release_version_is_valid: null byte rejected") {
   CHECK_FALSE(envy::envy_release_version_is_valid(std::string_view{ "1.2\0.3", 6 }));
+}
+
+// --- envy_release_mirror ---
+
+TEST_CASE("envy_release_mirror: ENVY_MIRROR, then @envy mirror, then upstream") {
+  std::optional<std::string> const manifest{ "https://corp/envy" };
+  CHECK(envy::envy_release_mirror("https://env/envy", manifest) == "https://env/envy");
+  CHECK(envy::envy_release_mirror(nullptr, manifest) == "https://corp/envy");
+  CHECK(envy::envy_release_mirror(nullptr, std::nullopt) == envy::kEnvyReleaseDownloadUrl);
+}
+
+TEST_CASE("envy_release_mirror: an empty ENVY_MIRROR is unset, as in the launchers") {
+  // Re-exec used to download from "/v1.2.3/..." (#448).
+  CHECK(envy::envy_release_mirror("", std::optional<std::string>{ "s3://b/r" }) ==
+        "s3://b/r");
+}
+
+TEST_CASE("envy_release_mirror: trailing slashes go, as in the launchers") {
+  // s3://b/r//v1.2.3 is a distinct key that does not exist.
+  CHECK(envy::envy_release_mirror("s3://b/r//", std::nullopt) == "s3://b/r");
+  CHECK(envy::envy_release_mirror(nullptr, std::optional<std::string>{ "https://x/" }) ==
+        "https://x");
 }
 
 // --- envy_release_archive_ext / envy_release_archive_name ---

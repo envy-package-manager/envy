@@ -38,12 +38,11 @@ _ROOT_FALSE_AFTER_PREAMBLE = (
 # preamble is the directory the hook has to put on PATH.
 _BIN_AFTER_PREAMBLE = _HEADER_PREAMBLE + '\n\t-- @envy bin "tools"\nPACKAGES = {}\n'
 
-# `bin` twice in one header. parse_envy_meta assigns per match, so the last wins, and the
-# launchers' read loops overwrite the same way. Both directories exist in the fixture, so a
-# hook that stops at the first hit puts a real directory on PATH -- just not the one the
-# binary deploys into. Shared across the four classes because all four used to do exactly
-# that.
-_BIN_REPEATED_LAST_WINS = '-- @envy bin "stale"\n-- @envy bin "tools"\nPACKAGES = {}\n'
+# The walk itself, as discover() takes it: a `.git` directory ends it, and with no root
+# manifest found the topmost `root "false"` one is the project. The hooks did neither, so a
+# checkout nested in another project activated the outer one and a lone non-root manifest
+# never activated at all (#448).
+_ROOT_FALSE = '-- @envy root "false"\n-- @envy bin "tools"\nPACKAGES = {}\n'
 
 
 # A bin dir may sit at any depth under its manifest, so every hook joins '@envy bin' onto
@@ -74,6 +73,14 @@ def _write_deep_project(parent_dir: Path, name: str) -> tuple[Path, Path]:
     bin_dir.mkdir(parents=True, exist_ok=True)
     (project / "envy.lua").write_text(f'-- @envy bin "{_DEEP_BIN}"\nPACKAGES = {{}}\n')
     return project, bin_dir
+
+
+def _write_git_boundary_project(parent_dir: Path, prefix: str) -> Path:
+    """A `root "false"` checkout inside a root project; returns the checkout."""
+    outer = _write_project(parent_dir, f"{prefix}-outer", '-- @envy bin "tools"\nPACKAGES = {}\n')
+    inner = _write_project(outer, "checkout", _ROOT_FALSE)
+    (inner / ".git").mkdir()
+    return inner
 
 
 def _write_project(parent_dir: Path, name: str, content: str) -> Path:
@@ -346,19 +353,21 @@ class TestBashHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn(str(project / "tools"), result.stdout)
 
-    def test_repeated_bin_directive_takes_the_last(self) -> None:
-        project = _write_project(self._temp_dir, "hdr-bin-dup", _BIN_REPEATED_LAST_WINS)
-        (project / "stale").mkdir(exist_ok=True)
+    def test_a_git_boundary_ends_the_walk(self) -> None:
+        project = _write_git_boundary_project(self._temp_dir, "git")
         result = self._run_bash_hook_test(
-            f'source "{self._hook_path}"\n'
-            f'cd "{project}"\n'
-            f'_ENVY_LAST_PWD=""\n'
-            f"_envy_hook\n"
-            f'echo "$PATH"'
+            f'source "{self._hook_path}"\ncd "{project}"\n_ENVY_LAST_PWD=""\n_envy_hook\necho "$ENVY_PROJECT_ROOT"'
         )
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        self.assertIn(str(project / "tools"), result.stdout)
-        self.assertNotIn(str(project / "stale"), result.stdout)
+        self.assertEqual(str(project), result.stdout.strip())
+
+    def test_a_lone_root_false_manifest_is_the_project(self) -> None:
+        project = _write_project(self._temp_dir, "lone", _ROOT_FALSE)
+        result = self._run_bash_hook_test(
+            f'source "{self._hook_path}"\ncd "{project}"\n_ENVY_LAST_PWD=""\n_envy_hook\necho "$ENVY_PROJECT_ROOT"'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(project), result.stdout.strip())
 
     def test_pin_predating_activate_never_runs_the_launcher(self) -> None:
         projects = _write_pinned_projects(self._temp_dir, "pin")
@@ -807,15 +816,21 @@ class TestZshHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn(str(project / "tools"), result.stdout)
 
-    def test_repeated_bin_directive_takes_the_last(self) -> None:
-        project = _write_project(self._temp_dir, "zsh-hdr-dup", _BIN_REPEATED_LAST_WINS)
-        (project / "stale").mkdir(exist_ok=True)
+    def test_a_git_boundary_ends_the_walk(self) -> None:
+        project = _write_git_boundary_project(self._temp_dir, "zsh-git")
         result = self._run_zsh_hook_test(
-            f'source "{self._hook_path}"\ncd "{project}"\necho "$PATH"'
+            f'source "{self._hook_path}"\ncd "{project}"\necho "$ENVY_PROJECT_ROOT"'
         )
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        self.assertIn(str(project / "tools"), result.stdout)
-        self.assertNotIn(str(project / "stale"), result.stdout)
+        self.assertEqual(str(project), result.stdout.strip())
+
+    def test_a_lone_root_false_manifest_is_the_project(self) -> None:
+        project = _write_project(self._temp_dir, "zsh-lone", _ROOT_FALSE)
+        result = self._run_zsh_hook_test(
+            f'source "{self._hook_path}"\ncd "{project}"\necho "$ENVY_PROJECT_ROOT"'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(project), result.stdout.strip())
 
     def test_pin_predating_activate_never_runs_the_launcher(self) -> None:
         projects = _write_pinned_projects(self._temp_dir, "zsh-pin")
@@ -1258,15 +1273,21 @@ class TestFishHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn(str(project / "tools"), result.stdout)
 
-    def test_repeated_bin_directive_takes_the_last(self) -> None:
-        project = _write_project(self._temp_dir, "fish-hdr-dup", _BIN_REPEATED_LAST_WINS)
-        (project / "stale").mkdir(exist_ok=True)
+    def test_a_git_boundary_ends_the_walk(self) -> None:
+        project = _write_git_boundary_project(self._temp_dir, "fish-git")
         result = self._run_fish_hook_test(
-            f'source "{self._hook_path}"\ncd "{project}"\necho $PATH'
+            f'source "{self._hook_path}"\ncd "{project}"\necho $ENVY_PROJECT_ROOT'
         )
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        self.assertIn(str(project / "tools"), result.stdout)
-        self.assertNotIn(str(project / "stale"), result.stdout)
+        self.assertEqual(str(project), result.stdout.strip())
+
+    def test_a_lone_root_false_manifest_is_the_project(self) -> None:
+        project = _write_project(self._temp_dir, "fish-lone", _ROOT_FALSE)
+        result = self._run_fish_hook_test(
+            f'source "{self._hook_path}"\ncd "{project}"\necho $ENVY_PROJECT_ROOT'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(project), result.stdout.strip())
 
     def test_pin_predating_activate_never_runs_the_launcher(self) -> None:
         projects = _write_pinned_projects(self._temp_dir, "fish-pin")
@@ -1720,19 +1741,21 @@ class TestPowerShellHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn(str(project / "tools"), result.stdout)
 
-    def test_repeated_bin_directive_takes_the_last(self) -> None:
-        project = _write_project(self._temp_dir, "ps-hdr-dup", _BIN_REPEATED_LAST_WINS)
-        (project / "stale").mkdir(exist_ok=True)
+    def test_a_git_boundary_ends_the_walk(self) -> None:
+        project = _write_git_boundary_project(self._temp_dir, "ps-git")
         result = self._run_pwsh_hook_test(
-            f'. "{self._hook_path}"\n'
-            f'Set-Location "{project}"\n'
-            f"$global:_ENVY_LAST_PWD = $null\n"
-            f"_envy_hook\n"
-            f"Write-Output $env:PATH"
+            f'. "{self._hook_path}"\nSet-Location "{project}"\n$global:_ENVY_LAST_PWD = $null\n_envy_hook\nWrite-Output $env:ENVY_PROJECT_ROOT'
         )
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        self.assertIn(str(project / "tools"), result.stdout)
-        self.assertNotIn(str(project / "stale"), result.stdout)
+        self.assertEqual(str(project), result.stdout.strip())
+
+    def test_a_lone_root_false_manifest_is_the_project(self) -> None:
+        project = _write_project(self._temp_dir, "ps-lone", _ROOT_FALSE)
+        result = self._run_pwsh_hook_test(
+            f'. "{self._hook_path}"\nSet-Location "{project}"\n$global:_ENVY_LAST_PWD = $null\n_envy_hook\nWrite-Output $env:ENVY_PROJECT_ROOT'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(project), result.stdout.strip())
 
     def test_pin_predating_activate_never_runs_the_launcher(self) -> None:
         projects = _write_pinned_projects(self._temp_dir, "ps-pin")

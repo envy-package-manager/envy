@@ -28,104 +28,95 @@ size_t skip_whitespace(std::string_view s, size_t pos) {
   return pos;
 }
 
-std::string_view parse_identifier(std::string_view s, size_t &pos) {
-  size_t const start{ pos };
-  while ((pos < s.size()) && (std::isalnum(static_cast<unsigned char>(s[pos])) ||
-                              s[pos] == '_' || s[pos] == '-')) {
-    ++pos;
-  }
-  return s.substr(start, pos - start);
-}
-
 std::optional<bool> parse_bool_value(std::string_view value) {
   if (value == "true") { return true; }
   if (value == "false") { return false; }
   return std::nullopt;
 }
 
-// Expects pos to be at opening quote, advances pos past closing quote
-std::optional<std::string> parse_quoted_value(std::string_view s, size_t &pos) {
-  if (pos >= s.size() || s[pos] != '"') { return std::nullopt; }
-  ++pos;  // skip opening quote
-
-  std::string result;
-  while (pos < s.size() && s[pos] != '"') {
-    if (s[pos] == '\\' && pos + 1 < s.size()) {
-      char const next{ s[pos + 1] };
-      if (next == '"' || next == '\\') {
-        result += next;
-        pos += 2;
-        continue;
-      }
-    }
-
-    result += s[pos];
-    ++pos;
-  }
-
-  if (pos >= s.size() || s[pos] != '"') { return std::nullopt; }
-  ++pos;  // skip closing quote
-  return result;
+bool is_key_byte(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
 }
 
-// One directive line's contents, plus where its value's bytes sit within the line. The
+}  // namespace
+
+char const *envy_directive_value_problem(std::string_view value) {
+  if (value.empty()) { return "empty value"; }
+  if (value.front() == ' ' || value.back() == ' ') { return "blank at an end of value"; }
+  for (char const c : value) {
+    if (c < 0x20 || c > 0x7e) { return "value must be printable ASCII"; }
+    if (c == '!') { return "value must not contain '!'"; }
+  }
+  return nullptr;
+}
+
+namespace {
+
+// One directive's contents, plus where its value's bytes sit within the line. The
 // offsets exist so a rewriter can splice a new value in without re-deriving the grammar.
 struct directive_line {
   std::string_view key;
-  std::string value;
+  std::string_view value;
   size_t value_begin{};  // first byte inside the opening quote
   size_t value_end{};    // the closing quote
 };
 
-// Parse a single line for @envy directive
-// Returns key, value and value span if found, nullopt otherwise
+// The one form every reader parses alike: `--`, blanks, `@envy`, blanks, a key, blanks, a
+// quoted value, no escapes; bytes after its closing quote are ignored. nullopt for other
+// lines; a comment opening `@envy` in any other form throws, as a launcher may read it.
 std::optional<directive_line> parse_directive_line(std::string_view line) {
-  size_t pos{ 0 };
+  size_t pos{ skip_whitespace(line, 0) };
+  if (line.substr(pos, 2) != "--") { return std::nullopt; }
+  size_t const tag{ skip_whitespace(line, pos + 2) };
+  if (line.substr(tag, 5) != "@envy") { return std::nullopt; }
 
+  auto const bad{ [line](char const *why) {
+    throw_runtime_error({ "malformed '@envy' directive (",
+                          why,
+                          "): '",
+                          line.substr(0, line.find_last_not_of(" \t\r") + 1),
+                          "'; the form is: -- @envy <key> \"<value>\"" });
+  } };
+
+  if (tag == pos + 2) { bad("no blank after '--'"); }
+  pos = skip_whitespace(line, tag + 5);
+  if (pos == tag + 5) { bad("no blank after '@envy'"); }
+
+  size_t const key_begin{ pos };
+  while (pos < line.size() && is_key_byte(line[pos])) { ++pos; }
+  size_t const key_end{ pos };
   pos = skip_whitespace(line, pos);
-
-  // Must start with "--"
-  if (pos + 2 > line.size() || line[pos] != '-' || line[pos + 1] != '-') {
-    return std::nullopt;
+  if (key_end == key_begin || pos == key_end || pos >= line.size() || line[pos] != '"') {
+    bad("a key of [a-z0-9-], a blank, then a quoted value");
   }
-  pos += 2;
 
-  pos = skip_whitespace(line, pos);
-
-  // Must have "@envy"
-  if (pos + 5 > line.size()) { return std::nullopt; }
-  if (line.substr(pos, 5) != "@envy") { return std::nullopt; }
-  pos += 5;
-
-  if (pos >= line.size() || (line[pos] != ' ' && line[pos] != '\t')) {
-    return std::nullopt;
-  }
-  pos = skip_whitespace(line, pos);
-
-  auto const key{ parse_identifier(line, pos) };
-  if (key.empty()) { return std::nullopt; }
-
-  pos = skip_whitespace(line, pos);
-
-  // Taken before the parse: parse_quoted_value unescapes as it goes, so its result can be
-  // shorter than the bytes it consumed. Meaningless if the parse fails, discarded with it.
   size_t const value_begin{ pos + 1 };
-  auto value{ parse_quoted_value(line, pos) };
-  if (!value) { return std::nullopt; }
+  size_t const value_end{ line.find('"', value_begin) };
+  if (value_end == std::string_view::npos) { bad("no closing quote"); }
+  auto const value{ line.substr(value_begin, value_end - value_begin) };
+  if (char const *why{ envy_directive_value_problem(value) }) { bad(why); }
 
-  return directive_line{ key, std::move(*value), value_begin, pos - 1 };
+  return directive_line{ line.substr(key_begin, key_end - key_begin),
+                         value,
+                         value_begin,
+                         value_end };
 }
 
 // The one walk over a manifest's '@envy' header. Reading and rewriting both go through it,
 // so a rewriter cannot edit a line the parser does not read.
 template <typename fn>
 void scan_envy_header(std::string_view content, fn const &on_directive) {
+  std::vector<std::string_view> seen;  // a repeat would need a rule every reader shares
   for (size_t line_start{ 0 }; line_start < content.size();) {
     size_t const nl{ content.find('\n', line_start) };
     size_t const line_end{ nl == std::string_view::npos ? content.size() : nl };
     auto const line{ content.substr(line_start, line_end - line_start) };
 
     if (auto const d{ parse_directive_line(line) }) {
+      if (std::ranges::find(seen, d->key) != seen.end()) {
+        throw_runtime_error({ "'@envy ", d->key, "' appears twice; give it once" });
+      }
+      seen.push_back(d->key);
       on_directive(d->key,
                    d->value,
                    envy_directive_span{ .line_begin = line_start,
@@ -493,9 +484,18 @@ envy_meta parse_envy_meta(std::string_view content) {
   scan_envy_header(
       content,
       [&result](std::string_view key,
-                std::string const &value,
+                std::string_view value,
                 envy_directive_span const &) {
+        auto const boolean{ [&] {
+          if (auto const b{ parse_bool_value(value) }) { return *b; }
+          throw_runtime_error(
+              { "'@envy ", key, "' must be \"true\" or \"false\", got '", value, "'" });
+        } };
         if (key == "version") {
+          if (!envy_release_version_is_valid(value)) {
+            throw_runtime_error(
+                { "'@envy version' must be MAJOR.MINOR.PATCH, got '", value, "'" });
+          }
           result.version = value;
         } else if (key == "cache-local") {
           if (auto const bad{ validate_project_relative_path(value) }) {
@@ -540,19 +540,23 @@ envy_meta parse_envy_meta(std::string_view content) {
                   "'" });
           }
           result.sha256sums = value;
-        } else if (key == "bin" || key == "bin-dir") {
+        } else if (key == "bin") {
           if (auto const bad{ validate_unrooted_path(value) }) {
-            throw_runtime_error({ "'@envy ", key, "' ", *bad, ": '", value, "'" });
+            throw_runtime_error({ "'@envy bin' ", *bad, ": '", value, "'" });
           }
           result.bin = value;
+        } else if (key == "bin-dir") {  // the hooks only ever read `bin`
+          throw_runtime_error({ "'@envy bin-dir' directive removed; use '@envy bin'" });
         } else if (key == "schema") {
           try {
-            if (int const v{ std::stoi(value) }; v >= 1) { result.schema = v; }
+            if (int const v{ std::stoi(std::string{ value }) }; v >= 1) {
+              result.schema = v;
+            }
           } catch (...) {}
         } else if (key == "deploy") {
-          result.deploy = parse_bool_value(value);
+          result.deploy = boolean();
         } else if (key == "root") {
-          result.root = parse_bool_value(value);
+          result.root = boolean();
         } else if (key == "platforms") {
           result.platforms = value;  // unchecked: an older envy reads past a newer value
         } else if (key == "package-depot") {
@@ -589,14 +593,11 @@ envy_meta parse_envy_meta(std::string_view content) {
 
 std::optional<envy_directive_span> find_envy_directive(std::string_view content,
                                                        std::string_view key) {
-  std::optional<envy_directive_span>
-      found;  // last match wins, as the assignments above do
-  scan_envy_header(
-      content,
-      [&found,
-       key](std::string_view k, std::string const &, envy_directive_span const &span) {
-        if (k == key) { found = span; }
-      });
+  std::optional<envy_directive_span> found;
+  scan_envy_header(content,
+                   [&found, key](std::string_view k, std::string_view, auto const &span) {
+                     if (k == key) { found = span; }
+                   });
   return found;
 }
 

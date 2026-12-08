@@ -8,31 +8,33 @@ esac
 
 # One directive's value out of a manifest's header -- blank lines and comments up to the
 # first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap.
-# Read whole: a repeated directive resolves to the last, as it does there.
+# The bytes between the quotes, as there; envy rejects a repeat or any other form.
 _envy_header_directive() {
-  local line found=""
-  local re='^[[:space:]]*--[[:space:]]*@envy[[:space:]]+'"$2"'[[:space:]]+"(([^"\\]|\\.)*)"'
+  local line found="" b=$' \t' br=$' \t\r'
+  local re="^[$b]*--[$b]+@envy[$b]+$2[$b]+\"([^\"]*)\""
   while IFS= read -r line || [ -n "$line" ]; do  # `||`: no final newline
-    if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
-    if [[ ! "$line" =~ ^[[:space:]]*-- ]]; then break; fi
+    if [[ "$line" =~ ^[$br]*$ ]]; then continue; fi
+    if [[ ! "$line" =~ ^[$br]*-- ]]; then break; fi
     if [[ "$line" =~ $re ]]; then found="${BASH_REMATCH[1]}"; fi
   done < "$1"
   printf '%s\n' "$found"
 }
 
+# discover()'s walk: up to a `.git` directory or `/`, the first root manifest, else the
+# topmost `root "false"` one.
 _envy_find_manifest() {
-  local d="$PWD"
-  while [ "$d" != / ]; do
-    if [ -f "$d/envy.lua" ]; then
-      if [ "$(_envy_header_directive "$d/envy.lua" root)" != "false" ]; then
-        echo "$d"
-        return 0
-      fi
+  local d="$PWD" found=""
+  while :; do
+    if [ -f "${d%/}/envy.lua" ]; then
+      found="$d"
+      if [ "$(_envy_header_directive "${d%/}/envy.lua" root)" != "false" ]; then break; fi
     fi
+    if [ -d "${d%/}/.git" ] || [ "$d" = / ]; then break; fi
     d="${d%/*}"
     d="${d:-/}"
   done
-  return 1
+  if [ -z "$found" ]; then return 1; fi
+  echo "$found"
 }
 
 _envy_parse_bin() {

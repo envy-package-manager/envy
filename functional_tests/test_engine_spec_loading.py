@@ -1623,7 +1623,7 @@ SETUP = {
             mode="w", suffix=".lua", delete=False, dir=self.cache_root
         ) as tmp:
             tmp.write("""
--- @envy bin-dir "tools"
+-- @envy bin "tools"
 PACKAGES = {
   { spec = "local.missing@v1", source = "nonexistent_source.lua" }
 }

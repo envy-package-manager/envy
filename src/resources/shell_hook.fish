@@ -11,31 +11,37 @@ end
 
 # One directive's value out of a manifest's header -- blank lines and comments up to the
 # first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap;
-# `q` bounds the read. `$vals[-1]`: a repeat resolves to the last, as it does there, and a
-# bare substitution would hand the caller a list fish joins with a space inside quotes.
+# `q` bounds the read. The bytes between the quotes, as there; envy rejects a repeat or any
+# other form. `$vals[-1]`: a bare substitution hands back a list fish joins with a space.
 function _envy_header_directive
     set -l vals (sed -nE '
         /^[[:space:]]*$/d
         /^[[:space:]]*--/!q
-        s/^[[:space:]]*--[[:space:]]*@envy[[:space:]]+'"$argv[2]"'[[:space:]]+"(([^"\\\\]|\\\\.)*)".*/\\1/p
+        s/^[[:blank:]]*--[[:blank:]]+@envy[[:blank:]]+'"$argv[2]"'[[:blank:]]+"([^"]*)".*/\\1/p
     ' "$argv[1]")
     test (count $vals) -gt 0; and echo $vals[-1]
 end
 
+# discover()'s walk: up to a `.git` directory or `/`, the first root manifest, else the
+# topmost `root "false"` one.
 function _envy_find_manifest
     set -l d $PWD
-    while test "$d" != /
-        if test -f "$d/envy.lua"
-            set -l root_val (_envy_header_directive "$d/envy.lua" root)
-            if test "$root_val" != false
-                echo "$d"
-                return 0
-            end
+    set -l found
+    while true
+        set -l base (string replace -r '/$' '' "$d")
+        if test -f "$base/envy.lua"
+            set found $d
+            set -l root_val (_envy_header_directive "$base/envy.lua" root)
+            test "$root_val" != false; and break
+        end
+        if test -d "$base/.git"; or test "$d" = /
+            break
         end
         set d (string replace -r '/[^/]*$' '' "$d")
         test -z "$d"; and set d /
     end
-    return 1
+    test -n "$found"; or return 1
+    echo $found
 end
 
 function _envy_parse_bin

@@ -17,24 +17,19 @@ from .env import EnvyTestCase
 PINNED_VERSION = test_config.get_envy_version()
 
 
-def _older_than(version: str) -> str:
-    """A version envy orders strictly before `version`.
+def _older_than(version: str) -> str | None:
+    """A version envy orders strictly before `version`; None for a 0.0.0 dev build.
 
-    A dev build is 0.0.0 with nothing below it, so fall back to a prerelease of the
-    same version -- semver sorts that first, which is the skew this needs.
+    A pin is MAJOR.MINOR.PATCH, so nothing sorts below 0.0.0 (#448).
     """
-    parts = version.split(".")
-    try:
-        major, minor, patch = (int(p) for p in parts[:3])
-    except ValueError:
-        return f"{version}-old"
+    major, minor, patch = (int(p) for p in version.split("."))
     if patch:
         return f"{major}.{minor}.{patch - 1}"
     if minor:
         return f"{major}.{minor - 1}.999"
     if major:
         return f"{major - 1}.999.999"
-    return f"{version}-old"
+    return None
 
 
 OLDER_VERSION = _older_than(PINNED_VERSION)
@@ -274,6 +269,7 @@ class TestSubproject(EnvyTestCase):
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("requires envy 99.0.0", run.stderr)
 
+    @unittest.skipIf(OLDER_VERSION is None, "no pin sorts below a 0.0.0 dev build")
     def test_a_subproject_pinning_an_older_envy_only_warns(self):
         self.write_sub(version=OLDER_VERSION)
         run = self.install(self.write_super())

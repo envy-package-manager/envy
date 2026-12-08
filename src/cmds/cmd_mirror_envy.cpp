@@ -28,11 +28,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string_view strip_trailing_slashes(std::string_view s) {
-  while (s.ends_with('/')) { s.remove_suffix(1); }
-  return s;
-}
-
 // A destination is a local directory or an s3:// URI. Everything else -- git, ssh, http --
 // is rejected here rather than surfacing later as a confusing fetch error.
 void validate_dest(std::string_view dest) {
@@ -82,7 +77,7 @@ mirror_envy_plan mirror_envy_make_plan(std::string_view version,
     throw_runtime_error({ "mirror-envy: invalid version string: ", version });
   }
 
-  auto const from{ strip_trailing_slashes(from_mirror) };
+  auto const from{ envy_release_strip_trailing_slashes(from_mirror) };
   if (from.empty()) { throw_runtime_error({ "mirror-envy: source mirror is empty" }); }
 
   validate_dest(dest);

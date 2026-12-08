@@ -164,20 +164,14 @@ TEST_CASE("use_rewrite_header drops a pin that is the unterminated last line") {
   CHECK(out == "-- @envy version \"0.1.6\"\n");
 }
 
-TEST_CASE("use_rewrite_header edits the last of a repeated directive") {
-  // parse_envy_meta's last-match-wins is what every launcher does too, so editing any
-  // earlier line would change a value nothing reads.
-  auto const out{ rewrite(
-      "-- @envy version \"0.0.1\"\n"
-      "-- @envy version \"0.1.5\"\n"
-      "PACKAGES = {}\n",
-      "0.1.6") };
-
-  CHECK(out ==
-        "-- @envy version \"0.0.1\"\n"
-        "-- @envy version \"0.1.6\"\n"
-        "PACKAGES = {}\n");
-  CHECK(*meta_of(out).version == "0.1.6");
+TEST_CASE("use_rewrite_header refuses a repeated directive") {
+  // No line of two is the one every reader takes, so there is none to edit (#448).
+  CHECK_THROWS_WITH_AS(rewrite("-- @envy version \"0.0.1\"\n"
+                               "-- @envy version \"0.1.5\"\n"
+                               "PACKAGES = {}\n",
+                               "0.1.6"),
+                       doctest::Contains("appears twice"),
+                       std::runtime_error);
 }
 
 TEST_CASE("use_rewrite_header ignores a version directive below the first code line") {

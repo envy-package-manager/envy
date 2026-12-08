@@ -79,6 +79,14 @@ REM Captured before the resolution chain overwrites it: a pin is meaningless aga
 REM resolved version.
 set "ENVY_PINNED_VERSION=!ENVY_VERSION!"
 
+REM envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy\.
+if not defined ENVY_VERSION goto :pin_ok
+echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+if not errorlevel 1 goto :pin_ok
+echo ERROR: '@envy version' must be MAJOR.MINOR.PATCH, got '!ENVY_VERSION!' in !ENVY_MANIFEST! >&2
+exit /b 1
+:pin_ok
+
 REM Fail closed before any network: a pin that silently stops verifying is worse than none.
 if defined ENVY_SUMS_PIN if not defined ENVY_PINNED_VERSION (
     echo ERROR: '@envy sha256sums' requires '@envy version' in !ENVY_MANIFEST! >&2
@@ -128,15 +136,25 @@ REM Tiers, in order, matching resolve_cache_root() in src/cache.cpp. No expansio
 REM kind, so this script and the binary have no grammar to disagree about. Flat `goto`, not
 REM if/else: in parens cmd re-parses REM lines and a stray `(`/`&`/`>` breaks the block.
 if not defined ENVY_CACHE_ROOT goto :resolve_project_cache
+REM Rejected, not absolutized or collapsed: the OS walks `..` through junctions; envy can't.
 set "ENVY_CACHE=!ENVY_CACHE_ROOT!"
-call :require_absolute
-if errorlevel 1 exit /b 1
-goto :cache_resolved
+set "ENVY_ABS=!ENVY_CACHE!"
+call :is_absolute
+if errorlevel 1 goto :bad_override
+set "ENVY_DOTS=\!ENVY_CACHE:/=\!\"
+if "!ENVY_DOTS:\..\=!"=="!ENVY_DOTS!" goto :cache_resolved
+:bad_override
+echo ERROR: ENVY_CACHE_ROOT must be an absolute path with no '..': !ENVY_CACHE! >&2
+exit /b 1
 
 :resolve_project_cache
-REM Guarded because an unguarded join yields "\envy" -- *defined*, so `if exist` takes the
-REM drive root for it.
-if defined LOCALAPPDATA set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
+REM LOCALAPPDATA alone, and only absolute, as platform_win.cpp reads it. Guarded: an
+REM unguarded join yields "\envy" -- *defined*, so `if exist` takes the drive root for it.
+if not defined LOCALAPPDATA goto :shared_cache_set
+set "ENVY_ABS=!LOCALAPPDATA!"
+call :is_absolute
+if not errorlevel 1 set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
+:shared_cache_set
 
 REM @envy state-dir, else the manifest's own directory -- never `.envy`, which sits inside
 REM the default local tree `.envy\cache` and would let a cache wipe erase the marker.
@@ -162,7 +180,7 @@ if not defined ENVY_MODE set "ENVY_MODE=shared"
 if "!ENVY_MODE!"=="local" goto :cache_local
 REM Shared mode *is* the platform default, so with LOCALAPPDATA unset there is no root.
 if defined ENVY_SHARED_CACHE goto :cache_shared_ok
-echo ERROR: cannot determine a cache root: LOCALAPPDATA is not set. Set ENVY_CACHE_ROOT, >&2
+echo ERROR: cannot determine a cache root: LOCALAPPDATA is not an absolute path. Set ENVY_CACHE_ROOT, >&2
 echo        or give the project a local cache. >&2
 exit /b 1
 :cache_shared_ok
@@ -381,15 +399,26 @@ for %%A in (%*) do if defined ENVY_SCAN (
     if "%%~A"=="--" set "ENVY_SCAN="
     for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
 )
-REM Install pass: the download deploys itself here and the cache copy runs. If nothing landed
-REM (an unwritable cache, a release predating the flag), the download runs from TEMP.
-"!ENVY_TEMP_DIR!\envy.exe" --cache-root "!ENVY_CACHE!" cache --self-deploy >nul 2>&1
+REM Install pass: the download places itself, by the project's rules, and the cache copy
+REM runs. If nothing landed (unwritable, refused, too old) the download runs from TEMP.
+"!ENVY_TEMP_DIR!\envy.exe" --project "%~dp0." cache --self-deploy >nul 2>&1
 call :usable "!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-if not defined ENVY_BIN_OK goto :run
+if not defined ENVY_BIN_OK goto :not_installed
 set "ENVY_BIN=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
 rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
 REM Antivirus may still hold the exe that just ran; one retry after a second.
 if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
+goto :run
+
+REM Landed, but not here: this script and envy disagree on the root. Say so, every run.
+:not_installed
+set "ENVY_THEIRS="
+for /f "delims=" %%R in ('^""!ENVY_BIN!" --project "%~dp0." cache --root 2^>nul^"') do set "ENVY_THEIRS=%%R"
+if not defined ENVY_THEIRS goto :run
+call :usable "!ENVY_THEIRS!\envy\!ENVY_VERSION!\envy.exe"
+if not defined ENVY_BIN_OK goto :run
+echo WARNING: envy installed itself in !ENVY_THEIRS!, but this launcher looks in >&2
+echo          !ENVY_CACHE!, so every run downloads it again. Please report this to envy. >&2
 goto :run
 
 REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
@@ -417,24 +446,21 @@ for /f "usebackq tokens=1,2,3,4 eol=" %%a in ("%~1") do (
 exit /b 0
 
 REM :quoted_value -- ENVY_RAW in (a directive's `*` remainder, opening quote onward),
-REM ENVY_VAL out. `for /f` skips leading delimiters, so with `"` as delimiter the value is
-REM token 1 and ends at the closing quote, matching parse_directive_line(). A `\"` inside a
-REM value still splits early -- see docs/envy-init.md. Options are caret-escaped and
-REM unquoted: `delims="` cannot be written inside quotes. Reached only by `call`.
+REM ENVY_VAL out: the bytes up to the closing quote, as parse_directive_line() takes them.
+REM `for /f` skips leading delimiters, so with `"` as delimiter the value is token 1.
+REM Options are caret-escaped and unquoted: `delims="` cannot be written inside quotes.
 :quoted_value
 set "ENVY_VAL="
 for /f tokens^=1^ delims^=^" %%v in ("!ENVY_RAW!") do set "ENVY_VAL=%%v"
-if defined ENVY_VAL set "ENVY_VAL=!ENVY_VAL:\\=\!"
 exit /b 0
 
-REM :require_absolute -- ENVY_CACHE in; errorlevel 1 when not absolute. Rejected, not
-REM absolutized: the binary anchors a relative override to its own cwd. `call` only.
-:require_absolute
-if "!ENVY_CACHE:~0,2!"=="\\" exit /b 0
-if "!ENVY_CACHE:~0,2!"=="//" exit /b 0
-if "!ENVY_CACHE:~1,2!"==":\" exit /b 0
-if "!ENVY_CACHE:~1,2!"==":/" exit /b 0
-echo ERROR: ENVY_CACHE_ROOT must be an absolute path: !ENVY_CACHE! >&2
+REM :is_absolute -- errorlevel 0 when ENVY_ABS (defined) names a drive or UNC root, as
+REM std::filesystem::path::is_absolute does. `call` only.
+:is_absolute
+if "!ENVY_ABS:~0,2!"=="\\" exit /b 0
+if "!ENVY_ABS:~0,2!"=="//" exit /b 0
+if "!ENVY_ABS:~1,2!"==":\" exit /b 0
+if "!ENVY_ABS:~1,2!"==":/" exit /b 0
 exit /b 1
 
 REM :guard_directive_version -- errorlevel 1 when the resolved envy predates the cache

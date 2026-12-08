@@ -283,7 +283,12 @@ void cmd_init::execute() {
 
   // Before creating any directories: the mirror is written verbatim into a quoted manifest
   // directive that both bootstrap scripts parse back out.
-  if (cfg_.mirror) { envy_release_validate_mirror(*cfg_.mirror, "init"); }
+  if (cfg_.mirror) {
+    envy_release_validate_mirror(*cfg_.mirror, "init");
+    if (char const *why{ envy_directive_value_problem(*cfg_.mirror) }) {
+      throw_runtime_error({ "init: --mirror: ", why, ": '", *cfg_.mirror, "'" });
+    }
+  }
 
   // Every version this command writes -- the manifest directive, the bootstrap fallback,
   // the cached types -- is the running binary's, so a requested one is honored by handing
@@ -321,6 +326,9 @@ void cmd_init::execute() {
           bin_dir,
           "; they sit on different roots, so there is no '@envy bin' to write. Put the "
           "bin directory on the project's own drive." });
+  }
+  if (char const *why{ envy_directive_value_problem(relative_bin) }) {
+    throw_runtime_error({ "init: '@envy bin' cannot hold ", relative_bin, ": ", why });
   }
 
   // Deploy owns the verdict -- it walks up from the bin dir and only refuses when that

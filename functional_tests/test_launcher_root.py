@@ -82,11 +82,6 @@ _ROOT_FALSE_BELOW_SEMICOLON = "\n".join(
     ['-- @envy bin "tools"', ";PACKAGES = {}", '-- @envy root "false"']
 )
 
-# `root` twice in one header. parse_envy_meta assigns per match, so the last wins and this
-# manifest is not a root; both launchers overwrite the same way and must walk past it.
-_ROOT_REPEATED_LAST_WINS = "\n".join(
-    ['-- @envy root "true"', '-- @envy root "false"', "PACKAGES = {}"]
-)
 
 
 _LAUNCHER_DIR = Path(__file__).resolve().parent.parent / "src" / "resources"
@@ -301,11 +296,6 @@ class TestBashLauncherRootDiscovery(EnvyTestCase):
         self._write_manifest(self._parent, None)
         self._assert_manifest_at(self._child)
 
-    def test_repeated_root_directive_takes_the_last(self) -> None:
-        (self._child / "envy.lua").write_text(_ROOT_REPEATED_LAST_WINS)
-        self._write_manifest(self._parent, None)
-        self._assert_manifest_at(self._parent)
-
 
 @unittest.skipUnless(sys.platform == "win32", "Windows-only tests")
 class TestBatchLauncherRootDiscovery(EnvyTestCase):
@@ -488,11 +478,6 @@ class TestBatchLauncherRootDiscovery(EnvyTestCase):
         self._write_manifest(self._parent, None)
         self._assert_manifest_at(self._child)
 
-    def test_repeated_root_directive_takes_the_last(self) -> None:
-        (self._child / "envy.lua").write_text(_ROOT_REPEATED_LAST_WINS)
-        self._write_manifest(self._parent, None)
-        self._assert_manifest_at(self._parent)
-
 
 if __name__ == "__main__":
     unittest.main()
@@ -610,7 +595,7 @@ class _CacheRootParityMixin:
     """Asserts launcher-computed CACHE == `envy cache --root` for every tier.
 
     A mixin rather than a TestCase subclass: as a base it would be collected and run on its
-    own, with no _launcher_root to call.
+    own, with no _run_launcher to call.
     """
 
     def setUp(self) -> None:
@@ -641,29 +626,65 @@ class _CacheRootParityMixin:
         """
         return test_config.sandbox_home_env(project / "home")
 
-    def _binary_root(self, project: Path, env: dict) -> Path:
-        result = test_config.run(
-            [str(self._envy), "cache", "--root"],
+    def _user_wide_vars_env(self, project: Path, value: str | None) -> dict:
+        """The sandbox with every variable the user-wide root reads set to `value`.
+
+        None, or "" on Windows, removes them: cmd has no empty-but-defined variable.
+        USERPROFILE stays set, so envy may not fall back to it where envy.bat cannot.
+        """
+        env = self._sandbox_env(project)
+        names = ("LOCALAPPDATA",) if sys.platform == "win32" else ("HOME", "XDG_CACHE_HOME")
+        for name in names:
+            if value is None or (value == "" and sys.platform == "win32"):
+                env.pop(name, None)
+            else:
+                env[name] = value
+        return env
+
+    def _run_binary(self, project: Path, env: dict, flag: str):
+        return test_config.run(
+            [str(self._envy), "cache", flag],
             cwd=project,
             capture_output=True,
             text=True,
             env=env,
         )
+
+    def _binary_root(self, project: Path, env: dict) -> Path:
+        result = self._run_binary(project, env, "--root")
         self.assertEqual(0, result.returncode, f"envy cache --root: {result.stderr}")
         return Path(result.stdout.strip())
 
     def _binary_user_wide_root(self, project: Path, env: dict) -> Path:
-        result = test_config.run(
-            [str(self._envy), "cache", "--user-wide-root"],
-            cwd=project,
-            capture_output=True,
-            text=True,
-            env=env,
-        )
+        result = self._run_binary(project, env, "--user-wide-root")
         self.assertEqual(
             0, result.returncode, f"envy cache --user-wide-root: {result.stderr}"
         )
         return Path(result.stdout.strip())
+
+    def _launcher_roots(self, project: Path, env: dict) -> tuple[str, str]:
+        """The launcher's two roots, verbatim: the project's, then the user-wide one ("" if none)."""
+        result = self._run_launcher(project, env)
+        self.assertEqual(0, result.returncode, f"launcher: {result.stderr}")
+        lines = result.stdout.splitlines()
+        return lines[0].strip(), lines[1].strip() if len(lines) > 1 else ""
+
+    def _assert_reaches(self, binary: Path, launcher: str, what: str) -> None:
+        """`launcher`, opened by the OS as the launcher's own `-x` test opens it, is `binary`.
+
+        Never Path.resolve(): it collapses a `..` through a missing directory, which the OS
+        cannot, and so hid exactly the disagreement it was comparing for (#448).
+        """
+        binary.mkdir(parents=True, exist_ok=True)
+        sentinel = binary / ".launcher-parity"
+        sentinel.write_bytes(b"")
+        try:
+            self.assertTrue(
+                os.path.isfile(launcher + os.sep + sentinel.name),
+                f"{what}: launcher said {launcher!r}, binary said {binary}",
+            )
+        finally:
+            sentinel.unlink()
 
     def _check_case(self, name: str, directives: str, markers: tuple[str, ...]) -> None:
         slug = name.replace(" ", "-").replace(",", "")
@@ -671,28 +692,13 @@ class _CacheRootParityMixin:
         env = self._sandbox_env(project)
 
         launcher, launcher_user_wide = self._launcher_roots(project, env)
-        binary = self._binary_root(project, env)
-
-        # Path objects, not strings: operator/ leaves 'C:\\p' / 'out/.envy' with a mixed
-        # separator while envy.bat's %~fI normalizes, and that difference is not a bug.
-        self.assertEqual(
-            binary.resolve(),
-            launcher.resolve(),
-            f"{name}: launcher said {launcher}, binary said {binary}",
-        )
+        self._assert_reaches(self._binary_root(project, env), launcher, name)
 
         # The second root, which decides whether a local tree may borrow an envy binary
         # instead of downloading one. Nothing compared it until this line existed.
-        binary_user_wide = self._binary_user_wide_root(project, env)
-        self.assertEqual(
-            binary_user_wide.resolve(),
-            Path(launcher_user_wide).resolve(),
-            f"{name}: launcher user-wide {launcher_user_wide!r}, "
-            f"binary {binary_user_wide}",
+        self._assert_reaches(
+            self._binary_user_wide_root(project, env), launcher_user_wide, f"{name} (user-wide)"
         )
-
-    def _launcher_root(self, project: Path, env: dict) -> Path:
-        return self._launcher_roots(project, env)[0]
 
     def test_parity_across_every_tier(self) -> None:
         for name, directives, markers in _PARITY_CASES:
@@ -706,11 +712,24 @@ class _CacheRootParityMixin:
         env["ENVY_CACHE_ROOT"] = str(override)
 
         root, user_wide = self._launcher_roots(project, env)
-        self.assertEqual(self._binary_root(project, env).resolve(), root.resolve())
+        self._assert_reaches(self._binary_root(project, env), root, "override")
 
         # An explicit root names one tree, so the launcher carries no user-wide root at
         # all -- empty is what turns the borrow off. `--user-wide-root` still answers.
-        self.assertEqual("", str(user_wide))
+        self.assertEqual("", user_wide)
+
+    def test_a_dotdot_override_is_refused_by_both(self) -> None:
+        """envy collapsed `missing/..` as text; the launcher let the OS try, which fails."""
+        project = self._make_project("dotdot-override", "", ())
+        env = self._sandbox_env(project)
+        env["ENVY_CACHE_ROOT"] = os.path.join(str(self._temp_dir), "missing", "..", "cache")
+
+        launcher = self._run_launcher(project, env)
+        binary = self._run_binary(project, env, "--root")
+
+        self.assertNotEqual(0, launcher.returncode, f"launcher: {launcher.stdout}")
+        self.assertNotEqual(0, binary.returncode, f"binary: {binary.stdout}")
+        self.assertIn("..", binary.stderr)
 
     def test_parity_without_xdg_cache_home(self) -> None:
         """Most Linux boxes leave XDG_CACHE_HOME unset: both readers fall back to HOME."""
@@ -719,9 +738,10 @@ class _CacheRootParityMixin:
         env.pop("XDG_CACHE_HOME")
 
         root, user_wide = self._launcher_roots(project, env)
-        self.assertEqual(self._binary_root(project, env).resolve(), root.resolve())
-        self.assertEqual(self._binary_user_wide_root(project, env).resolve(),
-                         Path(user_wide).resolve())
+        self._assert_reaches(self._binary_root(project, env), root, "no xdg")
+        self._assert_reaches(
+            self._binary_user_wide_root(project, env), user_wide, "no xdg (user-wide)"
+        )
 
     def test_no_user_wide_root_without_home(self) -> None:
         """A HOME-less box must still run a project whose cache is inside its own tree.
@@ -735,8 +755,33 @@ class _CacheRootParityMixin:
             env.pop(var, None)
 
         root, user_wide = self._launcher_roots(project, env)
-        self.assertEqual((project / "out" / ".envy").resolve(), root.resolve())
-        self.assertEqual("", str(user_wide))
+        self._assert_reaches(project / "out" / ".envy", root, "homeless")
+        self.assertEqual("", user_wide)
+
+    def test_an_empty_or_relative_home_is_no_home(self) -> None:
+        """Empty or relative counts as unset, as XDG says: envy used to anchor it to its cwd.
+
+        On Windows the variable is LOCALAPPDATA, and envy may not reach for USERPROFILE.
+        """
+        for value in ("", "relative-home"):
+            with self.subTest(value=value):
+                shared = self._make_project(f"shared-{value or 'empty'}", "", ())
+                env = self._user_wide_vars_env(shared, value)
+                launcher = self._run_launcher(shared, env)
+                binary = self._run_binary(shared, env, "--root")
+                self.assertNotEqual(0, launcher.returncode, f"launcher: {launcher.stdout}")
+                self.assertNotEqual(0, binary.returncode, f"binary: {binary.stdout}")
+
+                local = self._make_project(
+                    f"local-{value or 'empty'}", '-- @envy cache-local "out/.envy"\n', ()
+                )
+                env = self._user_wide_vars_env(local, value)
+                root, user_wide = self._launcher_roots(local, env)
+                self._assert_reaches(self._binary_root(local, env), root, "local")
+                self.assertEqual("", user_wide)
+                self.assertNotEqual(
+                    0, self._run_binary(local, env, "--user-wide-root").returncode
+                )
 
     def test_parity_when_a_git_boundary_ends_the_walk(self) -> None:
         """discover() stops at a .git directory; the launchers used to walk straight past it.
@@ -758,10 +803,8 @@ class _CacheRootParityMixin:
         )
 
         env = self._sandbox_env(inner)
-        self.assertEqual(
-            self._binary_root(inner, env).resolve(),
-            self._launcher_root(inner, env).resolve(),
-        )
+        root, _ = self._launcher_roots(inner, env)
+        self._assert_reaches(self._binary_root(inner, env), root, "git boundary")
 
 
 @unittest.skipIf(sys.platform == "win32", "Bash tests skipped on Windows")
@@ -772,17 +815,10 @@ class TestBashCacheRootParity(_CacheRootParityMixin, EnvyTestCase):
         self._script.write_text(_get_bash_cache_root_script())
         self._script.chmod(0o755)
 
-    def _launcher_roots(self, project: Path, env: dict) -> tuple[Path, str]:
-        result = test_config.run(
-            [str(self._script), str(project)],
-            capture_output=True,
-            text=True,
-            env=env,
+    def _run_launcher(self, project: Path, env: dict):
+        return test_config.run(
+            [str(self._script), str(project)], capture_output=True, text=True, env=env
         )
-        self.assertEqual(0, result.returncode, f"launcher: {result.stderr}")
-        # Two lines: the project's cache root, then the user-wide one (blank if none).
-        lines = result.stdout.split("\n")
-        return Path(lines[0].strip()), lines[1].strip() if len(lines) > 1 else ""
 
 
 @unittest.skipUnless(sys.platform == "win32", "Batch tests require Windows")
@@ -794,14 +830,10 @@ class TestBatchCacheRootParity(_CacheRootParityMixin, EnvyTestCase):
         self._script = self._temp_dir / "cache_root.bat"
         self._script.write_text(_get_batch_cache_root_script())
 
-    def _launcher_roots(self, project: Path, env: dict) -> tuple[Path, str]:
-        result = test_config.run(
+    def _run_launcher(self, project: Path, env: dict):
+        return test_config.run(
             ["cmd", "/c", str(self._script), str(project)],
             capture_output=True,
             text=True,
             env=env,
         )
-        self.assertEqual(0, result.returncode, f"launcher: {result.stderr}")
-        # Two lines: the project's cache root, then the user-wide one (blank if none).
-        lines = result.stdout.splitlines()
-        return Path(lines[0].strip()), lines[1].strip() if len(lines) > 1 else ""

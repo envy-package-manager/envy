@@ -47,10 +47,14 @@ struct envy_meta {
 };
 
 // Parse @envy metadata from manifest content. Directives are header comments, so the scan
-// stops at the first line of code. Throws std::runtime_error on a directive that is
-// present but unusable: a malformed sha256sums pin, or a sums pin with no '@envy version'
-// to pin it to.
+// stops at the first line of code. Throws std::runtime_error on anything the launchers or
+// hooks could read differently -- a malformed or repeated directive, a value outside the
+// shared grammar (docs/envy-init.md) -- and on a value its key cannot use.
 envy_meta parse_envy_meta(std::string_view content);
+
+// Why the launchers, hooks and envy could read a directive value differently, or null: it
+// is empty, padded, non-ASCII or holds '!' (envy.bat reads the codepage and expands '!').
+char const *envy_directive_value_problem(std::string_view value);
 
 // Where one '@envy' directive sits in the manifest bytes: [value_begin, value_end) spans
 // the bytes between its quotes, [line_begin, line_end) the line itself.
@@ -62,7 +66,7 @@ struct envy_directive_span {
 };
 
 // Locate a header directive by key, sharing parse_envy_meta's grammar and header-end rule.
-// Returns the last match, as parse_envy_meta's assignment does; nullopt if absent.
+// nullopt if absent; throws where parse_envy_meta's grammar does.
 std::optional<envy_directive_span> find_envy_directive(std::string_view content,
                                                        std::string_view key);
 

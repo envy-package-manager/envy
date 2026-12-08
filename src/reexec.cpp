@@ -225,12 +225,7 @@ void reexec_if_needed(envy_meta const &meta,
 
   // Slow path: download to a temp dir, let it install itself, re-exec the cache copy.
 
-  std::string_view mirror{ kEnvyReleaseDownloadUrl };
-  if (char const *env_mirror = std::getenv("ENVY_MIRROR"); env_mirror) {
-    mirror = env_mirror;
-  } else if (meta.mirror) {
-    mirror = *meta.mirror;
-  }
+  auto const mirror{ envy_release_mirror(std::getenv("ENVY_MIRROR"), meta.mirror) };
 
   auto const url{
     envy_release_url(mirror, version, platform::os_name(), platform::arch_name())

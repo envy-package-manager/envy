@@ -27,7 +27,7 @@ static std::set<std::string> run_pkg_from_file(std::string const &identity,
                              ("envy-weak-unit-" + std::to_string(++counter)) };
 
   cache c{ cache_root };
-  auto manifest_ptr{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto manifest_ptr{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                                     spec_path) };
   engine eng{ c, manifest_ptr.get() };
 

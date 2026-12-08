@@ -201,12 +201,9 @@ void cmd_use::execute() {
           "attesting." });
   }
 
-  auto const mirror{ [this, &meta]() -> std::string {
-    if (cfg_.mirror) { return *cfg_.mirror; }
-    if (char const *env{ std::getenv("ENVY_MIRROR") }; env && *env) { return env; }
-    if (meta.mirror) { return *meta.mirror; }
-    return std::string{ kEnvyReleaseDownloadUrl };
-  }() };
+  auto const mirror{ cfg_.mirror
+                         ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
+                         : envy_release_mirror(std::getenv("ENVY_MIRROR"), meta.mirror) };
 
   // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
   // no pin to write: it turns an unpublished version into an error here, not a failed

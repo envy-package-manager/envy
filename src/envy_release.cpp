@@ -27,15 +27,31 @@ bool hex_equal(std::string_view a, std::string_view b) {
 }  // namespace
 
 bool envy_release_version_is_valid(std::string_view version) {
-  if (version.empty()) { return false; }
-  // '.' and '..' clear the character filter but name a directory rather than a release:
-  // '<cache>/envy/../envy' exists, and reaching execve with it merely fails.
-  if (version == "." || version == "..") { return false; }
-  // ASCII-only: version becomes the envy/<version> cache path component.
-  for (char c : version) {
-    if (!util_ascii_is_alnum(c) && c != '.' && c != '-' && c != '_') { return false; }
+  int fields{ 1 };
+  bool digit{ false };  // in the current field
+  for (char const c : version) {
+    if (c >= '0' && c <= '9') {
+      digit = true;
+    } else if (c != '.' || !digit || ++fields > 3) {
+      return false;
+    } else {
+      digit = false;
+    }
   }
-  return true;
+  return fields == 3 && digit;
+}
+
+std::string_view envy_release_strip_trailing_slashes(std::string_view s) {
+  while (s.ends_with('/')) { s.remove_suffix(1); }
+  return s;
+}
+
+std::string envy_release_mirror(char const *env_mirror,
+                                std::optional<std::string> const &manifest_mirror) {
+  std::string_view const m{ env_mirror && *env_mirror ? env_mirror
+                            : manifest_mirror          ? *manifest_mirror
+                                                       : kEnvyReleaseDownloadUrl };
+  return std::string{ envy_release_strip_trailing_slashes(m) };
 }
 
 bool envy_release_version_less(std::string_view a, std::string_view b) {
