@@ -400,6 +400,9 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
                 self.assertEqual([_BINARY_NAME], [p.name for p in download.iterdir()])
                 self.assertFalse(self._cached_binary_path("1.2.3").exists())
 
+    # Valgrind forks where posix_spawn vforks, so the failed child runs valgrind's whole exit
+    # (a leak check of envy's heap) past the timeout; the next test covers exec failure.
+    @unittest.skipIf(os.environ.get("ENVY_TEST_WRAPPER"), "slow failed spawns under valgrind")
     def test_a_garbage_download_fails_cleanly_and_caches_nothing(self) -> None:
         garbage = self.make_temp_dir("garbage") / _BINARY_NAME
         garbage.write_bytes(b"\0not an executable\0" * 64)
