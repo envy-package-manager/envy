@@ -302,5 +302,63 @@ class TestCacheUsage(EnvyTestCase):
         self.assertEqual(other["specs"], "2.00KB")
 
 
+class TestCacheSelfDeploy(EnvyTestCase):
+    """'envy cache --self-deploy': the install pass launchers run on a fresh download."""
+
+    envy_watchdog_timeout = 60  # a self-deploy copies the (sanitizer-instrumented) binary
+
+    def _self_deploy(self, cache_root: Path):
+        return test_config.run(
+            [str(self.envy), "--cache-root", str(cache_root), "cache", "--self-deploy"],
+            capture_output=True,
+            text=True,
+            env=test_config.get_test_env(),
+        )
+
+    def test_installs_quietly(self):
+        result = self._self_deploy(self.cache_root)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)  # a launcher's pass must not print
+        version_dir = self.cache_root / "envy" / test_config.get_envy_version()
+        self.assertTrue((version_dir / self.envy.name).is_file())
+        self.assertTrue((version_dir / "envy.lua").is_file(), "types are half the install")
+        self.assertFalse((self.cache_root / "shell").exists(), "hooks are the command's job")
+
+    def test_fails_naming_the_root_when_nothing_landed(self):
+        blocker = self.make_temp_dir("blocker") / "a-file"
+        blocker.write_bytes(b"")  # a root beneath a file can never be created
+
+        result = self._self_deploy(blocker / "cache")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("not installed", result.stderr)
+        self.assertPathContains(result.stderr, str(blocker / "cache"))
+
+    def test_a_release_run_by_hand_is_never_deleted(self):
+        """`./envy init` from a GitHub download, even one in a launcher-shaped temp dir."""
+        tmp = self.make_temp_dir("tmp")
+        download = tmp / "envy-AbCdEfGh" / self.envy.name
+        download.parent.mkdir()
+        shutil.copy2(self.envy, download)
+        env = {**test_config.get_test_env(), **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))}
+        project = self.make_temp_dir("project")
+
+        for argv in (
+            ["cache", "--self-deploy"],
+            ["init", str(project), str(project / "tools"), "--platform", test_config.HOST_PLATFORMS],
+        ):
+            with self.subTest(argv=argv[0]):
+                result = test_config.run(
+                    [str(download), "--cache-root", str(self.cache_root), *argv],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(download.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

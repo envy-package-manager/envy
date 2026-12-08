@@ -23,7 +23,7 @@ The version is the *only* project value a script carries. The mirror and the sum
 
 **Fast path:** If envy is cached, the bootstrap adds ~0ms overhead—it's just `exec`.
 
-**Self-deployment:** Envy handles its own cache installation. The bootstrap script execs whichever binary it found — a cached one, or a fresh download in a temp location. On startup, envy checks if the expected cache location exists; if not, it copies itself there and extracts types alongside. This keeps bootstrap scripts simple (no `mkdir`, no knowledge of cache internals) and makes envy the single source of truth for cache structure. A binary borrowed from the user-wide tree is copied into the project's own on the same pass, so the local tree ends up self-contained either way.
+**Self-deployment:** Envy handles its own cache installation. The bootstrap script execs a cached binary; a fresh download first installs itself (`cache --self-deploy`), its temp dir is deleted, and the cache copy runs. See `docs/cache.md` for when a download runs from temp instead. On startup, envy checks if the expected cache location exists; if not, it copies itself there and extracts types alongside. This keeps bootstrap scripts simple (no `mkdir`, no knowledge of cache internals) and makes envy the single source of truth for cache structure. A binary borrowed from the user-wide tree is copied into the project's own on the same pass, so the local tree ends up self-contained either way.
 
 **Concurrent installation:** Multiple envy instances may attempt self-deployment simultaneously (e.g., parallel CI jobs, multiple terminals). Envy uses the same cache locking strategy as spec and package installation: acquire exclusive lock on `$CACHE/locks/envy.$VERSION.lock`, check if already deployed (another process may have finished), deploy if still missing, release lock. Lock-free fast path: if `$CACHE/envy/$VERSION/envy` exists, skip locking entirely.
 
@@ -38,7 +38,7 @@ envy init <project-dir> <bin-dir> --platform=posix|windows|all [--envy-version=X
 - `project-dir`: Where manifest (`envy.lua`) and IDE config (`.luarc.json`) live; one already holding `envy.lua` is refused—`install --sync-only` restamps, `envy use` retargets
 - `bin-dir`: Where bootstrap script (`envy`) lives. Relative values resolve against `project-dir`, not the cwd—`envy init proj bin` writes `proj/bin` from anywhere. A bin dir outside a root project warns: its scripts resolve whichever project encloses them
 - `--platform`: Required, no default; stamped as `@envy platforms`
-- `--envy-version`: Initialize the project at this version instead of the running binary's. Every version `init` writes is the running binary's, so this re-execs into the requested one—downloading it to a temp dir if the cache lacks it—and that binary does the init. The flag is parent-side and is stripped from the child's argv: a plain `init` stamps its own version, which is the requested one, and every release predating the flag would reject it as an unknown option. A dev build (0.0.0) or `ENVY_NO_REEXEC` cannot re-exec: `init` warns and stamps itself
+- `--envy-version`: Initialize the project at this version instead of the running binary's. Every version `init` writes is the running binary's, so this re-execs into the requested one—downloading it if the cache lacks it—and that binary does the init. The flag is parent-side and is stripped from the child's argv: a plain `init` stamps its own version, which is the requested one, and every release predating the flag would reject it as an unknown option. A dev build (0.0.0) or `ENVY_NO_REEXEC` cannot re-exec: `init` warns and stamps itself
 - `--mirror`: Override default GitHub releases URL (for enterprise/air-gapped environments). Also where `--envy-version` downloads the requested release from, since the flag's value is the `@envy mirror` the project is about to get—so precedence is the usual `ENVY_MIRROR` > `--mirror` > envy upstream, and an air-gapped init needs no env var
 - `--pin-sums`: Fetch this release's `SHA256SUMS` and pin its hash, so bootstrap attests every envy binary it downloads. Needs network; fails before writing anything. Runs after the `--envy-version` re-exec, so the pin describes the version actually stamped
 
@@ -241,7 +241,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 - **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
-**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp location and exec from there. The envy binary self-deploys to the cache on startup. This keeps bootstrap scripts simple and makes envy the single authority on cache layout.
+**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp dir, have the download install itself (`cache --self-deploy`), delete the dir and exec the cache copy. This keeps bootstrap scripts simple and makes envy the single authority on cache layout.
 
 ### Unix Script (`envy`)
 
@@ -663,9 +663,9 @@ still runs. A `@envy sha256sums` pin skips step 4 and downloads instead.
 3. **Resolve cache dir** → `~/Library/Caches/envy`
 4. **Check candidates** → `$CACHE/envy/1.2.3/envy` not found
 5. **Determine platform** → darwin-arm64
-6. **Download to temp** → `curl https://github.com/.../envy-darwin-arm64.tar.gz` → unpack to `/tmp/envy-1.2.3-$$`
-7. **exec** → temp binary (bootstrap's job is done)
-8. **envy self-deploys** → copies self to `$CACHE/envy/1.2.3/envy`, extracts types alongside
+6. **Download to temp** → `curl https://github.com/.../envy-darwin-arm64.tar.gz` → unpack to `$TMPDIR/envy-XXXXXXXX`
+7. **Install pass** → `<temp>/envy cache --self-deploy` copies itself to `$CACHE/envy/1.2.3/envy`, types alongside
+8. **Delete temp, exec** → the cache copy (bootstrap's job is done); a download that could not land runs from temp instead
 9. **envy install runs** → normal package installation
 
 Next bootstrap run finds the cached version and skips download.

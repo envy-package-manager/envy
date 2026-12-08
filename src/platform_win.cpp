@@ -591,11 +591,11 @@ std::string build_env_block(std::vector<std::string> const &env) {
   return block;
 }
 
-}  // namespace
-
-int exec_process(std::filesystem::path const &binary,
-                 char **argv,
-                 std::vector<std::string> env) {
+// Spawn and wait; `quiet` puts every stdio stream on NUL instead of inheriting ours.
+int spawn_and_wait(std::filesystem::path const &binary,
+                   char **argv,
+                   std::vector<std::string> const &env,
+                   bool quiet) {
   auto cmdline{ build_cmdline(argv) };
   auto env_block{ build_env_block(env) };
 
@@ -603,18 +603,33 @@ int exec_process(std::filesystem::path const &binary,
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
 
-  if (!CreateProcessA(binary.string().c_str(),
-                      cmdline.data(),
-                      nullptr,
-                      nullptr,
-                      TRUE,
-                      0,
-                      env_block.data(),
-                      nullptr,
-                      &si,
-                      &pi)) {
-    throw_runtime_error({ "exec_process: CreateProcess failed: ", GetLastError() });
+  SECURITY_ATTRIBUTES inheritable{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
+  HANDLE const nul{ quiet ? CreateFileA("NUL",
+                                        GENERIC_READ | GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        &inheritable,
+                                        OPEN_EXISTING,
+                                        0,
+                                        nullptr)
+                          : INVALID_HANDLE_VALUE };
+  if (nul != INVALID_HANDLE_VALUE) {
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = si.hStdOutput = si.hStdError = nul;
   }
+
+  BOOL const started{ CreateProcessA(binary.string().c_str(),
+                                     cmdline.data(),
+                                     nullptr,
+                                     nullptr,
+                                     TRUE,
+                                     0,
+                                     env_block.data(),
+                                     nullptr,
+                                     &si,
+                                     &pi) };
+  DWORD const err{ GetLastError() };
+  if (nul != INVALID_HANDLE_VALUE) { CloseHandle(nul); }
+  if (!started) { throw_runtime_error({ "exec_process: CreateProcess failed: ", err }); }
 
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD exit_code{};
@@ -623,6 +638,20 @@ int exec_process(std::filesystem::path const &binary,
   CloseHandle(pi.hThread);
 
   return static_cast<int>(exit_code);
+}
+
+}  // namespace
+
+int exec_process(std::filesystem::path const &binary,
+                 char **argv,
+                 std::vector<std::string> env) {
+  return spawn_and_wait(binary, argv, env, false);
+}
+
+int run_process_quiet(std::filesystem::path const &binary,
+                      char **argv,
+                      std::vector<std::string> env) {
+  return spawn_and_wait(binary, argv, env, true);
 }
 
 std::string_view exe_suffix() { return ".exe"; }

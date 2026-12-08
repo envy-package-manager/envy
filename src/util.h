@@ -366,6 +366,7 @@ class scoped_path_cleanup : public unmovable {
   ~scoped_path_cleanup();
 
   void reset(std::filesystem::path path = {});
+  void release() { path_.clear(); }  // keep it after all
   std::filesystem::path const &path() const { return path_; }
 
  private:

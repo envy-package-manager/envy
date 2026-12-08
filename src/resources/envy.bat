@@ -256,10 +256,8 @@ if defined ENVY_USES_NEW_DIRECTIVES if not "!ENVY_VERSION!"=="0.0.0" (
     if errorlevel 1 exit /b 1
 )
 
-REM Regular and non-empty: bare `if exist` accepts a directory or a zero-length file.
 set "ENVY_BIN=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-set "ENVY_BIN_OK="
-if exist "!ENVY_BIN!" if not exist "!ENVY_BIN!\" for %%I in ("!ENVY_BIN!") do if not "%%~zI"=="0" set "ENVY_BIN_OK=1"
+call :usable "!ENVY_BIN!"
 if defined ENVY_BIN_OK goto :run
 
 REM A local tree borrows the user's own copy. Above the "Downloading envy" banner, so a hit
@@ -268,8 +266,7 @@ if not "!ENVY_MODE!"=="local" goto :no_shared_probe
 if defined ENVY_SUMS_PIN goto :no_shared_probe
 if not defined ENVY_SHARED_CACHE goto :no_shared_probe
 set "ENVY_SHARED_BIN=!ENVY_SHARED_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-set "ENVY_BIN_OK="
-if exist "!ENVY_SHARED_BIN!" if not exist "!ENVY_SHARED_BIN!\" for %%I in ("!ENVY_SHARED_BIN!") do if not "%%~zI"=="0" set "ENVY_BIN_OK=1"
+call :usable "!ENVY_SHARED_BIN!"
 if not defined ENVY_BIN_OK goto :no_shared_probe
 set "ENVY_BIN=!ENVY_SHARED_BIN!"
 goto :run
@@ -372,10 +369,35 @@ if not defined ENVY_OK (
 )
 if not defined ENVY_OK (echo ERROR: Failed to extract envy >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
 del "!ENVY_TEMP_ZIP!" 2>nul
+del "!ENVY_TEMP_DIR!\SHA256SUMS" 2>nul
 REM tar succeeds on an empty archive; without this, :run reports a missing path instead.
 if not exist "!ENVY_TEMP_DIR!\envy.exe" (echo ERROR: archive from !ENVY_URL! contained no envy binary >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & exit /b 1)
+REM These name a tree other than this launcher's (--local and --shared only `cache` takes),
+REM so a pass here would fill the wrong one: such a command runs from TEMP.
+REM cmd splits `--flag=value` at the `=`, so the bare names catch both spellings.
 set "ENVY_BIN=!ENVY_TEMP_DIR!\envy.exe"
+set "ENVY_SCAN=1"
+for %%A in (%*) do if defined ENVY_SCAN (
+    if "%%~A"=="--" set "ENVY_SCAN="
+    for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
+)
+REM Install pass: the download deploys itself here and the cache copy runs. If nothing landed
+REM (an unwritable cache, a release predating the flag), the download runs from TEMP.
+"!ENVY_TEMP_DIR!\envy.exe" --cache-root "!ENVY_CACHE!" cache --self-deploy >nul 2>&1
+call :usable "!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
+if not defined ENVY_BIN_OK goto :run
+set "ENVY_BIN=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
+rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
+REM Antivirus may still hold the exe that just ran; one retry after a second.
+if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
 goto :run
+
+REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
+REM accepts a directory or a zero-length file. Reached only by `call`.
+:usable
+set "ENVY_BIN_OK="
+if exist "%~1" if not exist "%~1\" if not "%~z1"=="0" set "ENVY_BIN_OK=1"
+exit /b 0
 
 REM :read_root -- ENVY_IS_ROOT out, manifest path in %1. Header-only scan, same rules as
 REM the one above. A subroutine so the early-exit `goto` lands at a scope's top level

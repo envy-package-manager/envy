@@ -21,6 +21,13 @@ namespace envy {
 
 namespace {
 
+constexpr char kEnvyTypesFile[]{ "envy.lua" };  // a deployed envy's types, beside it
+
+// Whole once the binary can run and its types sit beside it; launchers check the same.
+bool envy_whole(path const &binary, path const &types) {
+  return platform::can_execute_file(binary) && platform::file_exists(types);
+}
+
 // Absolute, separator-consistent, and free of '.'/'..' segments. Callers compare these
 // paths and print them; `operator/` alone leaves `C:\proj` / `out/.envy` mixed.
 path normalized(path p) { return p.lexically_normal().make_preferred(); }
@@ -662,9 +669,9 @@ cache::ensure_result cache::ensure_spec(
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {
   path const envy_dir{ m->root_ / "envy" / std::string{ version } };
   path const binary_path{ envy_dir / platform::exe_name("envy") };
-  path const types_path{ envy_dir / "envy.lua" };
+  path const types_path{ envy_dir / kEnvyTypesFile };
 
-  if (std::filesystem::exists(binary_path) && std::filesystem::exists(types_path)) {
+  if (envy_whole(binary_path, types_path)) {
     return { envy_dir, binary_path, types_path, true, std::nullopt };
   }
 
@@ -673,13 +680,20 @@ cache::envy_ensure_result cache::ensure_envy(std::string_view version) {
                             ("envy." + std::string{ version } + ".lock") };
 
   // Re-check after lock (another process may have completed)
-  if (std::filesystem::exists(binary_path) && std::filesystem::exists(types_path)) {
+  if (envy_whole(binary_path, types_path)) {
     return { envy_dir, binary_path, types_path, true, std::nullopt };
   }
 
   std::filesystem::create_directories(envy_dir);
 
   return { envy_dir, binary_path, types_path, false, std::move(lock) };
+}
+
+std::optional<path> cache::envy_installed(std::string_view version) const {
+  path const envy_dir{ m->root_ / "envy" / std::string{ version } };
+  path binary{ envy_dir / platform::exe_name("envy") };
+  if (!envy_whole(binary, envy_dir / kEnvyTypesFile)) { return std::nullopt; }
+  return binary;
 }
 
 }  // namespace envy

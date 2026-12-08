@@ -44,8 +44,9 @@ int main(int argc, char *argv[]) {
     if (!args.cmd_cfg.has_value()) { return EXIT_FAILURE; }
 
     try {
-      auto const target{ envy::deploy_target(args) };
-      envy::self_deploy::ensure(target.root, target.mode);
+      if (auto const target{ envy::deploy_target(args) }) {
+        envy::self_deploy::ensure(target->root, target->mode);
+      }
 
       auto cmd{ envy::visit(
           [&args](auto const &cfg) { return envy::cmd::create(cfg, args.cache_root); },
@@ -54,7 +55,12 @@ int main(int argc, char *argv[]) {
       cmd->execute();
     } catch (envy::reexec_request const &rr) {
       envy::aws_shutdown();  // aws-c-io's sockets and pipes aren't close-on-exec
-      return envy::reexec_exec(rr, argv);
+      try {
+        return envy::reexec_exec(rr, argv);
+      } catch (std::exception const &ex) {  // nothing outside this handler catches it
+        envy::tui::error("%s", ex.what());
+        return EXIT_FAILURE;
+      }
     } catch (envy::exec_request &er) {
       exec = std::move(er);
     } catch (std::exception const &ex) {

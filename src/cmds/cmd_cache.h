@@ -16,10 +16,18 @@ class cmd_cache : public cmd {
   struct cfg : cmd_cfg<cmd_cache>, cmd_project_anchor {
     // REPORT is the usage table; PRINT_ROOT and PRINT_USER_WIDE_ROOT are launcher-parity
     // oracles for the two roots, printed alone so a test pays for no disk walk.
-    enum class action { REPORT, PRINT_ROOT, PRINT_USER_WIDE_ROOT, SET_LOCAL, SET_SHARED };
+    // SELF_DEPLOY is the install pass run on a fresh download before it is deleted.
+    enum class action {
+      REPORT,
+      PRINT_ROOT,
+      PRINT_USER_WIDE_ROOT,
+      SET_LOCAL,
+      SET_SHARED,
+      SELF_DEPLOY
+    };
     action act{ action::REPORT };
     // Parse scratch, one per mutually exclusive flag; folded into `act` once argv parses.
-    bool want_root{}, want_user_wide{}, want_local{}, want_shared{};
+    bool want_root{}, want_user_wide{}, want_local{}, want_shared{}, want_self_deploy{};
   };
 
   static cli_cmd &register_cli(cli_cmd &app, cfg &c);

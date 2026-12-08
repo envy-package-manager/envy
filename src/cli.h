@@ -72,6 +72,7 @@ std::optional<std::filesystem::path> project_anchor(cli_args::cmd_cfg_t const &c
 
 // The cache root this process self-deploys into, decided from the parsed arguments and
 // whatever project they anchor on. Best-effort: never throws, defaults on any failure.
-cache_root_resolution deploy_target(cli_args const &args);
+// nullopt for `cache --self-deploy`, which deploys itself and leaves the hooks alone.
+std::optional<cache_root_resolution> deploy_target(cli_args const &args);
 
 }  // namespace envy

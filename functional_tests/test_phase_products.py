@@ -604,6 +604,81 @@ class TestPhaseProducts(EnvyTestCase):
                           ("local.c@v1", c), deploy=True)
         self.assertEqual(["p"], self.recorded(m))
 
+    # -- bare names through a third-party script ---------------------------
+    # A build script, not envy's shell, resolves the name: the bin dir and ENVY_PHASE must
+    # survive the hop, and each nested envy must run without waiting on a lock.
+
+    def script(self, name: str, posix: str, cmd: str) -> Path:
+        """A third-party script: sh on POSIX, cmd (`call` for a bin-dir name) on Windows."""
+        path = self.work / (f"{name}.cmd" if WINDOWS else name)
+        path.write_text(f"@echo off\n{cmd}" if WINDOWS else f"#!/bin/sh\nset -e\n{posix}")
+        if not WINDOWS:
+            path.chmod(0o755)
+        return path
+
+    def outer_spec(self) -> Path:
+        """local.outer@v1: `outer` is a user-managed script that runs bare `rec` itself."""
+        outer = self.script("outer", 'rec "$1" outer-saw "$2"\n', "call rec %1 outer-saw %2\n")
+        return self.user_spec("outer", f'{{ outer = "{outer.as_posix()}" }}')
+
+    def test_a_script_runs_a_bare_product_then_carries_on(self):
+        build = self.script("build", 'rec "$1" s\necho after > "$2"\n',
+                            'call rec %1 s\n>"%~2" echo after\n')
+        c = self.consumer(f'BUILD = "{build.as_posix()} out.json after.txt"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["s"], self.recorded(m))
+        after = self.pkg_dir(m, "local.c@v1") / "after.txt"
+        self.assertEqual("after", after.read_text().strip())
+
+    @unittest.skipIf(WINDOWS, "CreateProcess skips PATHEXT: no .bat (docs/products.md)")
+    def test_a_python_script_runs_a_bare_product(self):
+        build = self.work / "build.py"
+        build.write_text("import subprocess, sys\n"
+                         "subprocess.run(['rec', sys.argv[1], 'py'], check=True)\n")
+        c = self.consumer(f'BUILD = "{PY.as_posix()} {build.as_posix()} out.json"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["py"], self.recorded(m))
+
+    def test_envy_run_of_a_script_runs_a_bare_product(self):
+        build = self.script("build", 'rec "$1" r\n', "call rec %1 r\n")
+        c = self.consumer(f'BUILD = function() envy.run("{build.as_posix()} out.json") end\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["r"], self.recorded(m))
+
+    def test_a_product_runs_another_by_bare_name(self):
+        """Two nested envys deep: script, then `outer`, then `rec`."""
+        build = self.script("build", 'outer "$1" deep\n', "call outer %1 deep\n")
+        c = self.consumer(f'BUILD = "{build.as_posix()} out.json"\n',
+                          deps='{ product = "rec" }, { product = "outer" }')
+        m = self.manifest(("local.outer@v1", self.outer_spec()), ("local.c@v1", c),
+                          deploy=True)
+        self.assertEqual(["outer-saw", "deep"], self.recorded(m))
+
+    def test_a_script_runs_its_packages_own_product(self):
+        """The package holds its own lock mid-build; its script's nested envy must not wait."""
+        build = self.script("build", 'own "$1" mine\n', "call own %1 mine\n")
+        c = self.consumer(f'BUILD = "{build.as_posix()} out.json"\n'
+                          'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        self.assertEqual(["mine"], self.recorded(m))
+
+    def test_parallel_builds_run_shared_products_through_scripts(self):
+        build = self.script("build", 'rec "$1" a\nouter "$2" b\n',
+                            "call rec %1 a\ncall outer %2 b\n")
+        names = ("c", "d", "e", "f")
+        specs = [("local.outer@v1", self.outer_spec())]
+        specs += [(f"local.{n}@v1", self.write_spec(
+            f"{n}.lua",
+            f'IDENTITY = "local.{n}@v1"\n'
+            'DEPENDENCIES = { { product = "rec" }, { product = "outer" } }\n'
+            f'FETCH = function() end\nBUILD = "{build.as_posix()} a.json b.json"\n'))
+            for n in names]
+        m = self.manifest(*specs, deploy=True)
+        self.install_ok(m)
+        for n in names:
+            self.assertEqual(["a"], self.read(m, "a.json", f"local.{n}@v1"))
+            self.assertEqual(["outer-saw", "b"], self.read(m, "b.json", f"local.{n}@v1"))
+
     @unittest.skipIf(" " in str(PY), "the interpreter is written unquoted")
     def test_fetch_dependency_builds_without_the_bin_dir(self):
         """It builds during resolution, before stamping; a bare name's resolve would wait
