@@ -49,10 +49,12 @@ shell_info const *find_shell(std::string const &name) {
 
 // nullopt, warned, for a manifest envy rejects: nothing moves the hook path, so the line
 // still prints, but there is no tree to deploy into.
-std::optional<cache_root_resolution> shell_cache(std::optional<fs::path> const &cli_cache_root,
-                                                 std::optional<fs::path> const &project_dir) {
+std::optional<cache_root_resolution> shell_cache(
+    std::optional<fs::path> const &cli_cache_root,
+    std::optional<fs::path> const &project_dir) {
   try {
-    return resolve_cache_root(cmd_cache_request(cli_cache_root, project_dir, std::nullopt));
+    return resolve_cache_root(
+        cmd_cache_request(cli_cache_root, project_dir, std::nullopt));
   } catch (std::exception const &e) {
     tui::warn("shell: %s", e.what());
     return std::nullopt;

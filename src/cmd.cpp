@@ -133,14 +133,16 @@ void cmd_print_sizes(char const *label, std::vector<cmd_size_section> const &sec
   tui::print_stdout("\n  %-*s  %*s\n", lw, "TOTAL", sw, total_text.c_str());
 }
 
-cache_root_request cmd_cache_request(std::optional<std::filesystem::path> const &cli_cache_root,
-                                     std::optional<std::filesystem::path> const &project_dir,
-                                     std::optional<std::filesystem::path> const &manifest_path) {
+cache_root_request cmd_cache_request(
+    std::optional<std::filesystem::path> const &cli_cache_root,
+    std::optional<std::filesystem::path> const &project_dir,
+    std::optional<std::filesystem::path> const &manifest_path) {
   if (cli_cache_root) { return { .cli_override = cli_cache_root }; }  // nothing to parse
-  auto const found{ manifest_path ? std::optional{ manifest::find_and_discover(
-                                        manifest_path, false, project_dir) }
-                                  : manifest::discover(
-                                        false, manifest::discovery_start_dir(project_dir)) };
+  auto const found{
+    manifest_path
+        ? std::optional{ manifest::find_and_discover(manifest_path, false, project_dir) }
+        : manifest::discover(false, manifest::discovery_start_dir(project_dir))
+  };
   return found ? found->meta.cache_request(std::nullopt, found->path.parent_path())
                : cache_root_request{};
 }

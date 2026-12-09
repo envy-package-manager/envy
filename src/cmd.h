@@ -51,9 +51,10 @@ cmd_startup cmd_startup_load(std::string_view cmd_name,
 
 // For a command that needs no project: the override alone, else the cache of the project
 // at manifest_path or found from project_dir, else the user-wide one.
-cache_root_request cmd_cache_request(std::optional<std::filesystem::path> const &cli_cache_root,
-                                     std::optional<std::filesystem::path> const &project_dir,
-                                     std::optional<std::filesystem::path> const &manifest_path);
+cache_root_request cmd_cache_request(
+    std::optional<std::filesystem::path> const &cli_cache_root,
+    std::optional<std::filesystem::path> const &project_dir,
+    std::optional<std::filesystem::path> const &manifest_path);
 
 // --subproject means "the manifest nearest to where I stand", so it anchors on the CWD
 // even under an injected --project -- a launcher's bin dir is the wrong "here".
