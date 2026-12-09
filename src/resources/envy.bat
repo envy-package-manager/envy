@@ -17,13 +17,14 @@ if "!ENVY_DIR:~-1!"=="\" set "ENVY_DIR=!ENVY_DIR:~0,-1!"
 REM As discover(): up to a `.git` dir or the drive root, the first root manifest, else the
 REM topmost `root "false"` one -- either way the last scanned, so ENVY_D_* are its own.
 :findloop
-if exist "!ENVY_DIR!\envy.lua" (
-    set "ENVY_SCAN_FILE=!ENVY_DIR!\envy.lua"
-    call :scan_header
-    if errorlevel 1 exit /b 1
-    set "ENVY_MANIFEST=!ENVY_SCAN_FILE!"
-    if not "!ENVY_D_root!"=="false" goto :found
-)
+if not exist "!ENVY_DIR!\envy.lua" goto :walk_up
+set "ENVY_SCAN_FILE=!ENVY_DIR!\envy.lua"
+call :scan_header
+REM A flag, not errorlevel: `exit /b 1` from the scan's `for` reached cmd /c as 0.
+if defined ENVY_BAD exit /b 1
+set "ENVY_MANIFEST=!ENVY_SCAN_FILE!"
+if not "!ENVY_D_root!"=="false" goto :found
+:walk_up
 REM The trailing backslash makes `if exist` test for a directory, as discover() does.
 if exist "!ENVY_DIR!\.git\" goto :walk_end
 for %%I in ("!ENVY_DIR!\..") do set "ENVY_PARENT=%%~fI"
@@ -393,11 +394,12 @@ set "ENVY_BIN_OK="
 if exist "%~1" if not exist "%~1\" if not "%~z1"=="0" set "ENVY_BIN_OK=1"
 exit /b 0
 
-REM :scan_header -- ENVY_SCAN_FILE in, ENVY_D_<key> out; header only. Exits 1, before any
-REM network, on what envy rejects: a malformed, empty or repeated directive. `call` only.
+REM :scan_header -- ENVY_SCAN_FILE in, ENVY_D_<key> out; header only. Sets ENVY_BAD, and says
+REM why, on what envy rejects: a malformed, empty or repeated directive. `call` only.
 :scan_header
 for %%k in (!ENVY_KEYS!) do set "ENVY_D_%%k="
 set "ENVY_SEEN= "
+set "ENVY_BAD="
 REM Default delims keep a leading tab out of %%a; `eol=` clears `;` and must go last. With
 REM [a-z0-9-] as delims, a key byte outside them is the only token the inner `for` sees.
 for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_SCAN_FILE!") do (
@@ -417,11 +419,12 @@ for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_SCAN_FILE!") do (
         if not defined ENVY_BAD for %%k in (!ENVY_KEYS!) do if "%%c"=="%%k" set "ENVY_D_%%k=!ENVY_VAL!"
     )
     if defined ENVY_BAD (
-        echo ERROR: !ENVY_BAD! '@envy' directive in !ENVY_SCAN_FILE!: %%a %%b %%c %%d >&2
-        exit /b 1
+        set "ENVY_BAD_LINE=%%a %%b %%c %%d"
+        goto :scan_header_done
     )
 )
 :scan_header_done
+if defined ENVY_BAD echo ERROR: !ENVY_BAD! '@envy' directive in !ENVY_SCAN_FILE!: !ENVY_BAD_LINE! >&2
 exit /b 0
 
 REM :directive_value -- ENVY_RAW (opening quote onward) in; ENVY_VAL, up to the closing quote,
