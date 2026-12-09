@@ -72,11 +72,9 @@ picojson::array parse_library_raw(std::string const &json) {
   return root.get<picojson::object>().at("workspace.library").get<picojson::array>();
 }
 
-std::vector<std::string> const kCanonical{
-  "~/Library/Caches/envy/envy/1.0.0",
-  "~/.cache/envy/envy/1.0.0",
-  "${env:LOCALAPPDATA}/envy/envy/1.0.0"
-};
+std::vector<std::string> const kCanonical{ "~/Library/Caches/envy/envy/1.0.0",
+                                           "~/.cache/envy/envy/1.0.0",
+                                           "${env:LOCALAPPDATA}/envy/envy/1.0.0" };
 
 }  // namespace
 

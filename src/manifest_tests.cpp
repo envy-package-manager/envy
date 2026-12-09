@@ -281,15 +281,22 @@ TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
 }
 
 TEST_CASE("envy_directive_value_problem: what init and use may stamp or fetch from") {
-  for (char const *ok : { "https://h:8443/a-b_c.d~e%20f?x=1&y=2", "s3://b/r",
-                          "file://C:\\mirrors\\envy", "tools/x" }) {
+  for (char const *ok : { "https://h:8443/a-b_c.d~e%20f?x=1&y=2",
+                          "s3://b/r",
+                          "file://C:\\mirrors\\envy",
+                          "tools/x" }) {
     CAPTURE(ok);
     CHECK(envy::envy_directive_value_problem(ok) == nullptr);
   }
   // `tools"x` reads back as `tools`; a newline would stamp a second directive.
   using sv = std::string_view;
-  for (sv bad : { sv{ "tools\"x" }, sv{ "https://x\n-- @envy version" }, sv{ "a\rb" },
-                  sv{ "a\tb" }, sv{ "a!b" }, sv{}, sv{ "a\0b", 3 } }) {
+  for (sv bad : { sv{ "tools\"x" },
+                  sv{ "https://x\n-- @envy version" },
+                  sv{ "a\rb" },
+                  sv{ "a\tb" },
+                  sv{ "a!b" },
+                  sv{},
+                  sv{ "a\0b", 3 } }) {
     CAPTURE(bad);
     CHECK(envy::envy_directive_value_problem(bad) != nullptr);
   }

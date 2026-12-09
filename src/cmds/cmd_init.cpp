@@ -73,7 +73,8 @@ void replace_all(std::string &s, std::string_view from, std::string_view to) {
 // the published file byte-for-byte, and this binary has no copy of it.
 std::string fetch_sums_pin(std::optional<std::string> const &mirror) {
   auto const url{ envy_release_sums_url(
-      envy_release_mirror(std::getenv("ENVY_MIRROR"), mirror), ENVY_VERSION_STR) };
+      envy_release_mirror(std::getenv("ENVY_MIRROR"), mirror),
+      ENVY_VERSION_STR) };
 
   auto const tmp{ platform::create_unique_temp_dir("envy-init-sums") };
   scoped_path_cleanup const cleanup{ tmp };

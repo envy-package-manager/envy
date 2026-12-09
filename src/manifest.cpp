@@ -557,9 +557,8 @@ envy_meta parse_header(std::string_view content) {
         } else if (key == "schema") {
           if (value.size() > 4 || value[0] == '0' ||
               value.find_first_not_of("0123456789") != std::string_view::npos) {
-            throw_runtime_error({ "'@envy schema' must be a positive integer, got '",
-                                  value,
-                                  "'" });
+            throw_runtime_error(
+                { "'@envy schema' must be a positive integer, got '", value, "'" });
           }
           result.schema = std::stoi(std::string{ value });
         } else if (key == "deploy") {
