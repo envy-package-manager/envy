@@ -155,8 +155,9 @@ class TestDeployTarget(EnvyTestCase):
         concurrent `cache --local` could split."""
         s = self._scene()
         trace = s.outside / "trace.jsonl"
+        sh = "powershell" if sys.platform == "win32" else "bash"  # what each OS activates
 
-        r = self._envy(s, f"--trace=file:{trace}", "--project", s.p, "activate", "bash",
+        r = self._envy(s, f"--trace=file:{trace}", "--project", s.p, "activate", sh,
                        cwd=s.outside)
 
         self.assertEqual(0, r.returncode, r.stderr)
