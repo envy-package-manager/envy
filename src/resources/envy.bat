@@ -9,14 +9,17 @@ if defined ENVY_MIRROR set "ENVY_ENV_MIRROR=%ENVY_MIRROR%"
 set "ENVY_FALLBACK_VERSION=@@ENVY_VERSION@@"
 set "ENVY_MIN_DIRECTIVE_VERSION=@@MIN_DIRECTIVE_VERSION@@"
 
+REM The `@envy` keys this script reads; :scan_header refuses a repeat of any of them.
+set "ENVY_KEYS=version cache-local cache-mode state-dir mirror sha256sums root"
 set "ENVY_MANIFEST="
 set "ENVY_CANDIDATE="
 set "ENVY_DIR=%~dp0"
 if "!ENVY_DIR:~-1!"=="\" set "ENVY_DIR=!ENVY_DIR:~0,-1!"
 :findloop
 if exist "!ENVY_DIR!\envy.lua" (
-    call :read_root "!ENVY_DIR!\envy.lua"
-    if "!ENVY_IS_ROOT!"=="true" (
+    call :scan_header "!ENVY_DIR!\envy.lua"
+    if errorlevel 1 exit /b 1
+    if not "!ENVY_D_root!"=="false" (
         set "ENVY_MANIFEST=!ENVY_DIR!\envy.lua"
         goto :found
     ) else (
@@ -44,36 +47,14 @@ set "ENVY_DIR=!ENVY_PARENT!"
 goto :findloop
 :found
 
-set "ENVY_VERSION="
-set "ENVY_CACHE_LOCAL="
-set "ENVY_CACHE_MODE="
-set "ENVY_STATE_DIR_REL="
-set "ENVY_MANIFEST_MIRROR="
-set "ENVY_SUMS_PIN="
-
-REM Header only, stopping at the first code line, matching parse_envy_meta. No line cap. No
-REM `delims=` override (default space+tab keeps a tab-indented comment's tab out of %%a);
-REM `eol=` clears cmd's `;` comment char, and is last because it eats the next character.
-for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_MANIFEST!") do (
-    set "ENVY_TOK=%%a"
-    if not "!ENVY_TOK:~0,2!"=="--" goto :done_parse
-    if "%%a"=="--" if "%%b"=="@envy" (
-        set "ENVY_KEY=%%c"
-        set "ENVY_RAW=%%d"
-        if defined ENVY_RAW (
-            call :quoted_value
-            if defined ENVY_VAL (
-                if "!ENVY_KEY!"=="version" set "ENVY_VERSION=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="cache-local" set "ENVY_CACHE_LOCAL=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="cache-mode" set "ENVY_CACHE_MODE=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="state-dir" set "ENVY_STATE_DIR_REL=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="mirror" set "ENVY_MANIFEST_MIRROR=!ENVY_VAL!"
-                if "!ENVY_KEY!"=="sha256sums" set "ENVY_SUMS_PIN=!ENVY_VAL!"
-            )
-        )
-    )
-)
-:done_parse
+call :scan_header "!ENVY_MANIFEST!"
+if errorlevel 1 exit /b 1
+set "ENVY_VERSION=!ENVY_D_version!"
+set "ENVY_CACHE_LOCAL=!ENVY_D_cache-local!"
+set "ENVY_CACHE_MODE=!ENVY_D_cache-mode!"
+set "ENVY_STATE_DIR_REL=!ENVY_D_state-dir!"
+set "ENVY_MANIFEST_MIRROR=!ENVY_D_mirror!"
+set "ENVY_SUMS_PIN=!ENVY_D_sha256sums!"
 
 REM Captured before the resolution chain overwrites it: a pin is meaningless against a
 REM resolved version.
@@ -428,30 +409,50 @@ set "ENVY_BIN_OK="
 if exist "%~1" if not exist "%~1\" if not "%~z1"=="0" set "ENVY_BIN_OK=1"
 exit /b 0
 
-REM :read_root -- ENVY_IS_ROOT out, manifest path in %1. Header-only scan, same rules as
-REM the one above. A subroutine so the early-exit `goto` lands at a scope's top level
-REM instead of tearing out of the caller's `if exist (...)` block. Reached only by `call`.
-:read_root
-set "ENVY_IS_ROOT=true"
-for /f "usebackq tokens=1,2,3,4 eol=" %%a in ("%~1") do (
+REM :scan_header -- manifest path in %1; ENVY_D_<key> out for each key this script reads.
+REM Header only, stopping at the first code line, as parse_envy_meta does. A malformed or
+REM empty directive, or a repeated key read here, fails before any network: envy rejects
+REM it too, but only after this script has acted on it. Default delims keep a leading tab
+REM out of %%a; `eol=` clears cmd's `;` comment char and goes last. Reached only by `call`.
+:scan_header
+for %%k in (!ENVY_KEYS!) do set "ENVY_D_%%k="
+set "ENVY_SCAN_FILE=%~1"
+for /f "usebackq tokens=1,2,3,* eol=" %%a in ("%~1") do (
     set "ENVY_TOK=%%a"
-    if not "!ENVY_TOK:~0,2!"=="--" goto :read_root_done
-    if "%%a"=="--" if "%%b"=="@envy" if "%%c"=="root" (
-        set "ENVY_VAL=%%d"
-        set "ENVY_VAL=!ENVY_VAL:"=!"
-        if "!ENVY_VAL!"=="false" set "ENVY_IS_ROOT=false"
+    if not "!ENVY_TOK:~0,2!"=="--" goto :scan_header_done
+    set "ENVY_TAG=%%b"
+    set "ENVY_BAD="
+    if "!ENVY_TOK:~0,7!"=="--@envy" set "ENVY_BAD=malformed"
+    if "%%a"=="--" if "!ENVY_TAG:~0,5!"=="@envy" (
+        set "ENVY_RAW=%%d"
+        if not "%%b"=="@envy" set "ENVY_BAD=malformed"
+        if not defined ENVY_RAW set "ENVY_BAD=malformed"
+        if not defined ENVY_BAD call :directive_value
+        if not defined ENVY_BAD for %%k in (!ENVY_KEYS!) do if "%%c"=="%%k" (
+            if defined ENVY_D_%%k (set "ENVY_BAD=repeated") else set "ENVY_D_%%k=!ENVY_VAL!"
+        )
+    )
+    if defined ENVY_BAD (
+        echo ERROR: !ENVY_BAD! '@envy' directive in !ENVY_SCAN_FILE!: %%a %%b %%c %%d >&2
+        exit /b 1
     )
 )
-:read_root_done
+:scan_header_done
 exit /b 0
 
-REM :quoted_value -- ENVY_RAW in (a directive's `*` remainder, opening quote onward),
-REM ENVY_VAL out: the bytes up to the closing quote, as parse_directive_line() takes them.
-REM `for /f` skips leading delimiters, so with `"` as delimiter the value is token 1.
-REM Options are caret-escaped and unquoted: `delims="` cannot be written inside quotes.
-:quoted_value
+REM :directive_value -- ENVY_RAW in (a directive's remainder, opening quote onward); ENVY_VAL
+REM out, the bytes up to the closing quote, as parse_directive_line() takes them -- or
+REM ENVY_BAD set. The first byte is a quote when dropping it leaves the unquoted text alone.
+:directive_value
 set "ENVY_VAL="
+set "ENVY_UNQ=!ENVY_RAW:"=!"
+set "ENVY_REST=!ENVY_RAW:~1!"
+set "ENVY_REST_UNQ=!ENVY_REST:"=!"
+if not "!ENVY_UNQ!"=="!ENVY_REST_UNQ!" (set "ENVY_BAD=malformed" & exit /b 0)
+if "!ENVY_REST_UNQ!"=="!ENVY_REST!" (set "ENVY_BAD=malformed" & exit /b 0)
+REM `for /f` skips leading delimiters, so with `"` as delimiter the value is token 1.
 for /f tokens^=1^ delims^=^" %%v in ("!ENVY_RAW!") do set "ENVY_VAL=%%v"
+if not defined ENVY_VAL set "ENVY_BAD=empty"
 exit /b 0
 
 REM :is_absolute -- errorlevel 0 when ENVY_ABS (defined) names a drive or UNC root, as

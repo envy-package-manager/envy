@@ -305,6 +305,24 @@ PACKAGES = {{}}
         self.assertNotEqual(0, result.returncode)
         self.assertIn("absolute", result.stderr)
 
+    def test_an_unusable_cache_root_is_refused_before_any_command(self):
+        """`init` built its cache from the raw override; the pre-dispatch deploy fell back."""
+        (self.test_dir / "existing").mkdir()
+        for i, value in enumerate(
+            ("relative-cache", os.path.join(str(self.test_dir), "existing", "..", "cache"))
+        ):
+            with self.subTest(value=value):
+                proj = self.test_dir / f"proj{i}"
+                result = test_config.run(
+                    [str(self.envy), "--cache-root", value, "init", str(proj),
+                     str(proj / "tools"), "--platform", test_config.HOST_PLATFORMS],
+                    cwd=self.test_dir, capture_output=True, text=True, env=self._sandbox_env(),
+                )
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn("cache root override", result.stderr)
+                for written in (proj, self.test_dir / "cache", self.test_dir / "relative-cache"):
+                    self.assertFalse(written.exists(), written)
+
     def test_nesting_state_dir_and_cache_local_is_rejected(self):
         """Markers under the cache root would vanish with a cache wipe.
 

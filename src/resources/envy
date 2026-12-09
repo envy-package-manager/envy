@@ -28,21 +28,31 @@ resolve_script_dir() {
     dir_of "$src"; ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$REPLY" && pwd -P)"
 }
 
-# Calls `$2 key value` per known `-- @envy key "value"` in $1's header (blank and comment
-# lines up to the first code line). The value is the bytes between the quotes, verbatim:
-# envy rejects any value or line form whose reading could differ (#448).
+# Calls `$2 key value` per `-- @envy key "value"` in $1's header (blank and comment lines
+# up to the first code line); the value is the bytes between the quotes. A malformed,
+# empty or repeated directive exits before any network, as envy would reject it (#448).
 manifest_directives() {
-    local line b=$' \t' br=$' \t\r'
-    local re="^[$b]*--[$b]+@envy[$b]+(version|cache-local|cache-mode|state-dir|mirror|sha256sums|root)[$b]+\"([^\"]*)\""
+    local line bad seen=" " b=$' \t' br=$' \t\r'
+    local re="^[$b]*--[$b]+@envy[$b]+([a-z0-9-]+)[$b]+\"([^\"]*)\""
     # `||`: `read` fails on a final line lacking a newline; it may still be a directive.
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" =~ ^[$br]*$ ]]; then continue; fi
         if [[ ! "$line" =~ ^[$br]*-- ]]; then break; fi
-        if [[ "$line" =~ $re ]]; then "$2" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; fi
+        if [[ ! "$line" =~ ^[$b]*--[$b]*@envy ]]; then continue; fi  # a plain comment
+        bad=""
+        if [[ ! "$line" =~ $re ]]; then bad=malformed
+        elif [[ -z "${BASH_REMATCH[2]}" ]]; then bad=empty
+        elif [[ "$seen" == *" ${BASH_REMATCH[1]} "* ]]; then bad=repeated; fi
+        if [[ -n "$bad" ]]; then
+            echo "ERROR: $bad '@envy' directive in $1: ${line%$'\r'}" >&2
+            exit 1
+        fi
+        seen+="${BASH_REMATCH[1]} "
+        "$2" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     done < "$1"
 }
 
-root_directive() { if [[ "$1" == root ]]; then ENVY_ROOT="$2"; fi; }  # envy rejects a repeat
+root_directive() { if [[ "$1" == root ]]; then ENVY_ROOT="$2"; fi; }
 
 # Sets ENVY_MANIFEST as discover() in src/manifest.cpp does: walking up from
 # ENVY_SCRIPT_DIR to a `.git` directory or `/`, the first root manifest, else the topmost.

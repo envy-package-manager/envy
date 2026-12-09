@@ -280,6 +280,12 @@ TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
   }
 }
 
+TEST_CASE("envy_directive_value_problem refuses a quote a writer would stamp") {
+  // `-- @envy bin "tools"x"` reads back as `tools`.
+  CHECK(envy::envy_directive_value_problem("tools\"x") != nullptr);
+  CHECK(envy::envy_directive_value_problem("tools/x") == nullptr);
+}
+
 TEST_CASE("parse_envy_meta takes a value verbatim up to the next quote") {
   // No escapes: `\` is a byte like any other, and the value ends at the first `"`.
   auto const meta{ envy::parse_envy_meta(

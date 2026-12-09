@@ -74,7 +74,7 @@ One form, read identically by envy, both launchers and all four shell hooks: `--
 - a key given twice—no "last wins" for readers to disagree on;
 - `version` not `MAJOR.MINOR.PATCH`; `root`/`deploy` not `"true"`/`"false"`; the removed `bin-dir` (hooks read `bin`).
 
-An unknown key is an error from the envy `version` pins—written for it, so a typo—and a warning from any other, which reads past it to re-exec: an unpinned project, a `0.0.0` dev build, `ENVY_NO_REEXEC`. Launchers and hooks ignore it. The launchers check only what they need: a malformed `version` pin fails before any network.
+An unknown key is an error from the envy `version` pins—written for it, so a typo—and a warning from any other, which reads past it to re-exec: an unpinned project, a `0.0.0` dev build, `ENVY_NO_REEXEC`. Launchers and hooks ignore it. The launchers refuse, before any network, a malformed or empty directive, a repeat of a key they read, and a `version` that is not `MAJOR.MINOR.PATCH`: envy would reject each, but only after the launcher acted on it.
 
 ### Available Directives
 

@@ -219,24 +219,26 @@ path root_in_mode(path const &local_tree, cache_mode mode) {
   throw_runtime_error({ "cannot determine cache root" });
 }
 
-// Absolute, no '..' -- the binary absolutized against its cwd and collapsed '..' as text
-// while the launchers asked the OS (#448). SHARED always: no caller pairs it with a mode.
+// SHARED always, so no caller pairs it with another mode.
 std::optional<cache_root_resolution> override_resolution(cache_root_request const &req) {
   if (!req.cli_override) { return std::nullopt; }
-  auto const &ovr{ *req.cli_override };
-  if (!ovr.is_absolute()) {
-    throw_runtime_error({ "cache root override must be an absolute path: '", ovr, "'" });
-  }
-  if (std::ranges::find(ovr, path{ ".." }) != ovr.end()) {
-    throw_runtime_error(
-        { "cache root override must not contain a '..' component: '", ovr, "'" });
-  }
+  cache_validate_override(*req.cli_override);
   return cache_root_resolution{ normalized(*req.cli_override),
                                 cache_mode::SHARED,
                                 cache_root_tier::CLI_OVERRIDE };
 }
 
 }  // namespace
+
+void cache_validate_override(path const &root) {
+  if (!root.is_absolute()) {
+    throw_runtime_error({ "cache root override must be an absolute path: '", root, "'" });
+  }
+  if (std::ranges::find(root, path{ ".." }) != root.end()) {
+    throw_runtime_error(
+        { "cache root override must not contain a '..' component: '", root, "'" });
+  }
+}
 
 void cache_validate_project_dirs(cache_root_request const &req) {
   (void)resolve_project_trees(req);

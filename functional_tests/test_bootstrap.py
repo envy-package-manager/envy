@@ -1231,12 +1231,12 @@ class BootstrapIntegrationTest(EnvyTestCase):
         value with its own and failed to re-exec; `1.2` or `1.2.3/../x` were downloaded as
         named, the last from outside the cache's envy/ tree.
         """
-        for value in (" 1.2.3 ", "1.2", "1.2.3/../9.9.9"):
-            with self.subTest(value=value):
+        for line in ('-- @envy version " 1.2.3 "', '-- @envy version "1.2"',
+                     '-- @envy version "1.2.3/../9.9.9"', '-- @envy version ""',
+                     '-- @envy version "1.2.3', "-- @envy version 1.2.3"):
+            with self.subTest(line=line):
                 self._server.request_paths.clear()
-                bootstrap = self._stamp_bootstrap(
-                    self._write_project_with_header(f'-- @envy version "{value}"\n')
-                )
+                bootstrap = self._stamp_bootstrap(self._write_project_with_header(line + "\n"))
                 result = self._run_bootstrap(bootstrap, ["version"])
 
                 self.assertNotEqual(0, result.returncode, f"stderr: {result.stderr}")
@@ -1244,6 +1244,21 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 self.assertNotIn("Downloading", result.stderr)
                 self.assertEqual([], self._server.request_paths)
                 self.assertEqual([], self._github.requested)
+
+    def test_bootstrap_refuses_a_repeated_sums_pin(self) -> None:
+        """A second `sha256sums` -- empty or not -- replaced the pin and skipped attestation."""
+        pin = f'-- @envy version "1.2.3"\n-- @envy sha256sums "{self._server.sums_pin}"\n'
+        for again in ('-- @envy sha256sums ""', f'-- @envy sha256sums "{self._server.sums_pin}"'):
+            with self.subTest(again=again):
+                self._server.request_paths.clear()
+                bootstrap = self._stamp_bootstrap(
+                    self._write_project_with_header(pin + again + "\n")
+                )
+                result = self._run_bootstrap(bootstrap, ["version"])
+
+                self.assertNotEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertIn("sha256sums", result.stderr)
+                self.assertEqual([], self._server.request_paths)
 
     def test_bootstrap_requests_correct_architecture(self) -> None:
         """Test that bootstrap constructs the download URL with the correct arch."""

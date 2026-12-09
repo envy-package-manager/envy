@@ -45,7 +45,7 @@ char const *envy_directive_value_problem(std::string_view value) {
   if (value.front() == ' ' || value.back() == ' ') { return "blank at an end of value"; }
   for (char const c : value) {
     if (c < 0x20 || c > 0x7e) { return "value must be printable ASCII"; }
-    if (c == '!') { return "value must not contain '!'"; }
+    if (c == '!' || c == '"') { return "value must not contain '!' or '\"'"; }
   }
   return nullptr;
 }

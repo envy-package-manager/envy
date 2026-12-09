@@ -1,4 +1,5 @@
 #include "aws_util.h"
+#include "cache.h"
 #include "cli.h"
 #include "cmd.h"
 #include "env_ops.h"
@@ -44,6 +45,8 @@ int main(int argc, char *argv[]) {
     if (!args.cmd_cfg.has_value()) { return EXIT_FAILURE; }
 
     try {
+      // Before anything takes it raw: the deploy below falls back past a bad one, init doesn't.
+      if (args.cache_root) { envy::cache_validate_override(*args.cache_root); }
       if (auto const target{ envy::deploy_target(args) }) {
         envy::self_deploy::ensure(target->root, target->mode);
       }

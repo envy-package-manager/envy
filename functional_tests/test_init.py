@@ -824,6 +824,18 @@ class TestInitPathAnchoring(EnvyTestCase):
         self.assertTrue(self.bootstrap(self.proj / "bin").exists())
         self.assertEqual("bin", self.bin_directive())
 
+    def test_a_bin_dir_no_reader_can_name_writes_nothing(self) -> None:
+        """`tools"x` reads back as `tools`; `$`, `%` and `~` are refused on read."""
+        names = ["$tools", "%tools%", "~tools"] + ([] if sys.platform == "win32" else ['tools"x'])
+        for i, name in enumerate(names):
+            with self.subTest(name=name):
+                before = self.snapshot()
+                proj = self.tree / f"proj{i}"
+                run = self.init(proj, os.path.join(proj, name))
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn("@envy bin", run.stderr)
+                self.assertEqual(before, self.snapshot())
+
     # -- escaping bin dirs --------------------------------------------------
 
     def test_escaping_bin_dir_warns_and_still_writes(self) -> None:

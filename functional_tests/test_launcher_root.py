@@ -84,6 +84,13 @@ _ROOT_FALSE_BELOW_SEMICOLON = "\n".join(
 
 
 
+# Words after the closing quote are ignored by every reader; envy.bat's root scan used to
+# strip quotes from the whole token and read `false--` (#448).
+_ROOT_FALSE_TRAILING_TEXT = "\n".join(
+    ['-- @envy bin "tools"', '-- @envy root "false"-- a note', "PACKAGES = {}"]
+)
+
+
 _LAUNCHER_DIR = Path(__file__).resolve().parent.parent / "src" / "resources"
 
 
@@ -296,6 +303,11 @@ class TestBashLauncherRootDiscovery(EnvyTestCase):
         self._write_manifest(self._parent, None)
         self._assert_manifest_at(self._child)
 
+    def test_words_after_the_closing_quote_are_ignored(self) -> None:
+        (self._child / "envy.lua").write_text(_ROOT_FALSE_TRAILING_TEXT)
+        self._write_manifest(self._parent, None)
+        self._assert_manifest_at(self._parent)
+
 
 @unittest.skipUnless(sys.platform == "win32", "Windows-only tests")
 class TestBatchLauncherRootDiscovery(EnvyTestCase):
@@ -321,7 +333,7 @@ class TestBatchLauncherRootDiscovery(EnvyTestCase):
         """Return the shipped envy.bat, with the walk's start overridable and :found printing.
 
         Derived from src/resources/envy.bat for the same reason as the bash side. Spliced in
-        place rather than sliced: the walk calls :read_root, which lives with the other
+        place rather than sliced: the walk calls :scan_header, which lives with the other
         subroutines at the end of the file, so a prefix cut would drop it. `exit /b 0` right
         after the print makes the rest of the real script unreachable, so nothing downloads.
         """
@@ -478,6 +490,11 @@ class TestBatchLauncherRootDiscovery(EnvyTestCase):
         self._write_manifest(self._parent, None)
         self._assert_manifest_at(self._child)
 
+    def test_words_after_the_closing_quote_are_ignored(self) -> None:
+        (self._child / "envy.lua").write_text(_ROOT_FALSE_TRAILING_TEXT)
+        self._write_manifest(self._parent, None)
+        self._assert_manifest_at(self._parent)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -525,7 +542,7 @@ def _get_bash_cache_root_script() -> str:
 def _get_batch_cache_root_script() -> str:
     """The shipped envy.bat, told where to start, printing CACHE before it resolves a version.
 
-    Spliced rather than sliced: the cache tiers `call :quoted_value` and `:require_absolute`,
+    Spliced rather than sliced: the header scan and cache tiers `call :scan_header` and `:is_absolute`,
     which live with the other subroutines at the end of the file.
     """
     src = (_LAUNCHER_DIR / "envy.bat").read_text(encoding="utf-8")
@@ -826,7 +843,7 @@ class TestBatchCacheRootParity(_CacheRootParityMixin, EnvyTestCase):
     def setUp(self) -> None:
         super().setUp()
         # write_text, not write_bytes: on Windows it emits the CRLF cmd.exe needs to
-        # resolve `call :quoted_value`, and that stamp_bootstrap() writes.
+        # resolve `call :scan_header`, and that stamp_bootstrap() writes.
         self._script = self._temp_dir / "cache_root.bat"
         self._script.write_text(_get_batch_cache_root_script())
 
