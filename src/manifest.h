@@ -58,7 +58,8 @@ struct envy_meta {
 envy_meta parse_envy_meta(std::string_view content);
 
 // Why the launchers, hooks and envy could read a directive value differently, or null: it
-// is empty, padded, non-ASCII or holds '!' (envy.bat expands it) or '"'. Writers check too.
+// is empty, padded, non-ASCII or holds '!' (envy.bat expands it) or '"'. Writers check
+// too.
 char const *envy_directive_value_problem(std::string_view value);
 
 // Where one '@envy' directive sits in the manifest bytes: [value_begin, value_end) spans

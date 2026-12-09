@@ -327,7 +327,8 @@ void cmd_init::execute() {
           "; they sit on different roots, so there is no '@envy bin' to write. Put the "
           "bin directory on the project's own drive." });
   }
-  if (auto const bad{ validate_unrooted_path(relative_bin) }) {  // as parse_envy_meta reads it
+  if (auto const bad{
+          validate_unrooted_path(relative_bin) }) {  // as parse_envy_meta reads it
     throw_runtime_error({ "init: '@envy bin' ", *bad, ": '", relative_bin, "'" });
   }
   if (char const *why{ envy_directive_value_problem(relative_bin) }) {
