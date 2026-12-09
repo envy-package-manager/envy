@@ -263,11 +263,11 @@ void cmd_import::execute() {
       // Manifest-aware like every other path into the cache: built from the CLI override
       // alone, a single-archive import landed in the user-wide tree while the rest of the
       // project used its own.
-      cache c{ resolve_cache_root(
-                   cmd_import_cache_request(cli_cache_root_, cfg_.project_dir))
-                   .root };
+      auto const resolved{ resolve_cache_root(
+          cmd_import_cache_request(cli_cache_root_, cfg_.project_dir)) };
+      auto const c{ self_deploy::ensure(resolved.root, resolved.mode) };
       auto const section{ tui::section_create() };
-      auto result{ import_one_archive(c, cfg_.archive_path, section) };
+      auto result{ import_one_archive(*c, cfg_.archive_path, section) };
       tui::section_commit(section);  // the outcome row belongs above the path it produced
       if (result.is_fetch_only) {
         tui::print_stdout("fetch-only import: %s\n", result.pkg_path.string().c_str());

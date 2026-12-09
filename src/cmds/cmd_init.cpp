@@ -9,6 +9,7 @@
 #include "manifest.h"
 #include "platform.h"
 #include "reexec.h"
+#include "self_deploy.h"
 #include "sha256.h"
 #include "tui.h"
 #include "tui_actions.h"
@@ -356,7 +357,7 @@ void cmd_init::execute() {
                           platform::get_default_cache_root_env_vars(),
                           " unset or relative" });
   }
-  auto c{ std::make_unique<cache>(*root) };
+  auto const c{ self_deploy::ensure(*root, cache_mode::SHARED) };  // where types go
   std::error_code ec;
 
   if (!fs::exists(cfg_.project_dir)) {

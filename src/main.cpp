@@ -4,7 +4,6 @@
 #include "env_ops.h"
 #include "libgit2_util.h"
 #include "reexec.h"
-#include "self_deploy.h"
 #include "shell.h"
 #include "termination.h"
 #include "tui.h"
@@ -44,10 +43,6 @@ int main(int argc, char *argv[]) {
     if (!args.cmd_cfg.has_value()) { return EXIT_FAILURE; }
 
     try {
-      if (auto const target{ envy::deploy_target(args) }) {
-        envy::self_deploy::ensure(target->root, target->mode);
-      }
-
       auto cmd{ envy::visit(
           [&args](auto const &cfg) { return envy::cmd::create(cfg, args.cache_root); },
           *args.cmd_cfg) };

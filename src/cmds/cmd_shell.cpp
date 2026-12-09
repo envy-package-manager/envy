@@ -6,6 +6,7 @@
 #include "cache.h"
 #include "cmd_init.h"
 #include "platform.h"
+#include "self_deploy.h"
 #include "tui.h"
 
 #include "cli_parse.h"
@@ -47,19 +48,18 @@ shell_info const *find_shell(std::string const &name) {
   return nullptr;
 }
 
-// Advisory only, and best-effort: neither discovery nor resolution can move the hook path,
-// so letting either throw would break `envy shell` over unrelated state.
+// The project's cache, else the user-wide one. nullopt on a throw, which must neither fail
+// `envy shell` (nothing moves the hook path) nor pick a tree to deploy into.
 std::optional<cache_root_resolution> project_cache_best_effort(
     std::optional<fs::path> const &cli_cache_root,
     std::optional<fs::path> const &project_dir) {
   try {
-    if (auto const found{
-            manifest::discover(false, manifest::discovery_start_dir(project_dir)) }) {
-      return resolve_cache_root(
-          found->meta.cache_request(cli_cache_root, found->path.parent_path()));
-    }
-  } catch (std::exception const &) {}
-  return std::nullopt;
+    auto const start{ manifest::discovery_start_dir(project_dir) };
+    auto const found{ manifest::discover(false, start) };
+    return resolve_cache_root(
+        found ? found->meta.cache_request(cli_cache_root, found->path.parent_path())
+              : envy_meta{}.cache_request(cli_cache_root, {}));
+  } catch (std::exception const &) { return std::nullopt; }
 }
 
 }  // namespace
@@ -95,6 +95,7 @@ void cmd_shell::execute() {
 
   auto const project{ project_cache_best_effort(cli_cache_root_, cfg_.project_dir) };
   bool const project_is_local{ project && project->mode == cache_mode::LOCAL };
+  if (project) { self_deploy::ensure(project->root, project->mode); }  // writes the hooks
 
   // Named rather than deleted: it may be the file the user's profile sources today, and
   // nothing refreshes it any more, so its version stamp is frozen wherever it stopped.
@@ -118,7 +119,7 @@ void cmd_shell::execute() {
                  "hooks. "
                  "Run an envy command in a project on the user-wide cache, or set "
                  "ENVY_CACHE_ROOT."
-               : "Run any envy command to trigger self-deploy.") });
+               : "Self-deploy did not write it; see any warning above.") });
   }
 
   std::string const portable{ make_portable_path(hook_path) };

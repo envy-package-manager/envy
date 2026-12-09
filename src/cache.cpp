@@ -139,11 +139,8 @@ void cache_announce_root_once(cache_root_resolution const &resolved,
   // naming it told users nothing actionable and read as a warning about normal operation.
   if (resolved.mode != cache_mode::LOCAL) { return; }
 
-  // Keyed on packages/, not on the root: the pre-dispatch self-deploy in main.cpp creates
-  // <root>/envy/<version>/ before any command runs, so a root-existence test would be
-  // false by the time anything could report it. packages/ is created by the first cache
-  // entry, so its absence is exactly "no packages have landed here yet" -- and it comes
-  // back after a teardown or a mode switch, which is when the notice is useful again.
+  // Keyed on packages/, not the root, which self-deploy creates first. The first entry
+  // makes packages/, so a teardown or mode switch brings the notice back when it helps.
   if (std::filesystem::exists(resolved.root / "packages")) { return; }
 
   // tui::info, not print_stdout: log lines go to stderr (see the drain in tui.cpp), which
@@ -163,8 +160,8 @@ std::string project_launcher(std::optional<std::string> const &bin_dir) {
 
 namespace {
 
-// Shared by resolve_cache_root and cache_root_for_mode so neither skips a validation the
-// other performs.
+// Shared by resolve_cache_root and cache_validate_project_dirs so neither skips a
+// validation the other performs.
 struct project_trees {
   std::optional<path> state;
   path local;  // empty when no manifest was found
@@ -266,17 +263,6 @@ cache_root_resolution resolve_cache_root(cache_root_request const &req) {
   }() };
 
   return { root_in_mode(trees.local, mode), mode, tier };
-}
-
-cache_root_resolution cache_root_for_mode(cache_root_request const &req, cache_mode mode) {
-  // `mode` is what the caller is about to record; an override outranks it.
-  if (auto ovr{ override_resolution(req) }) { return std::move(*ovr); }
-
-  // MARKER: the caller is about to write one, and no other tier yields a mode the manifest
-  // does not already imply.
-  return { root_in_mode(resolve_project_trees(req).local, mode),
-           mode,
-           cache_root_tier::MARKER };
 }
 
 std::optional<path> resolve_user_wide_cache_root(std::optional<path> const &cli_override) {

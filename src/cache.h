@@ -80,10 +80,6 @@ cache_root_resolution resolve_cache_root(cache_root_request const &req);
 // Checks '@envy cache-local' and 'state-dir' as resolution does, whatever override is set.
 void cache_validate_project_dirs(cache_root_request const &req);
 
-// This project's cache in `mode`, skipping the tiers that decide it: `envy cache --local`
-// self-deploys before its marker exists. An override still wins, and still reports SHARED.
-cache_root_resolution cache_root_for_mode(cache_root_request const &req, cache_mode mode);
-
 // The override, else the platform default; nullopt when neither is determinable. A local
 // project may *read* this tree for a binary to run, but never writes to it.
 std::optional<std::filesystem::path> resolve_user_wide_cache_root(

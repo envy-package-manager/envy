@@ -24,6 +24,7 @@
 #include "doctest.h"
 
 #include <algorithm>
+#include <concepts>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +32,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -1001,7 +1003,16 @@ TEST_CASE("cli_parse: global --project") {
         auto argv{ make_argv(args) };
         auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
         REQUIRE(parsed.cmd_cfg.has_value());
-        return envy::project_anchor(*parsed.cmd_cfg);
+        return envy::visit(
+            [](auto const &c) -> std::optional<std::filesystem::path> {
+              using T = std::decay_t<decltype(c)>;
+              if constexpr (std::derived_from<T, envy::cmd_project_anchor>) {
+                return c.project_dir;
+              } else {
+                return std::nullopt;
+              }
+            },
+            *parsed.cmd_cfg);
       }
     };
 
