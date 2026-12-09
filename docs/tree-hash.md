@@ -136,8 +136,8 @@ python3 tools/bench_tree_hash.py --profile deep --threads 1,4 --reps 3
 Corpora are generated from each file's relative path, so a profile is byte-identical on
 every platform and the sweep asserts its digest while timing it. They are cached under
 `out/bench/`. Timings come from `duration_ms` in `envy hash --tree --json`, which measures
-the hash alone—every envy command self-deploys on startup. The page cache is warm; no CI
-runner lets you drop it portably.
+the hash alone, not process startup. The page cache is warm; no CI runner lets you
+drop it portably.
 
 CI runs `--quick --stats` on the six `main` shards, uploads the JSON — stage breakdown
 included, so a regression can be attributed without a reproduction — and writes the table

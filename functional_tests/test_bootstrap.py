@@ -878,7 +878,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertFalse((self._sandbox_user_wide_root() / "envy").exists())
 
     def test_a_cache_root_override_never_gets_the_launchers_install(self) -> None:
-        """The command deploys into --cache-root; the launcher's own tree is not asked for."""
+        """Under --cache-root the launcher's own tree is not asked for."""
         bootstrap = self._setup_test_project("simple.lua")
         self._pin_served_version(bootstrap)
         other = self._temp_dir / "other-cache"
@@ -972,13 +972,14 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertFalse((self._sandbox_user_wide_root() / "envy" / version).exists())
 
     def test_a_cold_bootstrap_keeps_the_hook_restart_notice(self) -> None:
-        """The pass leaves hooks to the command, which tells the user to restart."""
+        """The pass leaves hooks to a cache-resolving command (not `version`), which says
+        restart."""
         script = self._shared_project("hooks", test_config.get_envy_version())
         hook = self._sandbox_user_wide_root() / "shell" / "hook.zsh"
         hook.parent.mkdir(parents=True)
         hook.write_text("stale\n")
 
-        result = self._run_local(script, ["version"])
+        result = self._run_local(script, ["cache", "--root"])
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("restart your shell", result.stderr)
@@ -1029,9 +1030,8 @@ class BootstrapIntegrationTest(EnvyTestCase):
         arrives at all is the contract; which layer authored it is not.
 
         Driven through `cache --root`, a command that resolves the project's cache. A
-        manifest-free command like `version` deliberately does *not* fail here: main()'s
-        pre-dispatch root resolution is best-effort precisely so an unrelated bad directive
-        cannot break commands that never needed the manifest.
+        manifest-free command like `version` does *not* fail here: it never reads the
+        manifest, so an unrelated bad directive cannot break it.
         """
         project_dir = self._temp_dir / "project"
         bin_dir = project_dir / "tools"

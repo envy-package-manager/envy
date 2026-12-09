@@ -305,8 +305,8 @@ PACKAGES = {{}}
         self.assertNotEqual(0, result.returncode)
         self.assertIn("absolute", result.stderr)
 
-    def test_an_unusable_cache_root_is_refused_before_any_command(self):
-        """`init` built its cache from the raw override; the pre-dispatch deploy fell back."""
+    def test_an_unusable_cache_root_fails_init_before_any_write(self):
+        """`init` built its cache from the raw override, unvalidated."""
         (self.test_dir / "existing").mkdir()
         for i, value in enumerate(
             ("relative-cache", os.path.join(str(self.test_dir), "existing", "..", "cache"))
@@ -567,9 +567,8 @@ PACKAGES = {}
     def test_notice_stops_once_the_tree_holds_packages(self):
         """Keyed on packages/, not on the root.
 
-        main()'s pre-dispatch self-deploy creates <root>/envy/<version>/ before any command
-        runs, so a root-existence trigger was already false by the time anything could report
-        it -- the notice never fired at all.
+        Self-deploy creates <root>/envy/<version>/, so a root-existence trigger goes quiet
+        after the first run, before any package has landed.
         """
         self.create_manifest(
             '''-- @envy cache-local "out/.envy"
@@ -614,13 +613,8 @@ PACKAGES = {}
     # ---- regressions -----------------------------------------------------------------
 
     def test_a_bad_directive_does_not_break_manifest_free_commands(self):
-        """`envy --version` must work inside a project it cannot parse.
-
-        main() resolves a cache root before dispatch, for every command including ones that
-        never load a manifest. When that step started reading manifests it also started
-        throwing, so a single stale directive anywhere above the cwd failed commands that
-        had nothing to do with it -- exactly the state migrating off cache-posix leaves.
-        """
+        """`envy --version` works inside a project it cannot parse: it never reads the
+        manifest, so a stale directive (cache-posix, say) can't fail it."""
         self.create_manifest('-- @envy cache-posix "/opt/whatever"\nPACKAGES = {}\n')
         sub = self.test_dir / "sub"
         sub.mkdir(exist_ok=True)

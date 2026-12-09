@@ -51,7 +51,7 @@ hook_stamp stamp_of(std::string_view content) {
              : hook_stamp{ token.substr(0, colon), token.substr(colon + 1) };
 }
 
-// True if `path` already holds `res`, by size and sha256: every command checks, and this
+// True if `path` already holds `res`, by size and sha256: every deploy checks, and this
 // skips decoding the xz pack up to the hook. Unreadable counts as not held: rewrite it.
 bool holds(std::filesystem::path const &path, packed_resource const &res) {
   std::error_code ec;

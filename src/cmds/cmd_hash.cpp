@@ -105,7 +105,7 @@ void hash_one_tree(std::filesystem::path const &dir,
                    tree_filter const &filter,
                    cmd_hash::cfg const &cfg,
                    bool first) {
-  // Timed around tree_hash alone; every command self-deploys, so process time lies.
+  // Timed around tree_hash alone; process time counts startup too.
   auto const start{ std::chrono::steady_clock::now() };
   tree_hash_stats stats;
   auto const result{ tree_hash(dir,

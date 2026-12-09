@@ -39,9 +39,7 @@ def parse_report(stdout: str) -> tuple[str, dict[str, list[tuple[str, str]]], st
 class TestCacheUsage(EnvyTestCase):
     """'envy cache' reports the cache location and per-entry sizes."""
 
-    # Every invocation self-deploys the (sanitizer-instrumented) binary into the
-    # scratch cache root, which is a large copy.
-    envy_watchdog_timeout = 60
+    envy_watchdog_timeout = 60  # `cache` self-deploys the sanitized binary: a large copy
 
     def setUp(self):
         super().setUp()
@@ -67,7 +65,7 @@ class TestCacheUsage(EnvyTestCase):
 
         self.assertEqual(root, str(self.cache_root))
         self.assertEqual(sections["Packages"], [])
-        # main() self-deploys before dispatch, so the running version is present.
+        # `cache` self-deploys before reporting, so the running version is present.
         self.assertTrue(sections["Envy deployments"], "expected a deployed envy")
         self.assertTrue(total)
 
@@ -117,8 +115,8 @@ class TestCacheUsage(EnvyTestCase):
         sub.mkdir()
 
         # No --cache-root and no ENVY_CACHE_ROOT: the directive is the tier under test.
-        # The default-root variables are redirected into the temp tree so main()'s
-        # pre-dispatch self-deploy cannot reach the developer's real cache.
+        # The default-root variables are redirected into the temp tree so self-deploy
+        # cannot reach the developer's real cache.
         env = test_config.sandbox_home_env(project / "home")
 
         # From a subdirectory: discovery walks up, and the directive anchors to what it

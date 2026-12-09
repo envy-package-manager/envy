@@ -75,6 +75,14 @@ struct envy_directive_span {
 std::optional<envy_directive_span> find_envy_directive(std::string_view content,
                                                        std::string_view key);
 
+// A manifest found on disk: its bytes, read once, and the '@envy' header parsed from them;
+// load() takes `content` rather than reopening. Not nested, so cmd.h can declare it.
+struct manifest_discovery {
+  std::filesystem::path path;
+  envy_meta meta;
+  std::vector<unsigned char> content;
+};
+
 struct manifest : unmovable {
   // PACKAGE_DEPOTS entry: plain URI, or FETCH function with optional package
   // DEPENDS (identities resolved against this manifest's PACKAGES).
@@ -114,19 +122,11 @@ struct manifest : unmovable {
       bool nearest,
       std::optional<std::filesystem::path> const &project_dir = std::nullopt);
 
-  // A manifest found on disk: its bytes, read once, and the '@envy' directives parsed out
-  // of them. A caller that goes on to execute the manifest passes `content` to load()
-  // rather than opening the file a second time.
-  struct discovery {
-    std::filesystem::path path;
-    envy_meta meta;
-    std::vector<unsigned char> content;
-  };
-
   // Discover manifest by walking up from start_dir. When nearest=true, return the first
   // envy.lua found immediately instead of walking to the root manifest.
-  static std::optional<discovery> discover(bool nearest,
-                                           std::filesystem::path const &start_dir);
+  static std::optional<manifest_discovery> discover(
+      bool nearest,
+      std::filesystem::path const &start_dir);
 
   // Where the upward walk starts: project_dir canonicalized, else the CWD.
   static std::filesystem::path discovery_start_dir(
@@ -142,7 +142,7 @@ struct manifest : unmovable {
 
   // Bytes and '@envy' header, executing nothing: the cache root, the re-exec and
   // self-deploy come from that header, and a manifest may need the cache they pick.
-  static discovery find_and_discover(
+  static manifest_discovery find_and_discover(
       std::optional<std::filesystem::path> const &explicit_path,
       bool nearest = false,
       std::optional<std::filesystem::path> const &project_dir = std::nullopt);

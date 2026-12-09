@@ -30,30 +30,6 @@ namespace envy {
 
 namespace {
 
-// `import` has two shapes: the depot path goes through cmd_startup_load, which resolves
-// the cache for it, while a bare archive has no manifest and must resolve for itself.
-cache_root_request cmd_import_cache_request(
-    std::optional<std::filesystem::path> const &cli_cache_root,
-    std::optional<std::filesystem::path> const &project_dir) {
-  envy_meta meta;
-  std::filesystem::path manifest_dir;
-  // Skipped under an override, which already decides the root: discover() parses
-  // directives and throws, so reading a manifest that cannot change the answer would let a
-  // bad directive anywhere above the cwd fail an import that named its cache explicitly.
-  if (!cli_cache_root) {
-    if (auto const found{
-            manifest::discover(false, manifest::discovery_start_dir(project_dir)) }) {
-      meta = found->meta;
-      manifest_dir = found->path.parent_path();
-    }
-  }
-  return meta.cache_request(cli_cache_root, manifest_dir);
-}
-
-}  // namespace
-
-namespace {
-
 bool is_hex_char(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
@@ -258,16 +234,12 @@ void cmd_import::execute() {
       return;
     }
 
-    if (ext == ".zst") {
-      // Single archive import
-      // Manifest-aware like every other path into the cache: built from the CLI override
-      // alone, a single-archive import landed in the user-wide tree while the rest of the
-      // project used its own.
-      cache c{ resolve_cache_root(
-                   cmd_import_cache_request(cli_cache_root_, cfg_.project_dir))
-                   .root };
+    if (ext == ".zst") {  // one archive: no manifest to load, but the project's cache
+      auto const resolved{ resolve_cache_root(
+          cmd_cache_request(cli_cache_root_, cfg_.project_dir, cfg_.manifest_path)) };
+      auto const c{ self_deploy::ensure(resolved.root, resolved.mode) };
       auto const section{ tui::section_create() };
-      auto result{ import_one_archive(c, cfg_.archive_path, section) };
+      auto result{ import_one_archive(*c, cfg_.archive_path, section) };
       tui::section_commit(section);  // the outcome row belongs above the path it produced
       if (result.is_fetch_only) {
         tui::print_stdout("fetch-only import: %s\n", result.pkg_path.string().c_str());

@@ -94,6 +94,9 @@ void cmd_cache::set_mode(envy_meta const &meta,
         { "cache: no envy.lua found, so there is no project to record a cache mode for" });
   }
   meta.require_host("cache");
+  auto const ovr{ cli_cache_root_ ? std::optional{ resolve_cache_root(
+                                        { .cli_override = cli_cache_root_ }) }
+                                  : std::nullopt };  // a bad one fails before the write
 
   auto const state{ resolve_state_dir(meta.state_dir, manifest_dir) };
 
@@ -130,6 +133,8 @@ void cmd_cache::set_mode(envy_meta const &meta,
   }
 
   auto const after{ resolve_cache_root(meta.cache_request(std::nullopt, manifest_dir)) };
+  auto const &next{ ovr ? *ovr : after };
+  self_deploy::ensure(next.root, next.mode);  // the tree the next command resolves
   tui::print_stdout("Cache: %s  (%s)\n",
                     after.root.string().c_str(),
                     cache_root_tier_name(after.tier));
@@ -198,17 +203,18 @@ void cmd_cache::execute() {
       meta.cache_request(cli_cache_root_, manifest_dir)) };
   auto const &root{ resolved.root };
 
-  if (cfg_.act == cfg::action::PRINT_ROOT) {
-    tui::print_stdout("%s\n", root.string().c_str());
-    return;
-  }
-
   if (cfg_.act == cfg::action::SELF_DEPLOY) {
     if (!self_deploy::install(root)) {
       throw_runtime_error(
           { "cache: envy " ENVY_VERSION_STR " is not installed in ", root });
     }
     tui::print_stdout("%s\n", root.string().c_str());  // where a launcher may look
+    return;
+  }
+
+  self_deploy::ensure(root, resolved.mode);
+  if (cfg_.act == cfg::action::PRINT_ROOT) {
+    tui::print_stdout("%s\n", root.string().c_str());
     return;
   }
 

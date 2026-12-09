@@ -58,7 +58,7 @@ A candidate that is not a regular, non-empty, executable file is skipped rather 
 
 The second candidate exists because a version-pinned envy binary is the same bytes in every project, so re-downloading 20 MB per checkout is pure waste. It is read-only: the binary that ends up running still self-deploys into the project's own tree, which is what keeps a populated local cache runnable after being tarred to a machine with no user-wide cache at all. A **sums pin turns it off** — the fast path never re-hashes, and the user-wide tree is written by every other project on the box, so a pinned project must not run bytes it never attested. A shared tree never looks in a project-local one: a hostile clone shipping its own `envy/<ver>/envy` would be arbitrary code execution on the first launcher run.
 
-The envy binary self-deploys on startup:
+A command deploys only into the cache it resolves for its own work: its project's (`install`, `run`, `cache`, `import`, …), the tree `cache --local`/`--shared` records, the user-wide one for `init` and for `shell` outside a local-cache project. The rest (`version`, `hash`, `use`, `deactivate`, …) deploy nowhere, as does any command whose manifest envy rejects. Deploying:
 
 1. **Lock-free check:** If `$CACHE/envy/$VERSION/envy` is runnable with `envy.lua` beside it, continue immediately
 2. **Acquire lock:** `$CACHE/locks/envy.$VERSION.lock` (exclusive, blocking)

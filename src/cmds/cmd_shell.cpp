@@ -1,11 +1,11 @@
 #include "cmd_shell.h"
 
-#include "manifest.h"
 #include "util.h"
 
 #include "cache.h"
 #include "cmd_init.h"
 #include "platform.h"
+#include "self_deploy.h"
 #include "tui.h"
 
 #include "cli_parse.h"
@@ -47,19 +47,18 @@ shell_info const *find_shell(std::string const &name) {
   return nullptr;
 }
 
-// Advisory only, and best-effort: neither discovery nor resolution can move the hook path,
-// so letting either throw would break `envy shell` over unrelated state.
-std::optional<cache_root_resolution> project_cache_best_effort(
+// nullopt, warned, for a manifest envy rejects: nothing moves the hook path, so the line
+// still prints, but there is no tree to deploy into.
+std::optional<cache_root_resolution> shell_cache(
     std::optional<fs::path> const &cli_cache_root,
     std::optional<fs::path> const &project_dir) {
   try {
-    if (auto const found{
-            manifest::discover(false, manifest::discovery_start_dir(project_dir)) }) {
-      return resolve_cache_root(
-          found->meta.cache_request(cli_cache_root, found->path.parent_path()));
-    }
-  } catch (std::exception const &) {}
-  return std::nullopt;
+    return resolve_cache_root(
+        cmd_cache_request(cli_cache_root, project_dir, std::nullopt));
+  } catch (std::exception const &e) {
+    tui::warn("shell: %s", e.what());
+    return std::nullopt;
+  }
 }
 
 }  // namespace
@@ -93,12 +92,13 @@ void cmd_shell::execute() {
                           "ENVY_CACHE_ROOT." });
   }
 
-  auto const project{ project_cache_best_effort(cli_cache_root_, cfg_.project_dir) };
+  auto const project{ shell_cache(cli_cache_root_, cfg_.project_dir) };
   bool const project_is_local{ project && project->mode == cache_mode::LOCAL };
+  if (project && !project_is_local) { self_deploy::ensure(project->root, project->mode); }
 
   // Named rather than deleted: it may be the file the user's profile sources today, and
   // nothing refreshes it any more, so its version stamp is frozen wherever it stopped.
-  if (project && project_is_local && fs::exists(project->root / "shell")) {
+  if (project_is_local && fs::exists(project->root / "shell")) {
     tui::warn("Ignoring stale shell hooks under %s",
               (project->root / "shell").string().c_str());
     tui::warn(
@@ -108,17 +108,15 @@ void cmd_shell::execute() {
 
   fs::path const hook_path{ *hook_root / "shell" / ("hook." + std::string{ si->ext }) };
   if (!fs::exists(hook_path)) {
-    // "Run any envy command" is advice a local-cache-only user cannot act on.
     throw_runtime_error(
         { "shell: hook file not found at ",
           hook_path,
           ". ",
           (project_is_local
                ? "This project uses its own cache tree, which never populates shell "
-                 "hooks. "
-                 "Run an envy command in a project on the user-wide cache, or set "
+                 "hooks. Run `envy shell` outside any local-cache project, or set "
                  "ENVY_CACHE_ROOT."
-               : "Run any envy command to trigger self-deploy.") });
+               : "Self-deploy did not write it; see any warning above.") });
   }
 
   std::string const portable{ make_portable_path(hook_path) };
