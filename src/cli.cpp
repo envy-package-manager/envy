@@ -84,6 +84,9 @@ std::optional<cache_root_resolution> deploy_target(cli_args const &args) {
     if (cc && cc->act == cmd_cache::cfg::action::SELF_DEPLOY) { return std::nullopt; }
   }
 
+  // An override decides the root alone, and a bad one fails here, before any command.
+  if (args.cache_root) { return resolve_cache_root({ .cli_override = args.cache_root }); }
+
   // Silent on failure, and deliberately so: both discovery and directive parsing throw,
   // and this runs for every command, including ones that never load a manifest. Letting
   // either escape meant one bad directive in an ancestor broke `envy --version`, and
@@ -92,10 +95,7 @@ std::optional<cache_root_resolution> deploy_target(cli_args const &args) {
   try {
     envy_meta meta;
     std::filesystem::path manifest_dir;
-
-    // An override already decides the root, so a manifest that cannot change the answer
-    // must not get a chance to throw.
-    if (!args.cache_root && args.cmd_cfg) {
+    if (args.cmd_cfg) {
       if (auto const found{ manifest::discover(
               false,
               manifest::discovery_start_dir(project_anchor(*args.cmd_cfg))) }) {
@@ -104,7 +104,7 @@ std::optional<cache_root_resolution> deploy_target(cli_args const &args) {
       }
     }
 
-    auto const req{ meta.cache_request(args.cache_root, manifest_dir) };
+    auto const req{ meta.cache_request(std::nullopt, manifest_dir) };
     if (args.cmd_cfg) {
       if (auto const mode{ mode_being_set(*args.cmd_cfg) }) {
         return cache_root_for_mode(req, *mode);

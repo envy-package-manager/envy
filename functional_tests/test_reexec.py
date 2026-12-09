@@ -203,11 +203,8 @@ class TestReexecDecision(_ReexecTestBase):
             "Cached binary should not exist when versions match",
         )
 
-    # --- unknown directives -------------------------------------------------------------
-    #
-    # A typo in a key used to vanish: `cache-locl` handed a hermetic project the shared cache
-    # and exited 0. The envy a manifest pins knows every key it should hold, so it refuses
-    # one it doesn't; any other envy only warns, as the key may be newer than it (#448).
+    # The pinned envy refuses a typo like `cache-locl` (it used to mean the shared cache, rc
+    # 0); any other envy warns, as the key may postdate it (#448).
 
     def _typo_project(self, pin: str | None) -> None:
         header = f'-- @envy version "{pin}"\n' if pin else ""
@@ -229,10 +226,11 @@ class TestReexecDecision(_ReexecTestBase):
 
     def test_any_other_envy_warns_about_an_unknown_directive(self) -> None:
         # 0.0.0 named, not assumed: CI's ubsan build is stamped 0.6.0.
-        for pin, self_version in ((None, "1.2.3"), ("0.0.0", "0.0.0")):
+        for pin, self_version, extra in ((None, "1.2.3", {}), ("0.0.0", "0.0.0", {}),
+                                         ("1.2.4", "1.2.3", {"ENVY_NO_REEXEC": "1"})):
             with self.subTest(pin=pin, self_version=self_version):
                 self._typo_project(pin)
-                env = self._get_env(ENVY_TEST_SELF_VERSION=self_version)
+                env = self._get_env(ENVY_TEST_SELF_VERSION=self_version, **extra)
                 result = self._run_envy(["install"], cwd=self._project, env=env)
                 self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
                 self.assertIn("unknown '@envy' directive 'cache-locl'", result.stderr)
@@ -644,6 +642,25 @@ class TestReexecErrors(_ReexecTestBase):
 
 class TestReexecMirrorPriority(_ReexecTestBase):
     """Tests for mirror resolution priority: ENVY_MIRROR env > meta.mirror > default."""
+
+    @unittest.skipIf(sys.platform == "win32", "cmd has no empty-but-set variable")
+    def test_an_empty_envy_mirror_is_unset(self) -> None:
+        """An empty ENVY_MIRROR was the mirror itself: re-exec fetched `/v1.2.3/...`."""
+        self._setup_reexec_project("1.2.3")
+        env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9", ENVY_MIRROR="")
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+
+    def test_a_trailing_slash_on_the_mirror_is_dropped(self) -> None:
+        """`releases//v1.2.3` is a distinct, missing S3 key; the launchers strip it too."""
+        requests: list[str] = []  # under a prefix: http.server collapses a leading `//`
+        base = self.serve_directory(self._releases_dir.parent, requests)
+        self._setup_reexec_project("1.2.3", mirror=f"{base}/{self._releases_dir.name}/")
+        env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertTrue(requests, "nothing was downloaded")
+        self.assertEqual([], [r for r in requests if "//" in r])
 
     def test_envy_mirror_env_overrides_manifest_mirror(self) -> None:
         """ENVY_MIRROR env var should take priority over manifest @envy mirror."""

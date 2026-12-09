@@ -75,7 +75,7 @@ picojson::array parse_library_raw(std::string const &json) {
 std::vector<std::string> const kCanonical{
   "~/Library/Caches/envy/envy/1.0.0",
   "~/.cache/envy/envy/1.0.0",
-  "${env:USERPROFILE}/AppData/Local/envy/envy/1.0.0"
+  "${env:LOCALAPPDATA}/envy/envy/1.0.0"
 };
 
 }  // namespace
@@ -296,7 +296,7 @@ TEST_CASE("compute_canonical_luarc_paths") {
     CHECK(paths[0].find(".envy/cache/envy/") == 0);
     CHECK(paths[1].find("~/Library/Caches/envy/envy/") == 0);
     CHECK(paths[2].find("~/.cache/envy/envy/") == 0);
-    CHECK(paths[3].find("${env:USERPROFILE}/AppData/Local/envy/envy/") == 0);
+    CHECK(paths[3].find("${env:LOCALAPPDATA}/envy/envy/") == 0);
   }
 
   SUBCASE("cache_local replaces the local entry and keeps the shared ones") {
@@ -307,7 +307,7 @@ TEST_CASE("compute_canonical_luarc_paths") {
     CHECK(paths[0].find("out/.envy/envy/") == 0);
     CHECK(paths[1].find("~/Library/Caches/envy/envy/") == 0);
     CHECK(paths[2].find("~/.cache/envy/envy/") == 0);
-    CHECK(paths[3].find("${env:USERPROFILE}/AppData/Local/envy/envy/") == 0);
+    CHECK(paths[3].find("${env:LOCALAPPDATA}/envy/envy/") == 0);
   }
 
   SUBCASE("the local entry stays relative so a committed .luarc.json travels") {

@@ -15,14 +15,12 @@ prompt_envy() {
   p10k segment -f 208 -t '🦝'
 }
 
-# One directive's value into REPLY -- blank lines and comments up to the first code line,
-# the rule parse_envy_meta and src/resources/envy both apply. No line cap. The bytes between
-# the quotes, as there; envy rejects a repeat or any other form. Pure zsh read+regex, no
-# head|grep fork per directory; REPLY avoids a $() subshell at the call site.
+# One directive's value into REPLY, verbatim, from $1's header as envy reads it. Pure zsh
+# read+regex, no fork per cd; C locale so stray bytes can't stop a match.
 _envy_header_directive() {
   emulate -L zsh
   REPLY=""
-  local line="" b=$' \t' br=$' \t\r' re=""  # explicit: NO_TYPESET_SILENT prints a prior value
+  local LC_ALL=C line="" b=$' \t' br=$' \t\r' re=""  # explicit: NO_TYPESET_SILENT
   re="^[$b]*--[$b]+@envy[$b]+$2[$b]+\"([^\"]*)\""
   while IFS= read -r line || [[ -n "$line" ]]; do  # `||`: no final newline
     if [[ "$line" =~ "^[$br]*\$" ]]; then continue; fi

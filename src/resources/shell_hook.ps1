@@ -9,9 +9,8 @@ function _envy_detect_utf8 {
 }
 _envy_detect_utf8
 
-# One directive's value out of a manifest's header -- blank lines and comments up to the
-# first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap.
-# The bytes between the quotes, as there; envy rejects a repeat or any other form.
+# One directive's value from $manifest's header (blank and comment lines to the first code
+# line), verbatim between the quotes as envy reads it.
 #
 # A StreamReader, not `foreach ($line in Get-Content)`: foreach runs its collection to
 # completion first, materializing the whole manifest twice per directory change. Disposed
@@ -37,7 +36,7 @@ function _envy_header_directive($manifest, $key) {
 }
 
 # discover()'s walk: up to a `.git` directory or the root, the first root manifest, else
-# the topmost `root "false"` one. -cne: envy reads "FALSE" as no boolean at all.
+# the topmost `root "false"` one.
 function _envy_find_manifest {
     $d = (Get-Location).Path
     $found = $null
@@ -45,7 +44,7 @@ function _envy_find_manifest {
         $manifest = Join-Path $d "envy.lua"
         if (Test-Path -LiteralPath $manifest -PathType Leaf) {
             $found = $d
-            if ((_envy_header_directive $manifest "root") -cne "false") { break }
+            if ((_envy_header_directive $manifest "root") -cne "false") { break }  # as envy
         }
         if (Test-Path -LiteralPath (Join-Path $d ".git") -PathType Container) { break }
         $d = Split-Path $d -Parent

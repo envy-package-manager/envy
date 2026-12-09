@@ -6,11 +6,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *) _ENVY_UTF8=; _ENVY_DASH="--" ;;
 esac
 
-# One directive's value out of a manifest's header -- blank lines and comments up to the
-# first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap.
-# The bytes between the quotes, as there; envy rejects a repeat or any other form.
+# One directive's value from $1's header (blank and comment lines to the first code line),
+# verbatim between the quotes as envy reads it; C locale so stray bytes can't stop a match.
 _envy_header_directive() {
-  local line found="" b=$' \t' br=$' \t\r'
+  local LC_ALL=C line found="" b=$' \t' br=$' \t\r'
   local re="^[$b]*--[$b]+@envy[$b]+$2[$b]+\"([^\"]*)\""
   while IFS= read -r line || [ -n "$line" ]; do  # `||`: no final newline
     if [[ "$line" =~ ^[$br]*$ ]]; then continue; fi

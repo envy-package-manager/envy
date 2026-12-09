@@ -76,8 +76,8 @@ std::vector<std::string> build_child_env() {
   return result;
 }
 
-// The launchers' install pass, into the root this run resolved. Best effort: the caller
-// checks the cache, and a download that cannot start fails again, for good, at exec.
+// The install pass, into the root this run already resolved (launchers name the project
+// instead). Best effort: the caller checks the cache; a failed start fails again at exec.
 void run_install_pass(std::filesystem::path const &binary,
                       std::filesystem::path const &root) {
   std::vector<std::string> args{ binary.string(),
@@ -184,11 +184,7 @@ void reexec_if_needed(envy_meta const &meta,
     return;
   }
 
-  auto const &version{ *meta.version };
-
-  if (!envy_release_version_is_valid(version)) {
-    throw_runtime_error({ "reexec: invalid version string: ", version });
-  }
+  auto const &version{ *meta.version };  // parse_envy_meta and init validated it
 
   // An older envy silently ignores '@envy cache-local'/'cache-mode'/'state-dir' and would
   // resolve the shared cache for a manifest asking for a hermetic tree, exiting 0. Refuse

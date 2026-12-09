@@ -86,10 +86,6 @@ cache_root_resolution cache_root_for_mode(cache_root_request const &req, cache_m
 
 // The override, else the platform default; nullopt when neither is determinable. A local
 // project may *read* this tree for a binary to run, but never writes to it.
-// Throws unless `root` can be a --cache-root/ENVY_CACHE_ROOT: absolute, with no '..',
-// which envy would collapse as text where the launchers let the OS walk it (#448).
-void cache_validate_override(std::filesystem::path const &root);
-
 std::optional<std::filesystem::path> resolve_user_wide_cache_root(
     std::optional<std::filesystem::path> const &cli_override);
 
@@ -179,7 +175,7 @@ class cache : unmovable {
     std::unique_ptr<impl> m;
   };
 
-  explicit cache(std::optional<path> root = std::nullopt);
+  explicit cache(path root);
   ~cache();
 
   path const &root() const;

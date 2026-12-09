@@ -87,6 +87,21 @@ SETUP = {
             TraceParser(trace_file).registered_specs(), {"local.simple@v1"}
         )
 
+    def test_a_spec_header_shares_the_manifest_grammar(self):
+        """One `@envy` grammar for every file envy reads; the error names the spec."""
+        spec_path = self.write_spec(
+            "bad_header.lua",
+            '--@envy schema "1"\nIDENTITY = "local.badheader@v1"\nINSTALL = function() end\n',
+        )
+        manifest = test_config.write_spec_manifest(
+            self.specs_dir, [("local.badheader@v1", spec_path)]
+        )
+        result = self.install(manifest)
+
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("malformed '@envy' directive", result.stderr)
+        self.assertPathContains(result.stderr, "bad_header.lua")
+
     def test_validation_no_phases(self):
         """Engine rejects spec with no phases."""
         # Invalid spec - no phases defined

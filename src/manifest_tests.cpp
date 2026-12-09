@@ -262,8 +262,8 @@ TEST_CASE("parse_envy_meta rejects a comment starting @envy that is not a direct
 }
 
 TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
-  // Padding: bash trimmed it, envy kept it. Empty: launchers read "unset", envy "".
-  // Non-ASCII: envy.bat reads the console codepage. '!': delayed expansion eats it.
+  // Padding: bash trimmed it. Empty: launchers read unset. Non-ASCII: envy.bat reads the
+  // console codepage. '!': delayed expansion eats it.
   for (char const *value : { " 1.2.3",
                              "1.2.3 ",
                              "\t1.2.3",
@@ -280,10 +280,19 @@ TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
   }
 }
 
-TEST_CASE("envy_directive_value_problem refuses a quote a writer would stamp") {
-  // `-- @envy bin "tools"x"` reads back as `tools`.
-  CHECK(envy::envy_directive_value_problem("tools\"x") != nullptr);
-  CHECK(envy::envy_directive_value_problem("tools/x") == nullptr);
+TEST_CASE("envy_directive_value_problem: what init and use may stamp or fetch from") {
+  for (char const *ok : { "https://h:8443/a-b_c.d~e%20f?x=1&y=2", "s3://b/r",
+                          "file://C:\\mirrors\\envy", "tools/x" }) {
+    CAPTURE(ok);
+    CHECK(envy::envy_directive_value_problem(ok) == nullptr);
+  }
+  // `tools"x` reads back as `tools`; a newline would stamp a second directive.
+  using sv = std::string_view;
+  for (sv bad : { sv{ "tools\"x" }, sv{ "https://x\n-- @envy version" }, sv{ "a\rb" },
+                  sv{ "a\tb" }, sv{ "a!b" }, sv{}, sv{ "a\0b", 3 } }) {
+    CAPTURE(bad);
+    CHECK(envy::envy_directive_value_problem(bad) != nullptr);
+  }
 }
 
 TEST_CASE("parse_envy_meta takes a value verbatim up to the next quote") {
@@ -916,7 +925,6 @@ TEST_CASE("manifest::load allows duplicate packages") {
 }
 
 TEST_CASE("manifest::load errors on Lua syntax error") {
-  // Note: Lua syntax errors occur before bin-dir validation, so no bin-dir needed
   CHECK_THROWS_AS(envy::manifest::load("-- @envy bin \"tools\"\n"
                                        "PACKAGES = { this is not valid lua }",
                                        fs::path("/fake/envy.lua")),
@@ -924,7 +932,7 @@ TEST_CASE("manifest::load errors on Lua syntax error") {
 }
 
 TEST_CASE("manifest::load errors on Lua runtime error") {
-  // Note: Lua runtime errors occur after Lua execution, so bin-dir is needed
+  // `bin` is present, so the throw is Lua's, not the missing-directive check's.
   CHECK_THROWS_AS(
       envy::manifest::load("-- @envy bin \"tools\"\nerror('intentional error')",
                            fs::path("/fake/envy.lua")),
@@ -956,18 +964,25 @@ PACKAGES = {}
   CHECK(meta.schema == 0);
 }
 
-TEST_CASE("parse_envy_meta ignores invalid schema") {
-  // Non-numeric
-  auto meta1{ envy::parse_envy_meta("-- @envy schema \"abc\"\n") };
-  CHECK(meta1.schema == 0);
+TEST_CASE("parse_envy_meta rejects a schema that is not a positive integer") {
+  for (char const *v : { "abc", "0", "-1", "2abc", "01", "99999" }) {
+    CAPTURE(v);
+    CHECK_THROWS_WITH_AS(
+        envy::parse_envy_meta(std::string{ "-- @envy schema \"" } + v + "\"\n"),
+        doctest::Contains("'@envy schema' must be a positive integer"),
+        std::runtime_error);
+  }
+}
 
-  // Zero
-  auto meta2{ envy::parse_envy_meta("-- @envy schema \"0\"\n") };
-  CHECK(meta2.schema == 0);
-
-  // Negative
-  auto meta3{ envy::parse_envy_meta("-- @envy schema \"-1\"\n") };
-  CHECK(meta3.schema == 0);
+TEST_CASE("parse_envy_meta names its source in every error") {
+  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy root \"maybe\"\n", "/p/envy.lua"),
+                       doctest::Contains("/p/envy.lua: '@envy root'"),
+                       std::runtime_error);
+  auto meta{ envy::parse_envy_meta("-- @envy version \"1.2.3\"\n-- @envy typo \"x\"\n",
+                                   "/p/envy.lua") };
+  CHECK_THROWS_WITH_AS(meta.report_unknown("1.2.3"),
+                       doctest::Contains("/p/envy.lua: unknown '@envy' directive 'typo'"),
+                       std::runtime_error);
 }
 
 TEST_CASE("manifest::load populates schema field") {
@@ -2181,7 +2196,7 @@ TEST_CASE("parse_envy_meta accepts a mirror containing backslashes") {
   // enters the manifest, rejected these and broke every manifest-aware command for such a
   // project: all 17 test_reexec cases failed on Windows.
   SUBCASE("raw path, as a Windows tool or user writes it") {
-    // `\U` is not a recognized escape, so it survives verbatim.
+    // No escapes: every backslash is a byte of the value.
     auto meta{ envy::parse_envy_meta("-- @envy mirror \"file://C:\\Users\\me\\rel\"\n") };
     REQUIRE(meta.mirror.has_value());
     CHECK(*meta.mirror == "file://C:\\Users\\me\\rel");

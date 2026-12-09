@@ -36,6 +36,7 @@ struct envy_meta {
   std::optional<bool> root;               // @envy root "true"/"false"
   std::optional<std::string> platforms;   // @envy platforms; parsed where it's used
   std::vector<std::string> unknown;       // keys this envy doesn't know, in header order
+  std::filesystem::path source;           // the file parsed, for messages; empty if none
 
   // Gathers the cache-root tiers this manifest contributes, so callers resolve once
   // instead of picking fields apart at each site.
@@ -46,20 +47,18 @@ struct envy_meta {
   // work on an OS it doesn't serve. Absent, or a value this envy can't read, passes.
   void require_host(std::string_view cmd) const;
 
-  // An unknown key is an error when the running envy is the one `version` pins (it was
-  // written for this envy: a typo), else a warning. Call only once no re-exec will follow.
+  // Throws on an unknown key when `version` pins this release (a typo); else, or in a
+  // 0.0.0 dev build, warns. Call only once no re-exec will follow.
   void report_unknown(std::string_view self_version) const;
 };
 
-// Parse @envy metadata from manifest content. Directives are header comments, so the scan
-// stops at the first line of code. Throws std::runtime_error on anything the launchers or
-// hooks could read differently -- a malformed or repeated directive, a value outside the
-// shared grammar (docs/envy-init.md) -- and on a value its key cannot use.
-envy_meta parse_envy_meta(std::string_view content);
+// Parse the @envy header, which ends at the first line of code; errors name `source`.
+// Throws on a malformed or repeated directive, or a value its key or the grammar refuses.
+envy_meta parse_envy_meta(std::string_view content,
+                          std::filesystem::path const &source = {});
 
-// Why the launchers, hooks and envy could read a directive value differently, or null: it
-// is empty, padded, non-ASCII or holds '!' (envy.bat expands it) or '"'. Writers check
-// too.
+// Why readers could see a directive value differently, or null: empty, padded, non-ASCII,
+// or holding '!' (envy.bat expands it) or '"'. Writers check it too.
 char const *envy_directive_value_problem(std::string_view value);
 
 // Where one '@envy' directive sits in the manifest bytes: [value_begin, value_end) spans

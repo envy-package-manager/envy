@@ -226,23 +226,23 @@ def popen_on_controlling_tty(cmd, tty: int, **kwargs) -> subprocess.Popen:
     )
 
 
-def pty_spawn(argv, *, stdout: bool = False, **kwargs):
-    """(process, primary, secondary): `argv`, wrapped like popen, with stderr -- and stdout if
-    asked -- on a fresh pty (POSIX). Hand all three to pty_collect, or close them yourself.
-
-    Our secondary stays open until the child is gone: macOS discards a pty's unread output
-    when its last writer closes, so the child's exit must never be that close.
-    """
+def pty_spawn(argv, *, stdout: bool = False, controlling_tty: bool = False, **kwargs):
+    """(process, primary, secondary): `argv` like popen, stderr (and stdout, or all stdio as
+    its controlling tty) on a new pty. Ours stays open: macOS drops unread output at last close."""
     import pty
 
     primary, secondary = pty.openpty()
     try:
-        proc = popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=secondary if stdout else subprocess.DEVNULL,
-            stderr=secondary,
-            **kwargs,
+        proc = (
+            popen_on_controlling_tty(argv, secondary, **kwargs)
+            if controlling_tty
+            else popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=secondary if stdout else subprocess.DEVNULL,
+                stderr=secondary,
+                **kwargs,
+            )
         )
     except BaseException:
         os.close(primary)
@@ -251,18 +251,18 @@ def pty_spawn(argv, *, stdout: bool = False, **kwargs):
     return proc, primary, secondary
 
 
-def pty_read(primary: int, proc: subprocess.Popen, timeout: float) -> bytes | None:
+def pty_read(proc: subprocess.Popen, primary: int, timeout: float) -> bytes | None:
     """What `proc` paints within `timeout`: None if nothing yet, b"" once it has exited and
-    every byte is read. With our secondary open the pty never reports EOF; the exit is it."""
+    every byte is read. Our open secondary means no EOF; the child's exit is it."""
     deadline = time.monotonic() + max(timeout, 0)
     while True:
         exited = proc.poll() is not None  # anything it wrote is buffered by now
+        if not exited and time.monotonic() >= deadline:
+            return None
         if select.select([primary], [], [], 0 if exited else 0.05)[0]:
             return os.read(primary, 65536)
         if exited:
             return b""
-        if time.monotonic() >= deadline:
-            return None
 
 
 def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int | None, bytes]:
@@ -271,7 +271,7 @@ def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int
     deadline = time.monotonic() + timeout
     chunks: list[bytes] = []
     try:
-        while chunk := pty_read(primary, proc, deadline - time.monotonic()):
+        while chunk := pty_read(proc, primary, deadline - time.monotonic()):
             chunks.append(chunk)
         if chunk is None:
             proc.kill()
@@ -289,7 +289,7 @@ HOST_PLATFORMS = "windows" if sys.platform == "win32" else "posix"
 # Required manifest header: install refuses to stamp a bin dir without '@envy platforms'.
 MANIFEST_HEADER = f'-- @envy bin "envy-bin"\n-- @envy platforms "{HOST_PLATFORMS}"\n'
 
-# Manifest header with deployment enabled (for bin-dir tests)
+# Manifest header with product scripts deployed into the bin dir
 MANIFEST_HEADER_DEPLOY = MANIFEST_HEADER + '-- @envy deploy "true"\n'
 
 

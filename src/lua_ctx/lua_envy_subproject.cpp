@@ -157,7 +157,8 @@ void lua_envy_subproject_install(sol::state &lua,
 
         auto const content{ util_load_file(resolved) };
         auto const sub_meta{ parse_envy_meta(
-            { reinterpret_cast<char const *>(content.data()), content.size() }) };
+            { reinterpret_cast<char const *>(content.data()), content.size() },
+            resolved) };
         check_version_agreement(root_version, sub_meta, resolved);
         sub_meta.report_unknown(reexec_self_version());
 

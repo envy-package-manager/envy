@@ -165,7 +165,7 @@ TEST_CASE("use_rewrite_header drops a pin that is the unterminated last line") {
 }
 
 TEST_CASE("use_rewrite_header refuses a repeated directive") {
-  // No line of two is the one every reader takes, so there is none to edit (#448).
+  // A repeat is malformed: no single line is the one every reader takes (#448).
   CHECK_THROWS_WITH_AS(rewrite("-- @envy version \"0.0.1\"\n"
                                "-- @envy version \"0.1.5\"\n"
                                "PACKAGES = {}\n",

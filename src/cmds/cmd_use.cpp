@@ -160,7 +160,10 @@ void cmd_use::execute() {
   if (!envy_release_version_is_valid(cfg_.version)) {
     throw_runtime_error({ "use: invalid version string: ", cfg_.version });
   }
-  if (cfg_.mirror) { envy_release_validate_mirror(*cfg_.mirror, "use"); }
+  if (char const *why{ cfg_.mirror ? envy_directive_value_problem(*cfg_.mirror)
+                                   : nullptr }) {
+    throw_runtime_error({ "use: --mirror: ", why, ": '", *cfg_.mirror, "'" });
+  }
 
   // Deliberately not cmd_startup_load: re-execing into the version the manifest names is
   // the one state this repairs, and reading the header leaves broken Lua below it no
@@ -172,7 +175,7 @@ void cmd_use::execute() {
   auto const bytes{ util_load_file(path) };
   std::string_view const content{ reinterpret_cast<char const *>(bytes.data()),
                                   bytes.size() };
-  auto const meta{ parse_envy_meta(content) };
+  auto const meta{ parse_envy_meta(content, path) };
   meta.require_host("use");  // before the network: nothing here serves this OS
   auto const name{ path.filename().string() };
 

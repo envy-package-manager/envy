@@ -74,14 +74,14 @@ One form, read identically by envy, both launchers and all four shell hooks: `--
 - a key given twice—no "last wins" for readers to disagree on;
 - `version` not `MAJOR.MINOR.PATCH`; `root`/`deploy` not `"true"`/`"false"`; the removed `bin-dir` (hooks read `bin`).
 
-An unknown key is an error from the envy `version` pins—written for it, so a typo—and a warning from any other, which reads past it to re-exec: an unpinned project, a `0.0.0` dev build, `ENVY_NO_REEXEC`. Launchers and hooks ignore it. The launchers refuse, before any network, a malformed or empty directive, a repeat of a key they read, and a `version` that is not `MAJOR.MINOR.PATCH`: envy would reject each, but only after the launcher acted on it.
+An unknown key is an error under the envy `version` pins (a typo) and a warning under any other—unpinned, a `0.0.0` dev build, `ENVY_NO_REEXEC`—which must read past it to re-exec. Errors name the file. Spec and bundle headers share this grammar. Launchers and hooks ignore unknown keys, but the launchers refuse before any network what envy rejects only after they acted: a malformed, padded, empty or repeated directive, or a non-`MAJOR.MINOR.PATCH` `version`. One gap: envy.bat cannot see `!`—delayed expansion eats it first.
 
 ### Available Directives
 
 | Directive | Required | Description |
 |-----------|----------|-------------|
 | `schema` | Optional | Reserved; parsed and currently unused |
-| `version` | Yes* | Pinned envy version (semver) |
+| `version` | Yes* | `MAJOR.MINOR.PATCH` envy release to pin |
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
 | `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
@@ -108,9 +108,9 @@ The scripts carry **no project configuration**—only envy's own upstream URLs a
 ^[ \t]*--[ \t]+@envy[ \t]+([a-z0-9-]+)[ \t]+"([^"]*)"
 ```
 
-### Dual Parsing Requirement
+### Who Parses
 
-Both the bootstrap scripts and the envy runtime must parse `@envy` directives:
+Launchers, shell hooks and envy all parse `@envy` directives:
 
 | Parser | When | Why |
 |--------|------|-----|
@@ -161,7 +161,7 @@ PACKAGES = {
 | Linux | `${XDG_CACHE_HOME:-~/.cache}/envy` |
 | Windows | `%LOCALAPPDATA%\envy` |
 
-An empty or relative `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` is unset, as XDG specifies—a relative root would move with the cwd. Windows reads `LOCALAPPDATA` alone: `%USERPROFILE%\AppData\Local` is only that folder's *default* location, so guessing it could name a second cache, and it is one more rule for envy.bat to copy.
+An empty or relative `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` counts as unset—a relative root would move with the cwd. Windows reads `LOCALAPPDATA` alone; `%USERPROFILE%\AppData\Local` is only its default, so guessing could name a second cache.
 
 ### Override Precedence (highest to lowest)
 
@@ -184,7 +184,7 @@ cache cost nothing when the user already has that version.
 
 Every tier resolves to an absolute, normalized path. `cache-local` and `state-dir` anchor to the **manifest's directory**, never the cwd, so one manifest names one tree from every working directory—otherwise each subdirectory would refetch the whole package set into a tree of its own, and the relative root would leak into `envy product` output and into phase `stage_dir`/`install_dir`.
 
-**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected rather than absolutized, because the binary used to anchor a relative one to its own cwd while both launchers took it verbatim—one invocation, two trees. A `..` is rejected rather than collapsed for the same reason: envy collapses it as text, the launchers let the OS walk it, and through a missing or symlinked directory those differ.
+**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected, not absolutized—envy would anchor it to its cwd while the launchers took it verbatim; a `..` is rejected, not collapsed—envy collapses text, the OS walks missing and symlinked directories. Either fails before any command runs.
 
 **Overriding per project.** `envy cache --local` / `--shared` records the choice as a zero-byte marker under the state dir. Existence is the whole signal—no contents to read, so `[[ -f ]]`, `if exist` and `fs::exists` cannot disagree over CRLF, trailing whitespace or an empty file. A marker exists only when the effective mode *differs* from what the manifest declares, so `--local` on a project that already defaults local removes both markers instead of writing a redundant one. Both markers present is an error: envy never writes that state.
 
@@ -244,7 +244,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 - **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
-**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp dir, have the download install itself (`--project <bin dir> cache --self-deploy`), delete the dir and exec the cache copy. The script names the project, never the root: envy validates the manifest and places itself, so a launcher can only look in the wrong place, never write there. If envy lands somewhere the script does not look, the script warns with both roots instead of silently downloading on every run.
+**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp dir, have the download install itself (`--project <bin dir> cache --self-deploy`, which prints the root it used), delete the dir and exec the cache copy. The script passes its project, never a root: envy validates the manifest and places itself, so a disagreeing launcher can only look in the wrong place—and then warns, naming both roots, and runs the installed copy.
 
 ### Unix Script (`envy`)
 

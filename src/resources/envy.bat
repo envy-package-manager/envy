@@ -9,46 +9,30 @@ if defined ENVY_MIRROR set "ENVY_ENV_MIRROR=%ENVY_MIRROR%"
 set "ENVY_FALLBACK_VERSION=@@ENVY_VERSION@@"
 set "ENVY_MIN_DIRECTIVE_VERSION=@@MIN_DIRECTIVE_VERSION@@"
 
-REM The `@envy` keys this script reads; :scan_header refuses a repeat of any of them.
+REM The `@envy` keys this script reads into ENVY_D_<key>.
 set "ENVY_KEYS=version cache-local cache-mode state-dir mirror sha256sums root"
 set "ENVY_MANIFEST="
-set "ENVY_CANDIDATE="
 set "ENVY_DIR=%~dp0"
 if "!ENVY_DIR:~-1!"=="\" set "ENVY_DIR=!ENVY_DIR:~0,-1!"
+REM As discover(): up to a `.git` dir or the drive root, the first root manifest, else the
+REM topmost `root "false"` one -- either way the last scanned, so ENVY_D_* are its own.
 :findloop
 if exist "!ENVY_DIR!\envy.lua" (
-    call :scan_header "!ENVY_DIR!\envy.lua"
+    set "ENVY_SCAN_FILE=!ENVY_DIR!\envy.lua"
+    call :scan_header
     if errorlevel 1 exit /b 1
-    if not "!ENVY_D_root!"=="false" (
-        set "ENVY_MANIFEST=!ENVY_DIR!\envy.lua"
-        goto :found
-    ) else (
-        set "ENVY_CANDIDATE=!ENVY_DIR!\envy.lua"
-    )
+    set "ENVY_MANIFEST=!ENVY_SCAN_FILE!"
+    if not "!ENVY_D_root!"=="false" goto :found
 )
-REM A repo is a hard boundary, matching discover() in src/manifest.cpp. The trailing
-REM backslash makes `if exist` test for a directory, as discover()'s is_directory does.
-if exist "!ENVY_DIR!\.git\" (
-    if defined ENVY_CANDIDATE (
-        set "ENVY_MANIFEST=!ENVY_CANDIDATE!"
-        goto :found
-    )
-    echo ERROR: envy.lua not found >&2 & exit /b 1
-)
+REM The trailing backslash makes `if exist` test for a directory, as discover() does.
+if exist "!ENVY_DIR!\.git\" goto :walk_end
 for %%I in ("!ENVY_DIR!\..") do set "ENVY_PARENT=%%~fI"
-if "!ENVY_PARENT!"=="!ENVY_DIR!" (
-    if defined ENVY_CANDIDATE (
-        set "ENVY_MANIFEST=!ENVY_CANDIDATE!"
-        goto :found
-    )
-    echo ERROR: envy.lua not found >&2 & exit /b 1
-)
+if "!ENVY_PARENT!"=="!ENVY_DIR!" goto :walk_end
 set "ENVY_DIR=!ENVY_PARENT!"
 goto :findloop
+:walk_end
+if not defined ENVY_MANIFEST (echo ERROR: envy.lua not found >&2 & exit /b 1)
 :found
-
-call :scan_header "!ENVY_MANIFEST!"
-if errorlevel 1 exit /b 1
 set "ENVY_VERSION=!ENVY_D_version!"
 set "ENVY_CACHE_LOCAL=!ENVY_D_cache-local!"
 set "ENVY_CACHE_MODE=!ENVY_D_cache-mode!"
@@ -62,7 +46,8 @@ set "ENVY_PINNED_VERSION=!ENVY_VERSION!"
 
 REM envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy\.
 if not defined ENVY_VERSION goto :pin_ok
-echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
 if not errorlevel 1 goto :pin_ok
 echo ERROR: '@envy version' must be MAJOR.MINOR.PATCH, got '!ENVY_VERSION!' in !ENVY_MANIFEST! >&2
 exit /b 1
@@ -74,7 +59,7 @@ if defined ENVY_SUMS_PIN if not defined ENVY_PINNED_VERSION (
     exit /b 1
 )
 
-REM Precedence: ENVY_MIRROR env > @envy mirror > upstream, matching src/reexec.cpp.
+REM Precedence: ENVY_MIRROR env > @envy mirror > upstream, as envy_release_mirror() has it.
 REM ENVY_DEFAULT_MIRROR is always envy's own release URL, never a copy of the directive's.
 if defined ENVY_ENV_MIRROR (
     set "ENVY_MIRROR=!ENVY_ENV_MIRROR!"
@@ -159,7 +144,7 @@ if not defined ENVY_MODE if defined ENVY_CACHE_LOCAL set "ENVY_MODE=local"
 if not defined ENVY_MODE set "ENVY_MODE=shared"
 
 if "!ENVY_MODE!"=="local" goto :cache_local
-REM Shared mode *is* the platform default, so with LOCALAPPDATA unset there is no root.
+REM Shared mode *is* the platform default: with LOCALAPPDATA unset or relative, no root.
 if defined ENVY_SHARED_CACHE goto :cache_shared_ok
 echo ERROR: cannot determine a cache root: LOCALAPPDATA is not an absolute path. Set ENVY_CACHE_ROOT, >&2
 echo        or give the project a local cache. >&2
@@ -380,26 +365,25 @@ for %%A in (%*) do if defined ENVY_SCAN (
     if "%%~A"=="--" set "ENVY_SCAN="
     for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
 )
-REM Install pass: the download places itself, by the project's rules, and the cache copy
-REM runs. If nothing landed (unwritable, refused, too old) the download runs from TEMP.
-"!ENVY_TEMP_DIR!\envy.exe" --project "%~dp0." cache --self-deploy >nul 2>&1
-call :usable "!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
-if not defined ENVY_BIN_OK goto :not_installed
-set "ENVY_BIN=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
+REM Install pass: the download places itself by the project's rules and prints where; the
+REM installed copy runs. Nothing printed (unwritable, refused, too old): run from TEMP.
+set "ENVY_DEPLOYED="
+for /f "delims=" %%R in ('^""!ENVY_TEMP_DIR!\envy.exe" --project "%~dp0." cache --self-deploy 2^>nul^"') do set "ENVY_DEPLOYED=%%R"
+if not defined ENVY_DEPLOYED goto :run
+set "ENVY_INSTALLED=!ENVY_CACHE!\envy\!ENVY_VERSION!\envy.exe"
+call :usable "!ENVY_INSTALLED!"
+if defined ENVY_BIN_OK goto :installed
+REM Landed, but not here: this script and envy disagree on the root. Say so, every run.
+echo WARNING: envy installed itself in !ENVY_DEPLOYED!, but this launcher looks in >&2
+echo          !ENVY_CACHE!, so every run downloads it again. Please report this to envy. >&2
+set "ENVY_INSTALLED=!ENVY_DEPLOYED!\envy\!ENVY_VERSION!\envy.exe"
+call :usable "!ENVY_INSTALLED!"
+if not defined ENVY_BIN_OK goto :run
+:installed
+set "ENVY_BIN=!ENVY_INSTALLED!"
 rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
 REM Antivirus may still hold the exe that just ran; one retry after a second.
 if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
-goto :run
-
-REM Landed, but not here: this script and envy disagree on the root. Say so, every run.
-:not_installed
-set "ENVY_THEIRS="
-for /f "delims=" %%R in ('^""!ENVY_BIN!" --project "%~dp0." cache --root 2^>nul^"') do set "ENVY_THEIRS=%%R"
-if not defined ENVY_THEIRS goto :run
-call :usable "!ENVY_THEIRS!\envy\!ENVY_VERSION!\envy.exe"
-if not defined ENVY_BIN_OK goto :run
-echo WARNING: envy installed itself in !ENVY_THEIRS!, but this launcher looks in >&2
-echo          !ENVY_CACHE!, so every run downloads it again. Please report this to envy. >&2
 goto :run
 
 REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
@@ -409,15 +393,14 @@ set "ENVY_BIN_OK="
 if exist "%~1" if not exist "%~1\" if not "%~z1"=="0" set "ENVY_BIN_OK=1"
 exit /b 0
 
-REM :scan_header -- manifest path in %1; ENVY_D_<key> out for each key this script reads.
-REM Header only, stopping at the first code line, as parse_envy_meta does. A malformed or
-REM empty directive, or a repeated key read here, fails before any network: envy rejects
-REM it too, but only after this script has acted on it. Default delims keep a leading tab
-REM out of %%a; `eol=` clears cmd's `;` comment char and goes last. Reached only by `call`.
+REM :scan_header -- ENVY_SCAN_FILE in, ENVY_D_<key> out; header only. Exits 1, before any
+REM network, on what envy rejects: a malformed, empty or repeated directive. `call` only.
 :scan_header
 for %%k in (!ENVY_KEYS!) do set "ENVY_D_%%k="
-set "ENVY_SCAN_FILE=%~1"
-for /f "usebackq tokens=1,2,3,* eol=" %%a in ("%~1") do (
+set "ENVY_SEEN= "
+REM Default delims keep a leading tab out of %%a; `eol=` clears `;` and must go last. With
+REM [a-z0-9-] as delims, a key byte outside them is the only token the inner `for` sees.
+for /f "usebackq tokens=1,2,3,* eol=" %%a in ("!ENVY_SCAN_FILE!") do (
     set "ENVY_TOK=%%a"
     if not "!ENVY_TOK:~0,2!"=="--" goto :scan_header_done
     set "ENVY_TAG=%%b"
@@ -427,10 +410,11 @@ for /f "usebackq tokens=1,2,3,* eol=" %%a in ("%~1") do (
         set "ENVY_RAW=%%d"
         if not "%%b"=="@envy" set "ENVY_BAD=malformed"
         if not defined ENVY_RAW set "ENVY_BAD=malformed"
+        if not defined ENVY_BAD for /f "delims=abcdefghijklmnopqrstuvwxyz0123456789-" %%x in ("%%c") do set "ENVY_BAD=malformed"
         if not defined ENVY_BAD call :directive_value
-        if not defined ENVY_BAD for %%k in (!ENVY_KEYS!) do if "%%c"=="%%k" (
-            if defined ENVY_D_%%k (set "ENVY_BAD=repeated") else set "ENVY_D_%%k=!ENVY_VAL!"
-        )
+        if not defined ENVY_BAD if not "!ENVY_SEEN: %%c =!"=="!ENVY_SEEN!" set "ENVY_BAD=repeated"
+        if not defined ENVY_BAD set "ENVY_SEEN=!ENVY_SEEN!%%c "
+        if not defined ENVY_BAD for %%k in (!ENVY_KEYS!) do if "%%c"=="%%k" set "ENVY_D_%%k=!ENVY_VAL!"
     )
     if defined ENVY_BAD (
         echo ERROR: !ENVY_BAD! '@envy' directive in !ENVY_SCAN_FILE!: %%a %%b %%c %%d >&2
@@ -440,19 +424,36 @@ for /f "usebackq tokens=1,2,3,* eol=" %%a in ("%~1") do (
 :scan_header_done
 exit /b 0
 
-REM :directive_value -- ENVY_RAW in (a directive's remainder, opening quote onward); ENVY_VAL
-REM out, the bytes up to the closing quote, as parse_directive_line() takes them -- or
-REM ENVY_BAD set. The first byte is a quote when dropping it leaves the unquoted text alone.
+REM :directive_value -- ENVY_RAW (opening quote onward) in; ENVY_VAL, up to the closing quote,
+REM or ENVY_BAD out. A leading byte is a quote iff dropping it leaves the unquoted text alone.
 :directive_value
 set "ENVY_VAL="
 set "ENVY_UNQ=!ENVY_RAW:"=!"
 set "ENVY_REST=!ENVY_RAW:~1!"
+if not defined ENVY_REST (set "ENVY_BAD=malformed" & exit /b 0)
 set "ENVY_REST_UNQ=!ENVY_REST:"=!"
 if not "!ENVY_UNQ!"=="!ENVY_REST_UNQ!" (set "ENVY_BAD=malformed" & exit /b 0)
 if "!ENVY_REST_UNQ!"=="!ENVY_REST!" (set "ENVY_BAD=malformed" & exit /b 0)
+set "ENVY_AFTER=!ENVY_REST:~1!"
+if not defined ENVY_AFTER (set "ENVY_BAD=empty" & exit /b 0)
+set "ENVY_AFTER_UNQ=!ENVY_AFTER:"=!"
+if "!ENVY_REST_UNQ!"=="!ENVY_AFTER_UNQ!" (set "ENVY_BAD=empty" & exit /b 0)
 REM `for /f` skips leading delimiters, so with `"` as delimiter the value is token 1.
 for /f tokens^=1^ delims^=^" %%v in ("!ENVY_RAW!") do set "ENVY_VAL=%%v"
-if not defined ENVY_VAL set "ENVY_BAD=empty"
+if "!ENVY_VAL:~0,1!"==" " set "ENVY_BAD=malformed"
+if "!ENVY_VAL:~-1!"==" " set "ENVY_BAD=malformed"
+exit /b 0
+
+REM :is_version -- errorlevel 0 when ENVY_V is MAJOR.MINOR.PATCH. Pure batch: a findstr pipe
+REM costs a cmd and a process per call and re-parses `&` in the value.
+:is_version
+if not defined ENVY_V exit /b 1
+set "ENVY_VX=!ENVY_V!"
+for %%n in (0 1 2 3 4 5 6 7 8 9) do set "ENVY_VX=!ENVY_VX:%%n=!"
+if not "!ENVY_VX!"==".." exit /b 1
+if "!ENVY_V:~0,1!"=="." exit /b 1
+if "!ENVY_V:~-1!"=="." exit /b 1
+if not "!ENVY_V:..=!"=="!ENVY_V!" exit /b 1
 exit /b 0
 
 REM :is_absolute -- errorlevel 0 when ENVY_ABS (defined) names a drive or UNC root, as
@@ -467,9 +468,11 @@ exit /b 1
 REM :guard_directive_version -- errorlevel 1 when the resolved envy predates the cache
 REM directives this manifest uses. Field-wise integer compare: 0.10.0 > 0.2.0. `call` only.
 :guard_directive_version
-echo(!ENVY_MIN_DIRECTIVE_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_MIN_DIRECTIVE_VERSION!"
+call :is_version
 if errorlevel 1 exit /b 0
-echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
 if errorlevel 1 exit /b 0
 for /f "tokens=1-3 delims=." %%x in ("!ENVY_VERSION!") do (
     set "ENVY_A1=%%x" & set "ENVY_A2=%%y" & set "ENVY_A3=%%z"
@@ -492,7 +495,8 @@ REM is MAJOR.MINOR.PATCH, deferring to the next tier. Delayed-expanded, so an `&
 REM mirror's `latest` is data, not a command.
 :check_version
 if not defined ENVY_VERSION exit /b 0
-echo(!ENVY_VERSION!|findstr /r /x /c:"[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul 2>&1
+set "ENVY_V=!ENVY_VERSION!"
+call :is_version
 if not errorlevel 1 exit /b 0
 echo WARNING: ignoring implausible envy version '!ENVY_VERSION!' from !ENVY_VERSION_SRC! >&2
 set "ENVY_VERSION="

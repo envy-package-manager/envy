@@ -35,7 +35,7 @@ std::string make_portable_path(fs::path const &path) {
   char const env_var[]{ "${env:HOME}" };
   char const sep{ '/' };
 #endif
-  if (!home) {
+  if (!home || !*home) {  // empty is unset, as for the cache root
     std::string result{ path.string() };
     std::replace(result.begin(), result.end(), '\\', '/');
     return result;
@@ -118,7 +118,7 @@ std::vector<std::string> compute_canonical_luarc_paths(envy_meta const &meta) {
   // Platform defaults for whoever is on the shared tree.
   paths.push_back("~/Library/Caches/envy/envy/" + ver);
   paths.push_back("~/.cache/envy/envy/" + ver);
-  paths.push_back("${env:USERPROFILE}/AppData/Local/envy/envy/" + ver);
+  paths.push_back("${env:LOCALAPPDATA}/envy/envy/" + ver);  // envy's only Windows root
 
   return paths;
 }

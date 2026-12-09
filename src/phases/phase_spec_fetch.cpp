@@ -426,7 +426,8 @@ int load_spec_script(sol::state &lua,
                      std::string const &identity) {
   auto const content{ util_load_file(spec_path) };
   auto const meta{ parse_envy_meta(
-      { reinterpret_cast<char const *>(content.data()), content.size() }) };
+      { reinterpret_cast<char const *>(content.data()), content.size() },
+      spec_path) };
 
   std::string const script{ reinterpret_cast<char const *>(content.data()),
                             content.size() };

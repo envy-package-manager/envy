@@ -219,18 +219,11 @@ path root_in_mode(path const &local_tree, cache_mode mode) {
   throw_runtime_error({ "cannot determine cache root" });
 }
 
+// Absolute with no '..': envy collapses '..' as text, the launchers let the OS walk it.
 // SHARED always, so no caller pairs it with another mode.
 std::optional<cache_root_resolution> override_resolution(cache_root_request const &req) {
   if (!req.cli_override) { return std::nullopt; }
-  cache_validate_override(*req.cli_override);
-  return cache_root_resolution{ normalized(*req.cli_override),
-                                cache_mode::SHARED,
-                                cache_root_tier::CLI_OVERRIDE };
-}
-
-}  // namespace
-
-void cache_validate_override(path const &root) {
+  auto const &root{ *req.cli_override };
   if (!root.is_absolute()) {
     throw_runtime_error({ "cache root override must be an absolute path: '", root, "'" });
   }
@@ -238,7 +231,12 @@ void cache_validate_override(path const &root) {
     throw_runtime_error(
         { "cache root override must not contain a '..' component: '", root, "'" });
   }
+  return cache_root_resolution{ normalized(*req.cli_override),
+                                cache_mode::SHARED,
+                                cache_root_tier::CLI_OVERRIDE };
 }
+
+}  // namespace
 
 void cache_validate_project_dirs(cache_root_request const &req) {
   (void)resolve_project_trees(req);
@@ -558,17 +556,7 @@ cache::path cache::scoped_entry_lock::fetch_dir() const { return m->entry_dir_ /
 cache::path cache::scoped_entry_lock::work_dir() const { return m->entry_dir_ / "work"; }
 cache::path cache::scoped_entry_lock::tmp_dir() const { return work_dir() / "tmp"; }
 
-cache::cache(std::optional<path> root) : m{ std::make_unique<impl>() } {
-  if (std::optional<path> maybe_root{ root ? root : platform::get_default_cache_root() }) {
-    m->root_ = *maybe_root;
-    return;
-  }
-
-  std::ostringstream oss;
-  oss << "Unable to determine default cache root: "
-      << platform::get_default_cache_root_env_vars() << " not set";
-  throw_runtime_error({ oss.str() });
-}
+cache::cache(path root) : m{ std::make_unique<impl>() } { m->root_ = std::move(root); }
 
 cache::~cache() = default;
 

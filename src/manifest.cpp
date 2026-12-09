@@ -38,20 +38,6 @@ bool is_key_byte(char c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
 }
 
-}  // namespace
-
-char const *envy_directive_value_problem(std::string_view value) {
-  if (value.empty()) { return "empty value"; }
-  if (value.front() == ' ' || value.back() == ' ') { return "blank at an end of value"; }
-  for (char const c : value) {
-    if (c < 0x20 || c > 0x7e) { return "value must be printable ASCII"; }
-    if (c == '!' || c == '"') { return "value must not contain '!' or '\"'"; }
-  }
-  return nullptr;
-}
-
-namespace {
-
 // One directive's contents, plus where its value's bytes sit within the line. The
 // offsets exist so a rewriter can splice a new value in without re-deriving the grammar.
 struct directive_line {
@@ -61,9 +47,8 @@ struct directive_line {
   size_t value_end{};    // the closing quote
 };
 
-// The one form every reader parses alike: `--`, blanks, `@envy`, blanks, a key, blanks, a
-// quoted value, no escapes; bytes after its closing quote are ignored. nullopt for other
-// lines; a comment opening `@envy` in any other form throws, as a launcher may read it.
+// The one form every reader parses: `--`, blanks, `@envy`, blanks, key, blanks, "value";
+// no escapes, trailing bytes ignored. nullopt for other lines; other `@envy` forms throw.
 std::optional<directive_line> parse_directive_line(std::string_view line) {
   size_t pos{ skip_whitespace(line, 0) };
   if (line.substr(pos, 2) != "--") { return std::nullopt; }
@@ -478,17 +463,30 @@ void envy_meta::require_host(std::string_view cmd) const {
                         "\" or \"all\" to work on this project here" });
 }
 
+char const *envy_directive_value_problem(std::string_view value) {
+  if (value.empty()) { return "empty value"; }
+  if (value.front() == ' ' || value.back() == ' ') { return "blank at an end of value"; }
+  for (char const c : value) {
+    if (c < 0x20 || c > 0x7e) { return "value must be printable ASCII"; }
+    if (c == '!' || c == '"') { return "value must not contain '!' or '\"'"; }
+  }
+  return nullptr;
+}
+
 void envy_meta::report_unknown(std::string_view self_version) const {
   if (unknown.empty()) { return; }
+  auto const where{ source.empty() ? std::string{} : source.string() + ": " };
   if (version == self_version && self_version != "0.0.0") {
-    throw_runtime_error({ "unknown '@envy' directive '", unknown.front(), "'" });
+    throw_runtime_error({ where, "unknown '@envy' directive '", unknown.front(), "'" });
   }
   for (auto const &key : unknown) {
-    tui::warn("unknown '@envy' directive '%s'", key.c_str());
+    tui::warn("%sunknown '@envy' directive '%s'", where.c_str(), key.c_str());
   }
 }
 
-envy_meta parse_envy_meta(std::string_view content) {
+namespace {
+
+envy_meta parse_header(std::string_view content) {
   envy_meta result;
 
   scan_envy_header(
@@ -530,9 +528,8 @@ envy_meta parse_envy_meta(std::string_view content) {
                   "'" });
           }
         } else if (key == "cache-posix" || key == "cache-win") {
-          // Removed, not merely renamed. Unknown keys fall off this chain silently, so a
-          // bare rename would drop the directive and hand the project the shared cache
-          // without a word -- worse than the divergence this change exists to fix.
+          // Removed, not renamed: an unknown key only warns outside its pinned envy, so a
+          // rename would hand the project the shared cache with no more than a warning.
           throw_runtime_error(
               { "'@envy ",
                 key,
@@ -558,11 +555,13 @@ envy_meta parse_envy_meta(std::string_view content) {
         } else if (key == "bin-dir") {  // the hooks only ever read `bin`
           throw_runtime_error({ "'@envy bin-dir' directive removed; use '@envy bin'" });
         } else if (key == "schema") {
-          try {
-            if (int const v{ std::stoi(std::string{ value }) }; v >= 1) {
-              result.schema = v;
-            }
-          } catch (...) {}
+          if (value.size() > 4 || value[0] == '0' ||
+              value.find_first_not_of("0123456789") != std::string_view::npos) {
+            throw_runtime_error({ "'@envy schema' must be a positive integer, got '",
+                                  value,
+                                  "'" });
+          }
+          result.schema = std::stoi(std::string{ value });
         } else if (key == "deploy") {
           result.deploy = boolean();
         } else if (key == "root") {
@@ -593,14 +592,20 @@ envy_meta parse_envy_meta(std::string_view content) {
           "so the version cannot be left to dynamic resolution" });
   }
 
-  // Deliberately no envy_release_validate_mirror here. That check belongs to the write
-  // side, `envy init --mirror`, where a user-supplied value first enters the manifest.
-  // Enforcing it on read rejects manifests that already work: a Windows `file://C:\...` or
-  // UNC mirror carries backslashes, and refusing those breaks every manifest-aware command
-  // for that project. The newline case the character set exists for cannot occur here
-  // anyway -- directives are matched per line, so a parsed value never contains one.
-
   return result;
+}
+
+}  // namespace
+
+envy_meta parse_envy_meta(std::string_view content, std::filesystem::path const &source) {
+  try {
+    auto meta{ parse_header(content) };
+    meta.source = source;
+    return meta;
+  } catch (std::runtime_error const &e) {
+    if (source.empty()) { throw; }
+    throw_runtime_error({ source, ": ", e.what() });  // the launchers name the file too
+  }
 }
 
 std::optional<envy_directive_span> find_envy_directive(std::string_view content,
@@ -620,7 +625,8 @@ namespace {
 manifest::discovery read_manifest(std::filesystem::path manifest_path) {
   auto content{ util_load_file(manifest_path) };
   auto meta{ parse_envy_meta(
-      { reinterpret_cast<char const *>(content.data()), content.size() }) };
+      { reinterpret_cast<char const *>(content.data()), content.size() },
+      manifest_path) };
   return { std::move(manifest_path), std::move(meta), std::move(content) };
 }
 
@@ -738,7 +744,7 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
   std::string const script{ reinterpret_cast<char const *>(content.data()),
                             content.size() };
 
-  auto meta{ parse_envy_meta(script) };
+  auto meta{ parse_envy_meta(script, manifest_path) };
 
   if (!meta.bin) {
     throw_runtime_error(

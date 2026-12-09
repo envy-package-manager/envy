@@ -176,7 +176,8 @@ bundle bundle::from_path(std::filesystem::path const &cache_path) {
 
   auto const content{ util_load_file(manifest_path) };
   auto const meta{ parse_envy_meta(
-      { reinterpret_cast<char const *>(content.data()), content.size() }) };
+      { reinterpret_cast<char const *>(content.data()), content.size() },
+      manifest_path) };
 
   auto lua{ sol_util_make_lua_state() };
   std::string const script{ reinterpret_cast<char const *>(content.data()),

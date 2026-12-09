@@ -162,7 +162,7 @@ void cmd_cache::execute() {
     if (!user_wide) {
       throw_runtime_error({ "cache: cannot determine a user-wide cache root: ",
                             platform::get_default_cache_root_env_vars(),
-                            " not set" });
+                            " unset or relative" });
     }
     tui::print_stdout("%s\n", user_wide->string().c_str());
     return;
@@ -175,7 +175,9 @@ void cmd_cache::execute() {
     // `B/bin/envy cache --local` records B's choice even when standing in A.
     auto const start{ manifest::discovery_start_dir(cfg_.project_dir) };
     if (auto const found{ manifest::discover(false, start) }) {
-      found->meta.report_unknown(reexec_self_version());  // `cache` never re-execs
+      if (cfg_.act != cfg::action::SELF_DEPLOY) {  // plumbing; the next command judges
+        found->meta.report_unknown(reexec_self_version());  // `cache` never re-execs
+      }
       meta = found->meta;
       manifest_dir = found->path.parent_path();
       manifest::trace_resolved(found->path,
@@ -206,6 +208,7 @@ void cmd_cache::execute() {
       throw_runtime_error(
           { "cache: envy " ENVY_VERSION_STR " is not installed in ", root });
     }
+    tui::print_stdout("%s\n", root.string().c_str());  // where a launcher may look
     return;
   }
 

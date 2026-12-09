@@ -26,6 +26,9 @@ extern std::vector<std::string> compute_selected_pairs(pkg *p);
 
 namespace {
 
+// Never touched: these tests compute paths and run Lua, no cache entry is made.
+std::filesystem::path const kNoCacheRoot{ "/envy-unit-test-cache-unused" };
+
 // Helper fixture for creating test packages with Lua states
 struct setup_test_fixture {
   pkg_cfg *cfg;
@@ -108,21 +111,21 @@ struct setup_test_fixture {
 
 TEST_CASE_FIXTURE(setup_test_fixture, "pair check string returns true on exit 0") {
   set_setup("{ main = { CHECK = 'exit 0', INSTALL = 'echo ok' } }");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
 
 TEST_CASE_FIXTURE(setup_test_fixture, "pair check string returns false on exit 1") {
   set_setup("{ main = { CHECK = 'exit 1', INSTALL = 'echo ok' } }");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_FALSE(run_pair_check(p.get(), eng, "main"));
 }
 
 TEST_CASE_FIXTURE(setup_test_fixture, "pair check string returns false on exit 42") {
   set_setup("{ main = { CHECK = 'exit 42', INSTALL = 'echo ok' } }");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_FALSE(run_pair_check(p.get(), eng, "main"));
 }
@@ -136,7 +139,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check function returns true") {
     CHECK = function(pkg_dir, opts) return true end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -146,7 +149,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check function returns false") {
     CHECK = function(pkg_dir, opts) return false end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_FALSE(run_pair_check(p.get(), eng, "main"));
 }
@@ -157,7 +160,7 @@ TEST_CASE_FIXTURE(setup_test_fixture,
     CHECK = function(pkg_dir, opts) return 'exit 0' end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -167,7 +170,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check function returning nil throws"
     CHECK = function(pkg_dir, opts) return nil end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_THROWS_AS(run_pair_check(p.get(), eng, "main"), std::runtime_error);
 }
@@ -177,7 +180,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check function returning number thro
     CHECK = function(pkg_dir, opts) return 42 end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_THROWS_AS(run_pair_check(p.get(), eng, "main"), std::runtime_error);
 }
@@ -189,7 +192,7 @@ TEST_CASE_FIXTURE(setup_test_fixture,
     CHECK = function(pkg_dir, opts) return pkg_dir == nil end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -204,7 +207,7 @@ TEST_CASE_FIXTURE(setup_test_fixture,
     end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -217,7 +220,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check receives options table") {
     end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -228,7 +231,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check returned string interpolates o
     CHECK = function(pkg_dir, opts) return 'exit ' .. opts.exit_code end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK(run_pair_check(p.get(), eng, "main"));
 }
@@ -239,7 +242,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check Lua error carries identity con
     CHECK = function(pkg_dir, opts) error('something went wrong') end,
     INSTALL = 'echo ok',
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
 
   try {
@@ -258,14 +261,14 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair check Lua error carries identity con
 
 TEST_CASE_FIXTURE(setup_test_fixture, "pair install string executes") {
   set_setup("{ main = { CHECK = 'exit 1', INSTALL = 'echo installing' } }");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_NOTHROW(run_install(eng, "main"));
 }
 
 TEST_CASE_FIXTURE(setup_test_fixture, "pair install string non-zero exit throws") {
   set_setup("{ main = { CHECK = 'exit 1', INSTALL = 'exit 1' } }");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
 
   try {
@@ -284,7 +287,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair install function returning nil succe
     CHECK = 'exit 1',
     INSTALL = function(pkg_dir, opts) end,
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_NOTHROW(run_install(eng, "main"));
 }
@@ -295,7 +298,7 @@ TEST_CASE_FIXTURE(setup_test_fixture,
     CHECK = 'exit 1',
     INSTALL = function(pkg_dir, opts) return 'exit 0' end,
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_NOTHROW(run_install(eng, "main"));
 }
@@ -306,7 +309,7 @@ TEST_CASE_FIXTURE(setup_test_fixture,
     CHECK = 'exit 1',
     INSTALL = function(pkg_dir, opts) return 'exit 3' end,
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_THROWS_AS(run_install(eng, "main"), std::runtime_error);
 }
@@ -316,7 +319,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair install function returning number th
     CHECK = 'exit 1',
     INSTALL = function(pkg_dir, opts) return 42 end,
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
 
   try {
@@ -337,7 +340,7 @@ TEST_CASE_FIXTURE(setup_test_fixture, "pair install receives options table") {
       if opts.flavor ~= 'mint' then error('missing options') end
     end,
   } })");
-  cache test_cache;
+  cache test_cache{ kNoCacheRoot };
   engine eng{ test_cache };
   CHECK_NOTHROW(run_install(eng, "main"));
 }

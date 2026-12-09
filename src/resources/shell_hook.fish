@@ -9,12 +9,10 @@ else
     set -g _ENVY_DASH "--"
 end
 
-# One directive's value out of a manifest's header -- blank lines and comments up to the
-# first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap;
-# `q` bounds the read. The bytes between the quotes, as there; envy rejects a repeat or any
-# other form. `$vals[-1]`: a bare substitution hands back a list fish joins with a space.
+# One directive's value from $argv[1]'s header, verbatim, as envy reads it; `q` ends the read
+# and C locale keeps stray bytes from failing sed. `$vals[-1]`: a substitution is a list.
 function _envy_header_directive
-    set -l vals (sed -nE '
+    set -l vals (env LC_ALL=C sed -nE '
         /^[[:space:]]*$/d
         /^[[:space:]]*--/!q
         s/^[[:blank:]]*--[[:blank:]]+@envy[[:blank:]]+'"$argv[2]"'[[:blank:]]+"([^"]*)".*/\\1/p
