@@ -3,6 +3,7 @@
 #include "cache.h"
 #include "manifest.h"
 #include "platform.h"
+#include "reexec.h"
 #include "self_deploy.h"
 #include "tui.h"
 #include "util.h"
@@ -174,6 +175,7 @@ void cmd_cache::execute() {
     // `B/bin/envy cache --local` records B's choice even when standing in A.
     auto const start{ manifest::discovery_start_dir(cfg_.project_dir) };
     if (auto const found{ manifest::discover(false, start) }) {
+      found->meta.report_unknown(reexec_self_version());  // `cache` never re-execs
       meta = found->meta;
       manifest_dir = found->path.parent_path();
       manifest::trace_resolved(found->path,

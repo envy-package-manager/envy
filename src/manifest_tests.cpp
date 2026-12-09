@@ -1075,7 +1075,8 @@ TEST_CASE("parse_envy_meta finds directives anywhere in file") {
   CHECK(*meta.version == "4.5.6");
 }
 
-TEST_CASE("parse_envy_meta ignores unknown directives") {
+TEST_CASE("parse_envy_meta records unknown directives rather than failing") {
+  // An older envy must read past a newer key to reach `version` and re-exec.
   auto directives{ envy::parse_envy_meta(R"(
 -- @envy version "1.0.0"
 -- @envy unknown "some-value"
@@ -1085,7 +1086,25 @@ PACKAGES = {}
 
   REQUIRE(directives.version.has_value());
   CHECK(*directives.version == "1.0.0");
-  // Unknown directives silently ignored
+  CHECK(directives.unknown == std::vector<std::string>{ "unknown", "future-directive" });
+}
+
+TEST_CASE("envy_meta::report_unknown errors only for the envy the manifest pins") {
+  auto const meta{ [](std::optional<std::string> version) {
+    envy::envy_meta m;
+    m.version = std::move(version);
+    m.unknown = { "cache-locl" };
+    return m;
+  } };
+  // Written for this envy, so the key is a typo.
+  CHECK_THROWS_WITH_AS(meta("1.2.3").report_unknown("1.2.3"),
+                       doctest::Contains("unknown '@envy' directive 'cache-locl'"),
+                       std::runtime_error);
+  // Not this envy's manifest to judge: warn. A 0.0.0 dev build says nothing of its keys.
+  CHECK_NOTHROW(meta("1.2.4").report_unknown("1.2.3"));
+  CHECK_NOTHROW(meta(std::nullopt).report_unknown("1.2.3"));
+  CHECK_NOTHROW(meta("0.0.0").report_unknown("0.0.0"));
+  CHECK_NOTHROW(envy::envy_meta{ .version = "1.2.3" }.report_unknown("1.2.3"));
 }
 
 TEST_CASE("manifest::load populates directives field") {

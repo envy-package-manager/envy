@@ -203,6 +203,40 @@ class TestReexecDecision(_ReexecTestBase):
             "Cached binary should not exist when versions match",
         )
 
+    # --- unknown directives -------------------------------------------------------------
+    #
+    # A typo in a key used to vanish: `cache-locl` handed a hermetic project the shared cache
+    # and exited 0. The envy a manifest pins knows every key it should hold, so it refuses
+    # one it doesn't; any other envy only warns, as the key may be newer than it (#448).
+
+    def _typo_project(self, pin: str | None) -> None:
+        header = f'-- @envy version "{pin}"\n' if pin else ""
+        (self._project / "tools").mkdir(exist_ok=True)
+        (self._project / "envy.lua").write_text(
+            header + '-- @envy bin "tools"\n-- @envy cache-locl "out/.envy"\nPACKAGES = {}\n'
+        )
+
+    def test_the_pinned_envy_refuses_an_unknown_directive(self) -> None:
+        self._typo_project("1.2.3")
+        env = self._get_env(ENVY_TEST_SELF_VERSION="1.2.3")
+        # `cache` reads no manifest under an override, which _get_env sets.
+        sandbox = test_config.sandbox_home_env(self._project / "home", env)
+        for args, run_env in ((["install"], env), (["cache", "--root"], sandbox)):
+            with self.subTest(args=args):
+                result = self._run_envy(args, cwd=self._project, env=run_env)
+                self.assertNotEqual(0, result.returncode, f"stdout: {result.stdout}")
+                self.assertIn("unknown '@envy' directive 'cache-locl'", result.stderr)
+
+    def test_any_other_envy_warns_about_an_unknown_directive(self) -> None:
+        # 0.0.0 named, not assumed: CI's ubsan build is stamped 0.6.0.
+        for pin, self_version in ((None, "1.2.3"), ("0.0.0", "0.0.0")):
+            with self.subTest(pin=pin, self_version=self_version):
+                self._typo_project(pin)
+                env = self._get_env(ENVY_TEST_SELF_VERSION=self_version)
+                result = self._run_envy(["install"], cwd=self._project, env=env)
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertIn("unknown '@envy' directive 'cache-locl'", result.stderr)
+
     def test_no_reexec_env_suppresses(self) -> None:
         """ENVY_NO_REEXEC=1 should prevent re-exec even on version mismatch."""
         self._setup_reexec_project("1.2.3")

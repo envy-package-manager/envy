@@ -35,6 +35,7 @@ struct envy_meta {
   std::optional<bool> deploy;             // @envy deploy "true"/"false"
   std::optional<bool> root;               // @envy root "true"/"false"
   std::optional<std::string> platforms;   // @envy platforms; parsed where it's used
+  std::vector<std::string> unknown;       // keys this envy doesn't know, in header order
 
   // Gathers the cache-root tiers this manifest contributes, so callers resolve once
   // instead of picking fields apart at each site.
@@ -44,6 +45,10 @@ struct envy_meta {
   // Throws, naming `cmd`, when `platforms` leaves out this host's OS: a project refuses
   // work on an OS it doesn't serve. Absent, or a value this envy can't read, passes.
   void require_host(std::string_view cmd) const;
+
+  // An unknown key is an error when the running envy is the one `version` pins (it was
+  // written for this envy: a typo), else a warning. Call only once no re-exec will follow.
+  void report_unknown(std::string_view self_version) const;
 };
 
 // Parse @envy metadata from manifest content. Directives are header comments, so the scan

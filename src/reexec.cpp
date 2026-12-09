@@ -180,6 +180,7 @@ void reexec_if_needed(envy_meta const &meta,
 
   if (reexec_should(self_ver, meta.version, reexec_env_set, no_reexec_env_set) ==
       reexec_decision::PROCEED) {
+    meta.report_unknown(self_ver);  // re-exec'ing instead leaves it to the pinned envy
     return;
   }
 

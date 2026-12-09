@@ -478,6 +478,16 @@ void envy_meta::require_host(std::string_view cmd) const {
                         "\" or \"all\" to work on this project here" });
 }
 
+void envy_meta::report_unknown(std::string_view self_version) const {
+  if (unknown.empty()) { return; }
+  if (version == self_version && self_version != "0.0.0") {
+    throw_runtime_error({ "unknown '@envy' directive '", unknown.front(), "'" });
+  }
+  for (auto const &key : unknown) {
+    tui::warn("unknown '@envy' directive '%s'", key.c_str());
+  }
+}
+
 envy_meta parse_envy_meta(std::string_view content) {
   envy_meta result;
 
@@ -566,6 +576,8 @@ envy_meta parse_envy_meta(std::string_view content) {
                 "PACKAGE_DEPOTS = { \"",
                 value,
                 "\" }" });
+        } else {
+          result.unknown.emplace_back(key);  // judged by report_unknown, after re-exec
         }
       });
 

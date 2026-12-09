@@ -277,6 +277,16 @@ class TestSubproject(EnvyTestCase):
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn(f"pins envy {OLDER_VERSION}", run.stderr)
 
+    def test_a_subproject_unknown_directive_is_reported(self):
+        """The subproject's header gets the root's rule: an error only if it pins this envy."""
+        self.write_sub(version=PINNED_VERSION)
+        sub = self.sub / "envy.lua"
+        sub.write_text('-- @envy cache-locl "out"\n' + sub.read_text(encoding="utf-8"))
+        run = self.install(self.write_super())
+
+        self.assertIn("unknown '@envy' directive 'cache-locl'", run.stderr)
+        self.assertEqual(PINNED_VERSION == "0.0.0", run.returncode == 0, run.stderr)
+
     def _super_over(self, sub_extra: str) -> Path:
         """A superproject over a subproject that also declares `sub_extra`."""
         self.write_sub()
