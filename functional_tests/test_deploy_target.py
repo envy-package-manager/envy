@@ -208,15 +208,23 @@ class TestDeployTarget(EnvyTestCase):
         self.assertTrue((override / "shell" / "hook.zsh").is_file())
 
     def test_cache_mode_refuses_a_bad_override_before_writing(self):
-        """`cache --shared` wrote its marker, then failed on the override."""
-        s = self._scene()
+        """`cache --local`/`--shared` wrote the marker, then failed on the override."""
+        for flag, via_env in (("--shared", False), ("--local", False), ("--local", True)):
+            with self.subTest(flag=flag, via_env=via_env):
+                s = self._scene()
+                if flag == "--local":  # shared by default, so --local records a marker
+                    (s.p / "envy.lua").write_text(
+                        f'-- @envy platforms "{HOST}"\nPACKAGES = {{}}\n',
+                        encoding="utf-8")
+                if via_env:
+                    s.env["ENVY_CACHE_ROOT"] = "relative"
+                cli = [] if via_env else ["--cache-root", "relative"]
 
-        r = self._envy(s, "--cache-root", "relative", "--project", s.p, "cache",
-                       "--shared", cwd=s.outside)
+                r = self._envy(s, *cli, "--project", s.p, "cache", flag, cwd=s.outside)
 
-        self.assertNotEqual(0, r.returncode, r.stdout)
-        self.assertIn("cache root override", r.stderr)
-        self.assertFalse((s.p / ".envy-cache-shared").exists())
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn("cache root override", r.stderr)
+                self.assertEqual([], list(s.p.glob(".envy-cache-*")))
 
 
 if __name__ == "__main__":
