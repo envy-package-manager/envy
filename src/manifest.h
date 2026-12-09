@@ -35,6 +35,8 @@ struct envy_meta {
   std::optional<bool> deploy;             // @envy deploy "true"/"false"
   std::optional<bool> root;               // @envy root "true"/"false"
   std::optional<std::string> platforms;   // @envy platforms; parsed where it's used
+  std::vector<std::string> unknown;       // keys this envy doesn't know, in header order
+  std::filesystem::path source;           // the file parsed, for messages; empty if none
 
   // Gathers the cache-root tiers this manifest contributes, so callers resolve once
   // instead of picking fields apart at each site.
@@ -44,13 +46,20 @@ struct envy_meta {
   // Throws, naming `cmd`, when `platforms` leaves out this host's OS: a project refuses
   // work on an OS it doesn't serve. Absent, or a value this envy can't read, passes.
   void require_host(std::string_view cmd) const;
+
+  // Throws on an unknown key when `version` pins this release (a typo); else, or in a
+  // 0.0.0 dev build, warns. Call only once no re-exec will follow.
+  void report_unknown(std::string_view self_version) const;
 };
 
-// Parse @envy metadata from manifest content. Directives are header comments, so the scan
-// stops at the first line of code. Throws std::runtime_error on a directive that is
-// present but unusable: a malformed sha256sums pin, or a sums pin with no '@envy version'
-// to pin it to.
-envy_meta parse_envy_meta(std::string_view content);
+// Parse the @envy header, which ends at the first line of code; errors name `source`.
+// Throws on a malformed or repeated directive, or a value its key or the grammar refuses.
+envy_meta parse_envy_meta(std::string_view content,
+                          std::filesystem::path const &source = {});
+
+// Why readers could see a directive value differently, or null: empty, padded, non-ASCII,
+// or holding '!' (envy.bat expands it) or '"'. Writers check it too.
+char const *envy_directive_value_problem(std::string_view value);
 
 // Where one '@envy' directive sits in the manifest bytes: [value_begin, value_end) spans
 // the bytes between its quotes, [line_begin, line_end) the line itself.
@@ -62,7 +71,7 @@ struct envy_directive_span {
 };
 
 // Locate a header directive by key, sharing parse_envy_meta's grammar and header-end rule.
-// Returns the last match, as parse_envy_meta's assignment does; nullopt if absent.
+// nullopt if absent; throws where parse_envy_meta's grammar does.
 std::optional<envy_directive_span> find_envy_directive(std::string_view content,
                                                        std::string_view key);
 

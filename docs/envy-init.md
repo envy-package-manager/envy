@@ -65,21 +65,25 @@ Bootstrap metadata lives in specially-formatted comments at the top of the manif
 ### Syntax
 
 ```lua
--- @envy <key> "<value>"
+-- @envy <key> "<value>"   -- anything after the closing quote is ignored
 ```
 
-All values are quoted. Escaping is supported:
-- `\"` → literal `"`
-- `\\` → literal `\`
+One form, read identically by envy, both launchers and all four shell hooks: `--`, blanks, `@envy`, blanks, a `[a-z0-9-]` key, blanks, a quoted value. Blanks are spaces and tabs. **No escapes**—the value is the bytes up to the next `"`. envy rejects anything a reader could see differently:
+- a header comment starting `@envy` in any other form (`--@envy`, `version"1.2.3"`, unquoted, `Version`);
+- a value that is empty, padded, non-ASCII, holds a control byte or `!` (envy.bat reads the codepage and expands `!`);
+- a key given twice—no "last wins" for readers to disagree on;
+- `version` not `MAJOR.MINOR.PATCH`; `root`/`deploy` not `"true"`/`"false"`; the removed `bin-dir` (hooks read `bin`).
+
+An unknown key is an error under the envy `version` pins (a typo) and a warning under any other—unpinned, a `0.0.0` dev build, `ENVY_NO_REEXEC`—which must read past it to re-exec. Errors name the file. Spec and bundle headers share this grammar. Launchers and hooks ignore unknown keys, but the launchers refuse before any network what envy rejects only after they acted: a malformed, padded, empty or repeated directive, or a non-`MAJOR.MINOR.PATCH` `version`. One gap: envy.bat cannot see `!`—delayed expansion eats it first.
 
 ### Available Directives
 
 | Directive | Required | Description |
 |-----------|----------|-------------|
 | `schema` | Optional | Reserved; parsed and currently unused |
-| `version` | Yes* | Pinned envy version (semver) |
+| `version` | Yes* | `MAJOR.MINOR.PATCH` envy release to pin |
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
-| `bin` / `bin-dir` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
+| `bin` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
 | `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
 | `deploy` | Optional | `"true"` stamps product scripts into `bin`; absent or `"false"`, none |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
@@ -90,7 +94,7 @@ All values are quoted. Escaping is supported:
 
 *If `version` is missing, bootstrap resolves it from the mirror's `latest` file (written by `envy mirror-envy`), then—for non-s3 mirrors only—from the **end** of GitHub's latest-release redirect chain, then from the version stamped when `envy init` created the scripts. A repo rename or org transfer inserts a hop whose own trailing segment is still `latest`, so only the chain's end names the tag. Either network tier is discarded with a warning unless it yields `MAJOR.MINOR.PATCH`; a `vlatest/` download URL merely 404s, which a mirror bucket without `s3:ListBucket` masks as a 403.
 
-**Mirror precedence** is `ENVY_MIRROR` env > `@envy mirror` > envy upstream, identically in the bootstrap scripts and in the running binary. Trailing slashes are stripped: for `s3://` a doubled slash is a distinct, nonexistent key.
+**Mirror precedence** is `ENVY_MIRROR` env > `@envy mirror` > envy upstream, identically in the bootstrap scripts and in the running binary; an empty `ENVY_MIRROR` is unset. Trailing slashes are stripped: for `s3://` a doubled slash is a distinct, nonexistent key.
 
 The scripts carry **no project configuration**—only envy's own upstream URLs are stamped, so a given envy version emits byte-identical scripts for every project. `--mirror` writes `@envy mirror` to the manifest and nothing else. A stamped copy would be unreachable (the parsed directive outranks it) except when the directive is deleted, and then it resolved the script to the stale mirror while the re-exec'd binary went to upstream—two binaries for one project.
 
@@ -101,23 +105,20 @@ The scripts carry **no project configuration**—only envy's own upstream URLs a
 ### Parsing Regex
 
 ```
-^--\s*@envy\s+(\w+)\s+"((?:[^"\\]|\\.)*)"
+^[ \t]*--[ \t]+@envy[ \t]+([a-z0-9-]+)[ \t]+"([^"]*)"
 ```
 
-After extraction, unescape the value:
-- Replace `\"` with `"`
-- Replace `\\` with `\`
+### Who Parses
 
-### Dual Parsing Requirement
-
-Both the bootstrap scripts and the envy runtime must parse `@envy` directives:
+Launchers, shell hooks and envy all parse `@envy` directives:
 
 | Parser | When | Why |
 |--------|------|-----|
 | Bootstrap scripts | Before envy exists locally | Need `version` to know which binary to download; `cache` and `mirror` to know where/how; `sha256sums` to attest it |
+| Shell hooks | Every directory change | Need `root` to find the project, `bin` for `PATH`, `version` to skip a pre-`activate` envy |
 | Envy runtime | After bootstrap, during execution | Need `cache` for type extraction path; `version` for cache key; `mirror` and `sha256sums` for re-exec |
 
-The parsing logic is intentionally simple—a per-line regex—so bash, batch, the shell hooks and C++ all implement it identically. Every reader bounds the scan by the header itself rather than by a line count: blank lines and comments, stopping at the manifest's first line of code. A line cap would cut both ways—dropping a directive under a long preamble, and honoring a directive-shaped comment inside the package table—and either way the launcher would resolve a version or mirror the binary it execs ignores.
+The parsing logic is intentionally simple—a per-line regex—so bash, batch, the shell hooks and C++ all implement it identically. All seven walk to the manifest as `discover()` does: up to a `.git` directory or the filesystem root, the first root manifest, else the topmost `root "false"` one. Every reader bounds the scan by the header itself rather than by a line count: blank lines and comments, stopping at the manifest's first line of code. A line cap would cut both ways—dropping a directive under a long preamble, and honoring a directive-shaped comment inside the package table—and either way the launcher would resolve a version or mirror the binary it execs ignores.
 
 ---
 
@@ -160,9 +161,11 @@ PACKAGES = {
 | Linux | `${XDG_CACHE_HOME:-~/.cache}/envy` |
 | Windows | `%LOCALAPPDATA%\envy` |
 
+An empty or relative `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` counts as unset—a relative root would move with the cwd. Windows reads `LOCALAPPDATA` alone; `%USERPROFILE%\AppData\Local` is only its default, so guessing could name a second cache.
+
 ### Override Precedence (highest to lowest)
 
-1. `--cache-root` / `ENVY_CACHE_ROOT` — one tier; **must be absolute**
+1. `--cache-root` / `ENVY_CACHE_ROOT` — one tier; **must be absolute, with no `..`**
 2. Mode, first match wins:
    1. `<state-dir>/.envy-cache-local` or `.envy-cache-shared` — the user's own choice
    2. `@envy cache-mode`
@@ -181,7 +184,7 @@ cache cost nothing when the user already has that version.
 
 Every tier resolves to an absolute, normalized path. `cache-local` and `state-dir` anchor to the **manifest's directory**, never the cwd, so one manifest names one tree from every working directory—otherwise each subdirectory would refetch the whole package set into a tree of its own, and the relative root would leak into `envy product` output and into phase `stage_dir`/`install_dir`.
 
-**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. An absolute override is rejected rather than absolutized, because the binary used to anchor a relative one to its own cwd while both launchers took it verbatim—one invocation, two trees.
+**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected, not absolutized—envy would anchor it to its cwd while the launchers took it verbatim; a `..` is rejected, not collapsed—envy collapses text, the OS walks missing and symlinked directories. Either fails before any command runs.
 
 **Overriding per project.** `envy cache --local` / `--shared` records the choice as a zero-byte marker under the state dir. Existence is the whole signal—no contents to read, so `[[ -f ]]`, `if exist` and `fs::exists` cannot disagree over CRLF, trailing whitespace or an empty file. A marker exists only when the effective mode *differs* from what the manifest declares, so `--local` on a project that already defaults local removes both markers instead of writing a redundant one. Both markers present is an error: envy never writes that state.
 
@@ -241,13 +244,13 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 - **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 
-**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp dir, have the download install itself (`cache --self-deploy`), delete the dir and exec the cache copy. This keeps bootstrap scripts simple and makes envy the single authority on cache layout.
+**Key design:** Bootstrap scripts don't create cache structure. They check if `$CACHE/envy/$VERSION/envy` exists; if so, exec it. If not, download to a temp dir, have the download install itself (`--project <bin dir> cache --self-deploy`, which prints the root it used), delete the dir and exec the cache copy. The script passes its project, never a root: envy validates the manifest and places itself, so a disagreeing launcher can only look in the wrong place—and then warns, naming both roots, and runs the installed copy.
 
 ### Unix Script (`envy`)
 
 Location: `src/resources/envy`
 
-Bash script optimized for minimal subprocess overhead. Parses all directives in a single `head | sed` pipeline (2 subprocesses) with bash string replacement for unescaping. Downloads via `curl`.
+Bash script optimized for minimal subprocess overhead: pure bash `read` and regex, no subprocess until a download. Downloads via `curl`.
 
 ### Windows Script (`envy.bat`)
 
@@ -255,7 +258,7 @@ Location: `src/resources/envy.bat`
 
 Pure batch implementation for directive parsing—avoids ~100-200ms PowerShell startup overhead on every invocation. Downloads with native `curl.exe` and extracts the `.zip` with native `tar.exe` (bsdtar); both ship in `System32` on Windows 10 1803+ and are immune to PowerShell policy. PowerShell `Invoke-WebRequest`/`Expand-Archive` are kept only as a fallback for older Windows—avoided on the primary path because `Expand-Archive`'s module (`Microsoft.PowerShell.Archive`) can be blocked by machine policy (WDAC/AppLocker constrained-language mode) even while compiled binaries still run.
 
-**Limitation:** Values containing `!` or `\"` escape sequences are not supported. Batch's delayed expansion interprets `!` as variable delimiters; `\"` escapes are difficult to process correctly. These edge cases are rare (version strings, paths, and URLs typically don't contain these characters).
+Batch's limits—delayed expansion eats `!`, `for /f` reads the console codepage—are the grammar's: envy rejects such values, so no manifest it accepts reads differently here.
 
 ### Security Model
 
@@ -633,14 +636,14 @@ function STAGE(fetch_dir, stage_dir, tmp_dir) end
 ### `./tools/envy install` (cached)
 
 1. **Bootstrap script executes**
-2. **Parse `@envy version`** from `envy.lua`'s header—blank lines and comments up to the first line of code—and unescape
+2. **Parse `@envy version`** from `envy.lua`'s header—blank lines and comments up to the first line of code
 3. **Parse `@envy cache-local` / `cache-mode` / `state-dir`** (all optional, all relative literals)
 4. **Resolve cache dir** (override > markers > directives > platform default)
 5. **Check candidates** → `$CACHE/envy/1.2.3/envy` is a non-empty executable file
 6. **exec** → replace shell with envy binary, pass all args
 7. **envy install runs** → normal package installation
 
-Total overhead: ~1-2ms (grep + sed unescape + exec)
+Total overhead: ~1-2ms (bash read + exec)
 
 ### `./tools/envy install` (local tree, binary already in the user's cache)
 
@@ -664,7 +667,7 @@ still runs. A `@envy sha256sums` pin skips step 4 and downloads instead.
 4. **Check candidates** → `$CACHE/envy/1.2.3/envy` not found
 5. **Determine platform** → darwin-arm64
 6. **Download to temp** → `curl https://github.com/.../envy-darwin-arm64.tar.gz` → unpack to `$TMPDIR/envy-XXXXXXXX`
-7. **Install pass** → `<temp>/envy cache --self-deploy` copies itself to `$CACHE/envy/1.2.3/envy`, types alongside
+7. **Install pass** → `<temp>/envy --project <bin dir> cache --self-deploy` copies itself to `$CACHE/envy/1.2.3/envy`, types alongside
 8. **Delete temp, exec** → the cache copy (bootstrap's job is done); a download that could not land runs from temp instead
 9. **envy install runs** → normal package installation
 

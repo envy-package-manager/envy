@@ -15,6 +15,9 @@ namespace envy {
 
 namespace {
 
+// Never touched: these tests compute paths and run Lua, no cache entry is made.
+std::filesystem::path const kNoCacheRoot{ "/envy-unit-test-cache-unused" };
+
 pkg_cfg *make_local_cfg(std::string identity,
                         std::filesystem::path const &file_path,
                         std::string serialized_options = "{}") {
@@ -42,7 +45,7 @@ struct temp_dir_guard {
 void expect_user_managed_cache_phase_error(std::string const &phase_name,
                                            std::string const &phase_rhs,
                                            std::string const &label_suffix = "") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -83,7 +86,7 @@ void expect_user_managed_cache_phase_error(std::string const &phase_name,
 }  // namespace
 
 TEST_CASE("function check/install classified as user-managed") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   auto *cfg{ make_local_cfg("local.brew@r0", repo_path("examples/local.brew@r0.lua")) };
@@ -94,7 +97,7 @@ TEST_CASE("function check/install classified as user-managed") {
 }
 
 TEST_CASE("string check/install classified as user-managed") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   auto *cfg{ make_local_cfg("local.string_check_install@v1",
@@ -106,7 +109,7 @@ TEST_CASE("string check/install classified as user-managed") {
 }
 
 TEST_CASE("string check without install errors") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   auto *cfg{ make_local_cfg("local.string_check_only@v1",
@@ -178,7 +181,7 @@ namespace {
 // Write a spec file with the given body lines and run spec_fetch; returns the
 // error message, or empty string on success.
 std::string run_spec_body(std::string const &label, std::string const &body) {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -345,7 +348,7 @@ TEST_CASE("spec helpers that are local, lowercase or mixed-case are free") {
 }
 
 TEST_CASE("cache-managed spec with SETUP parses pairs and platforms") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -380,7 +383,7 @@ TEST_CASE("cache-managed spec with SETUP parses pairs and platforms") {
 }
 
 TEST_CASE("SETUP pair DEPENDS parses into decl") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -461,7 +464,7 @@ TEST_CASE("SETUP pair name with invalid characters throws") {
 }
 
 TEST_CASE("weak dependency entry with setup field carries selection onto record") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -493,7 +496,7 @@ TEST_CASE("weak dependency entry with setup field carries selection onto record"
 }
 
 TEST_CASE("weak product dependency with setup field carries selection onto record") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -524,7 +527,7 @@ TEST_CASE("weak product dependency with setup field carries selection onto recor
 }
 
 TEST_CASE("strong dependency entry with setup field parses into dep cfg") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -566,7 +569,7 @@ TEST_CASE("strong dependency entry with setup field parses into dep cfg") {
 }
 
 TEST_CASE("user-managed package with check verb and install phase succeeds") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -590,7 +593,7 @@ TEST_CASE("user-managed package with check verb and install phase succeeds") {
 }
 
 TEST_CASE("OPTIONS table succeeds and sees options") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -630,7 +633,7 @@ TEST_CASE("OPTIONS table succeeds and sees options") {
 }
 
 TEST_CASE("OPTIONS function returns false fails") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -664,7 +667,7 @@ TEST_CASE("OPTIONS function returns false fails") {
 }
 
 TEST_CASE("OPTIONS function returns string fails with message") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -697,7 +700,7 @@ TEST_CASE("OPTIONS function returns string fails with message") {
 }
 
 TEST_CASE("OPTIONS function invalid return type errors") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -721,7 +724,7 @@ TEST_CASE("OPTIONS function invalid return type errors") {
 }
 
 TEST_CASE("OPTIONS set to non-table non-function errors") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -745,7 +748,7 @@ TEST_CASE("OPTIONS set to non-table non-function errors") {
 }
 
 TEST_CASE("OPTIONS function runtime error bubbles with context") {
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
 
   std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -780,7 +783,7 @@ TEST_CASE("OPTIONS function runtime error bubbles with context") {
 
 TEST_CASE("product name validation") {
   auto expect_valid{ [](std::string const &product_name) {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -807,7 +810,7 @@ TEST_CASE("product name validation") {
 
   auto expect_rejected{ [](std::string const &lua_escaped_name,
                            char const *why = "shell-unsafe") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -870,7 +873,7 @@ TEST_CASE("product name validation") {
 
 TEST_CASE("PRODUCTS table syntax") {
   SUBCASE("string value produces script=true") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -897,7 +900,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table value with script=true") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -924,7 +927,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table value with script=false") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -951,7 +954,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table value without script defaults to true") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -978,7 +981,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table missing value field throws") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1003,7 +1006,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table with invalid value type throws") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1028,7 +1031,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("mixed string and table forms") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1061,7 +1064,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table value with platforms field") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1092,7 +1095,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("table value without platforms defaults to empty") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1117,7 +1120,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("string value has empty platforms") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1142,7 +1145,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("invalid platforms type throws") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1168,7 +1171,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("invalid platforms entry type throws") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1194,7 +1197,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("empty platforms entry throws") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1220,7 +1223,7 @@ TEST_CASE("PRODUCTS table syntax") {
   }
 
   SUBCASE("mixed products with and without platforms") {
-    cache c;
+    cache c{ kNoCacheRoot };
     engine eng{ c };
 
     std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
@@ -1288,7 +1291,7 @@ TEST_CASE("USER_MANAGED=true with SETUP pair classifies user-managed") {
       "USER_MANAGED = true\n"
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_true_ok@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1304,7 +1307,7 @@ TEST_CASE("USER_MANAGED=false with FETCH classifies cache-managed") {
       "USER_MANAGED = false\n"
       "FETCH = function() end\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_false_fetch@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1319,7 +1322,7 @@ TEST_CASE("USER_MANAGED absent with FETCH defaults to cache-managed") {
       "IDENTITY = \"test.um_absent@v1\"\n"
       "FETCH = function() end\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_absent@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1335,7 +1338,7 @@ TEST_CASE("USER_MANAGED=true without SETUP throws") {
       "USER_MANAGED = true\n"
       "INSTALL = \"echo install\"\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_true_no_check@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1351,7 +1354,7 @@ TEST_CASE("USER_MANAGED=true with top-level CHECK throws") {
       "USER_MANAGED = true\n"
       "CHECK = \"echo test\"\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_true_no_install@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1368,7 +1371,7 @@ TEST_CASE("USER_MANAGED=false with CHECK throws (forbidden combination)") {
       "FETCH = function() end\n"
       "CHECK = \"echo test\"\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_false_with_check@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1384,7 +1387,7 @@ TEST_CASE("USER_MANAGED absent with CHECK throws") {
       "CHECK = \"echo test\"\n"
       "INSTALL = \"echo install\"\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_absent_check@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1400,7 +1403,7 @@ TEST_CASE("USER_MANAGED function returning true classifies user-managed") {
       "USER_MANAGED = function() return true end\n"
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_fn_true@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1416,7 +1419,7 @@ TEST_CASE("USER_MANAGED function returning false classifies cache-managed") {
       "USER_MANAGED = function() return false end\n"
       "FETCH = function() end\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_fn_false@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1432,7 +1435,7 @@ TEST_CASE("USER_MANAGED function returning non-boolean throws") {
       "USER_MANAGED = function() return \"yes\" end\n"
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_fn_nonbool@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1448,7 +1451,7 @@ TEST_CASE("USER_MANAGED function raising error throws with identity") {
       "USER_MANAGED = function() error(\"boom\") end\n"
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_fn_error@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1473,7 +1476,7 @@ TEST_CASE("USER_MANAGED with non-boolean non-function type throws") {
       "USER_MANAGED = \"yes\"\n"
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_bad_type@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };
@@ -1639,7 +1642,7 @@ TEST_CASE("USER_MANAGED=true with FETCH throws (cache-managed phase forbidden)")
       "SETUP = { main = { CHECK = \"echo test\", INSTALL = \"echo install\" } }\n"
       "FETCH = function() end\n");
 
-  cache c;
+  cache c{ kNoCacheRoot };
   engine eng{ c };
   auto *cfg{ make_local_cfg("test.um_true_fetch@v1", f.spec_file) };
   pkg *p{ eng.ensure_pkg(cfg) };

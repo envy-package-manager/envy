@@ -315,11 +315,12 @@ class TestCacheSelfDeploy(EnvyTestCase):
             env=test_config.get_test_env(),
         )
 
-    def test_installs_quietly(self):
+    def test_installs_and_prints_only_the_root(self):
         result = self._self_deploy(self.cache_root)
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual("", result.stdout)  # a launcher's pass must not print
+        self.assertEqual(self.cache_root, Path(result.stdout.strip()))  # where launchers look
+        self.assertEqual(1, len(result.stdout.splitlines()))
         version_dir = self.cache_root / "envy" / test_config.get_envy_version()
         self.assertTrue((version_dir / self.envy.name).is_file())
         self.assertTrue((version_dir / "envy.lua").is_file(), "types are half the install")

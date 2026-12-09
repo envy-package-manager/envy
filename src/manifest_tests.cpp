@@ -228,19 +228,102 @@ TEST_CASE("parse_envy_meta reads past a tab-indented comment") {
   CHECK(*meta.bin == "tools");
 }
 
-TEST_CASE("parse_envy_meta takes the last of a repeated directive") {
-  // Assignment per match, so the later line wins -- what an author editing a value in
-  // place and leaving the old line above it would expect. The launchers' read loops
-  // overwrite the same way, and the four shell hooks scan the whole header rather than
-  // stopping at the first hit, so none of the six can put a different bin directory on
-  // PATH than another.
-  auto const meta{ envy::parse_envy_meta(
-      "-- @envy bin \"old\"\n"
-      "-- @envy bin \"new\"\n"
-      "PACKAGES = {}\n") };
+TEST_CASE("parse_envy_meta rejects a repeated directive") {
+  // The launchers took any `root "false"`, envy and the hooks the last (#448). A repeat
+  // is an error, so no reader has a rule to pick.
+  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy bin \"old\"\n"
+                                             "-- @envy bin \"new\"\n"
+                                             "PACKAGES = {}\n"),
+                       doctest::Contains("'@envy bin' appears twice"),
+                       std::runtime_error);
+  CHECK_THROWS_AS(
+      envy::parse_envy_meta("-- @envy root \"true\"\n-- @envy root \"false\"\n"),
+      std::runtime_error);
+}
 
-  REQUIRE(meta.bin.has_value());
-  CHECK(*meta.bin == "new");
+// The canonical directive (docs/envy-init.md) is the one every reader parses alike. Any
+// other comment starting `@envy` is an error: a launcher might read a form envy skipped.
+TEST_CASE("parse_envy_meta rejects a comment starting @envy that is not a directive") {
+  for (char const *line : { "--@envy version \"1.2.3\"",     // bat reads no such line
+                            "-- @envy version\"1.2.3\"",     // nor this
+                            "-- @envy version 1.2.3",        // unquoted
+                            "-- @envy version \"1.2.3",      // unclosed
+                            "-- @envy Version \"1.2.3\"",    // hooks match keys exactly
+                            "-- @envy cache_local \"out\"",  // '_' is not a key byte
+                            "-- @envy",
+                            "-- @envyish \"x\"" }) {
+    CAPTURE(line);
+    CHECK_THROWS_WITH_AS(envy::parse_envy_meta(std::string{ line } + "\nPACKAGES = {}\n"),
+                         doctest::Contains("malformed '@envy' directive"),
+                         std::runtime_error);
+  }
+  // Not starting `@envy`, so plain comments: LuaLS annotations and prose.
+  CHECK_NOTHROW(envy::parse_envy_meta("---@envy version \"1.2.3\"\n-- see @envy docs\n"));
+}
+
+TEST_CASE("parse_envy_meta rejects a value the readers would see differently") {
+  // Padding: bash trimmed it. Empty: launchers read unset. Non-ASCII: envy.bat reads the
+  // console codepage. '!': delayed expansion eats it.
+  for (char const *value : { " 1.2.3",
+                             "1.2.3 ",
+                             "\t1.2.3",
+                             "",
+                             "out/caf\xc3\xa9",
+                             "out/a!b",
+                             "out/a\tb",
+                             "out/a\x7f" }) {
+    CAPTURE(value);
+    CHECK_THROWS_WITH_AS(
+        envy::parse_envy_meta(std::string{ "-- @envy cache-local \"" } + value + "\"\n"),
+        doctest::Contains("malformed '@envy' directive"),
+        std::runtime_error);
+  }
+}
+
+TEST_CASE("envy_directive_value_problem: what init and use may stamp or fetch from") {
+  for (char const *ok : { "https://h:8443/a-b_c.d~e%20f?x=1&y=2",
+                          "s3://b/r",
+                          "file://C:\\mirrors\\envy",
+                          "tools/x" }) {
+    CAPTURE(ok);
+    CHECK(envy::envy_directive_value_problem(ok) == nullptr);
+  }
+  // `tools"x` reads back as `tools`; a newline would stamp a second directive.
+  using sv = std::string_view;
+  for (sv bad : { sv{ "tools\"x" },
+                  sv{ "https://x\n-- @envy version" },
+                  sv{ "a\rb" },
+                  sv{ "a\tb" },
+                  sv{ "a!b" },
+                  sv{},
+                  sv{ "a\0b", 3 } }) {
+    CAPTURE(bad);
+    CHECK(envy::envy_directive_value_problem(bad) != nullptr);
+  }
+}
+
+TEST_CASE("parse_envy_meta takes a value verbatim up to the next quote") {
+  // No escapes: `\` is a byte like any other, and the value ends at the first `"`.
+  auto const meta{ envy::parse_envy_meta(
+      "-- @envy state-dir \"out\\state\"\n"
+      "-- @envy mirror \"file://C:\\a\\\\b\"  -- trailing words are ignored\n") };
+
+  REQUIRE(meta.state_dir.has_value());
+  CHECK(*meta.state_dir == "out\\state");
+  REQUIRE(meta.mirror.has_value());
+  CHECK(*meta.mirror == "file://C:\\a\\\\b");
+}
+
+TEST_CASE("parse_envy_meta rejects a version that is not MAJOR.MINOR.PATCH") {
+  // The launchers download any pinned string; `1.2.3/../x` reached outside envy/ (#448).
+  for (char const *v : { "1.2", "1.2.3.4", "1.2.3-rc.1", "v1.2.3", "1.2.3/../9.9.9" }) {
+    CAPTURE(v);
+    CHECK_THROWS_WITH_AS(
+        envy::parse_envy_meta(std::string{ "-- @envy version \"" } + v + "\"\n"),
+        doctest::Contains("'@envy version' must be MAJOR.MINOR.PATCH"),
+        std::runtime_error);
+  }
+  CHECK(envy::parse_envy_meta("-- @envy version \"0.10.0\"\n").version == "0.10.0");
 }
 
 TEST_CASE("parse_envy_meta ends the header at a semicolon-led line") {
@@ -332,16 +415,6 @@ TEST_CASE("find_envy_directive spans the value inside the quotes") {
         "-- @envy version \"1.2.3\"");
 }
 
-TEST_CASE("find_envy_directive returns the last of a repeated directive") {
-  // The lower line is the one every reader sees.
-  std::string_view const content{ "-- @envy bin \"old\"\n-- @envy bin \"new\"\nX = 1\n" };
-
-  auto const span{ envy::find_envy_directive(content, "bin") };
-
-  REQUIRE(span.has_value());
-  CHECK(content.substr(span->value_begin, span->value_end - span->value_begin) == "new");
-}
-
 TEST_CASE("find_envy_directive keeps a CRLF's carriage return out of the value span") {
   std::string_view const content{ "-- @envy version \"5.4.3\"\r\nPACKAGES = {}\r\n" };
 
@@ -381,7 +454,7 @@ TEST_CASE("find_envy_directive returns nullopt for an absent key") {
 
 TEST_CASE("manifest::load parses simple string package") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "arm.gcc@v2", source = "/fake/r.lua" } }
   )" };
 
@@ -395,7 +468,7 @@ TEST_CASE("manifest::load parses simple string package") {
 
 TEST_CASE("manifest::load parses multiple string packages") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "arm.gcc@v2", source = "/fake/r.lua" },
       { spec = "gnu.binutils@v3", source = "/fake/r.lua" },
@@ -413,7 +486,7 @@ TEST_CASE("manifest::load parses multiple string packages") {
 
 TEST_CASE("manifest::load parses table package with remote source") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2",
@@ -436,7 +509,7 @@ TEST_CASE("manifest::load parses table package with remote source") {
 
 TEST_CASE("manifest::load parses table package with local source") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "local.wrapper@v1",
@@ -457,7 +530,7 @@ TEST_CASE("manifest::load parses table package with local source") {
 
 TEST_CASE("manifest::load parses table package with options") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2", source = "/fake/r.lua",
@@ -485,7 +558,7 @@ TEST_CASE("manifest::load parses table package with options") {
 
 TEST_CASE("manifest::load parses table package with setup selection") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "fi.jlink@r0", source = "/fake/r.lua", setup = { "udev_rules", "extras" } },
       { spec = "arm.gcc@v2", source = "/fake/r.lua" }
@@ -504,7 +577,7 @@ TEST_CASE("manifest::load parses table package with setup selection") {
 
 TEST_CASE("manifest::load parses empty setup selection as explicit empty") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "fi.jlink@r0", source = "/fake/r.lua", setup = {} } }
   )" };
 
@@ -517,7 +590,7 @@ TEST_CASE("manifest::load parses empty setup selection as explicit empty") {
 
 TEST_CASE("manifest::load errors on non-table setup field") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "fi.jlink@r0", source = "/fake/r.lua", setup = "udev" } }
   )" };
 
@@ -527,7 +600,7 @@ TEST_CASE("manifest::load errors on non-table setup field") {
 
 TEST_CASE("manifest::load errors on non-string setup entry") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "fi.jlink@r0", source = "/fake/r.lua", setup = { 42 } } }
   )" };
 
@@ -537,7 +610,7 @@ TEST_CASE("manifest::load errors on non-string setup entry") {
 
 TEST_CASE("manifest::load setup selection does not affect serialized options") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "fi.jlink@r0", source = "/fake/r.lua",
         options = { version = "9.30" }, setup = { "udev_rules" } }
@@ -553,7 +626,7 @@ TEST_CASE("manifest::load setup selection does not affect serialized options") {
 
 TEST_CASE("manifest::load parses mixed string and table packages") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "envy.homebrew@v4", source = "/fake/r.lua" },
       {
@@ -576,7 +649,7 @@ TEST_CASE("manifest::load parses mixed string and table packages") {
 
 TEST_CASE("manifest::load allows platform conditionals") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {}
     if envy.PLATFORM == "darwin" then
       PACKAGES = { { spec = "envy.homebrew@v4", source = "/fake/r.lua" } }
@@ -601,7 +674,7 @@ TEST_CASE("manifest::load allows platform conditionals") {
 }
 
 TEST_CASE("manifest::load stores manifest path") {
-  char const *script{ "-- @envy bin-dir \"tools\"\nPACKAGES = {}" };
+  char const *script{ "-- @envy bin \"tools\"\nPACKAGES = {}" };
 
   auto m{ envy::manifest::load(script, fs::path("/some/project/envy.lua")) };
 
@@ -610,7 +683,7 @@ TEST_CASE("manifest::load stores manifest path") {
 
 TEST_CASE("manifest::load resolves relative file paths") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "local.tool@v1",
@@ -630,7 +703,7 @@ TEST_CASE("manifest::load resolves relative file paths") {
 // Error cases ------------------------------------------------------------
 
 TEST_CASE("manifest::load errors on missing packages global") {
-  char const *script{ "-- @envy bin-dir \"tools\"\n-- no packages" };
+  char const *script{ "-- @envy bin \"tools\"\n-- no packages" };
 
   CHECK_THROWS_WITH_AS(envy::manifest::load(script, fs::path("/fake/envy.lua")),
                        "Manifest must define 'PACKAGES' global as a table",
@@ -638,7 +711,7 @@ TEST_CASE("manifest::load errors on missing packages global") {
 }
 
 TEST_CASE("manifest::load errors on non-table packages") {
-  char const *script{ "-- @envy bin-dir \"tools\"\nPACKAGES = 'not a table'" };
+  char const *script{ "-- @envy bin \"tools\"\nPACKAGES = 'not a table'" };
 
   CHECK_THROWS_WITH_AS(envy::manifest::load(script, fs::path("/fake/envy.lua")),
                        "Manifest must define 'PACKAGES' global as a table",
@@ -646,7 +719,7 @@ TEST_CASE("manifest::load errors on non-table packages") {
 }
 
 TEST_CASE("manifest::load errors on invalid package entry type") {
-  char const *script{ "-- @envy bin-dir \"tools\"\nPACKAGES = { 123 }" };
+  char const *script{ "-- @envy bin \"tools\"\nPACKAGES = { 123 }" };
 
   CHECK_THROWS_WITH_AS(envy::manifest::load(script, fs::path("/fake/envy.lua")),
                        doctest::Contains("Spec entry must be string or table"),
@@ -655,7 +728,7 @@ TEST_CASE("manifest::load errors on invalid package entry type") {
 
 TEST_CASE("manifest::load errors on missing spec field") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { source = "https://example.com/foo.lua" }
     }
@@ -668,7 +741,7 @@ TEST_CASE("manifest::load errors on missing spec field") {
 
 TEST_CASE("manifest::load errors on non-string spec field") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = 123 }
     }
@@ -681,7 +754,7 @@ TEST_CASE("manifest::load errors on non-string spec field") {
 
 TEST_CASE("manifest::load errors on invalid spec identity format") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "invalid-no-at-sign", source = "/fake/r.lua" } }
   )" };
 
@@ -693,7 +766,7 @@ TEST_CASE("manifest::load errors on invalid spec identity format") {
 
 TEST_CASE("manifest::load errors on identity missing namespace") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "gcc@v2", source = "/fake/r.lua" } }
   )" };
 
@@ -704,7 +777,7 @@ TEST_CASE("manifest::load errors on identity missing namespace") {
 
 TEST_CASE("manifest::load errors on identity missing version") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "arm.gcc@", source = "/fake/r.lua" } }
   )" };
 
@@ -717,7 +790,7 @@ TEST_CASE("manifest::load errors on identity missing version") {
 
 TEST_CASE("manifest::load allows url without sha256 (permissive mode)") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2",
@@ -738,7 +811,7 @@ TEST_CASE("manifest::load allows url without sha256 (permissive mode)") {
 
 TEST_CASE("manifest::load errors on non-string source") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2",
@@ -755,7 +828,7 @@ TEST_CASE("manifest::load errors on non-string source") {
 
 TEST_CASE("manifest::load errors on non-string sha256") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2",
@@ -772,7 +845,7 @@ TEST_CASE("manifest::load errors on non-string sha256") {
 
 TEST_CASE("manifest::load errors on non-string source (local)") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "local.tool@v1",
@@ -788,7 +861,7 @@ TEST_CASE("manifest::load errors on non-string source (local)") {
 
 TEST_CASE("manifest::load errors on non-table options") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2",
@@ -805,7 +878,7 @@ TEST_CASE("manifest::load errors on non-table options") {
 
 TEST_CASE("manifest::load accepts non-string option values") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       {
         spec = "arm.gcc@v2", source = "/fake/r.lua",
@@ -832,7 +905,7 @@ TEST_CASE("manifest::load accepts non-string option values") {
 
 TEST_CASE("manifest::load allows same identity with different options") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "arm.gcc@v2", source = "/fake/r.lua", options = { version = "13.2.0" } },
       { spec = "arm.gcc@v2", source = "/fake/r.lua", options = { version = "12.0.0" } }
@@ -846,7 +919,7 @@ TEST_CASE("manifest::load allows same identity with different options") {
 
 TEST_CASE("manifest::load allows duplicate packages") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "arm.gcc@v2", source = "/fake/r.lua" },
       { spec = "arm.gcc@v2", source = "/fake/r.lua" }
@@ -859,17 +932,16 @@ TEST_CASE("manifest::load allows duplicate packages") {
 }
 
 TEST_CASE("manifest::load errors on Lua syntax error") {
-  // Note: Lua syntax errors occur before bin-dir validation, so no bin-dir needed
-  CHECK_THROWS_AS(envy::manifest::load("-- @envy bin-dir \"tools\"\n"
+  CHECK_THROWS_AS(envy::manifest::load("-- @envy bin \"tools\"\n"
                                        "PACKAGES = { this is not valid lua }",
                                        fs::path("/fake/envy.lua")),
                   std::runtime_error);
 }
 
 TEST_CASE("manifest::load errors on Lua runtime error") {
-  // Note: Lua runtime errors occur after Lua execution, so bin-dir is needed
+  // `bin` is present, so the throw is Lua's, not the missing-directive check's.
   CHECK_THROWS_AS(
-      envy::manifest::load("-- @envy bin-dir \"tools\"\nerror('intentional error')",
+      envy::manifest::load("-- @envy bin \"tools\"\nerror('intentional error')",
                            fs::path("/fake/envy.lua")),
       std::runtime_error);
 }
@@ -899,18 +971,25 @@ PACKAGES = {}
   CHECK(meta.schema == 0);
 }
 
-TEST_CASE("parse_envy_meta ignores invalid schema") {
-  // Non-numeric
-  auto meta1{ envy::parse_envy_meta("-- @envy schema \"abc\"\n") };
-  CHECK(meta1.schema == 0);
+TEST_CASE("parse_envy_meta rejects a schema that is not a positive integer") {
+  for (char const *v : { "abc", "0", "-1", "2abc", "01", "99999" }) {
+    CAPTURE(v);
+    CHECK_THROWS_WITH_AS(
+        envy::parse_envy_meta(std::string{ "-- @envy schema \"" } + v + "\"\n"),
+        doctest::Contains("'@envy schema' must be a positive integer"),
+        std::runtime_error);
+  }
+}
 
-  // Zero
-  auto meta2{ envy::parse_envy_meta("-- @envy schema \"0\"\n") };
-  CHECK(meta2.schema == 0);
-
-  // Negative
-  auto meta3{ envy::parse_envy_meta("-- @envy schema \"-1\"\n") };
-  CHECK(meta3.schema == 0);
+TEST_CASE("parse_envy_meta names its source in every error") {
+  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy root \"maybe\"\n", "/p/envy.lua"),
+                       doctest::Contains("/p/envy.lua: '@envy root'"),
+                       std::runtime_error);
+  auto meta{ envy::parse_envy_meta("-- @envy version \"1.2.3\"\n-- @envy typo \"x\"\n",
+                                   "/p/envy.lua") };
+  CHECK_THROWS_WITH_AS(meta.report_unknown("1.2.3"),
+                       doctest::Contains("/p/envy.lua: unknown '@envy' directive 'typo'"),
+                       std::runtime_error);
 }
 
 TEST_CASE("manifest::load populates schema field") {
@@ -984,38 +1063,6 @@ PACKAGES = {}
   CHECK(*directives.mirror == "https://internal.corp/releases");
 }
 
-TEST_CASE("parse_envy_meta handles escaped quotes") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy version "1.0.0-\"beta\""
-PACKAGES = {}
-)") };
-
-  REQUIRE(directives.version.has_value());
-  CHECK(*directives.version == "1.0.0-\"beta\"");
-}
-
-TEST_CASE("parse_envy_meta handles escaped backslash") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy state-dir "out\\state"
--- @envy version "1.0.0-with\\backslash"
-PACKAGES = {}
-)") };
-  REQUIRE(directives.state_dir.has_value());
-  CHECK(*directives.state_dir == "out\\state");
-  REQUIRE(directives.version.has_value());
-  CHECK(*directives.version == "1.0.0-with\\backslash");
-}
-
-TEST_CASE("parse_envy_meta handles mixed escapes") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy version "test-\"quoted\"-and-\\backslash"
-PACKAGES = {}
-)") };
-
-  REQUIRE(directives.version.has_value());
-  CHECK(*directives.version == "test-\"quoted\"-and-\\backslash");
-}
-
 TEST_CASE("parse_envy_meta returns empty for missing directives") {
   auto directives{ envy::parse_envy_meta(R"(
 -- This manifest has no @envy directives
@@ -1047,32 +1094,51 @@ TEST_CASE("parse_envy_meta handles whitespace variants") {
 TEST_CASE("parse_envy_meta finds directives anywhere in file") {
   std::string script;
   for (int i = 0; i < 50; ++i) { script += "-- line " + std::to_string(i) + "\n"; }
-  script += "-- @envy version \"deep-in-file\"\n";
+  script += "-- @envy version \"4.5.6\"\n";
   script += "PACKAGES = {}\n";
 
   auto const meta{ envy::parse_envy_meta(script) };
 
   REQUIRE(meta.version.has_value());
-  CHECK(*meta.version == "deep-in-file");
+  CHECK(*meta.version == "4.5.6");
 }
 
-TEST_CASE("parse_envy_meta ignores unknown directives") {
+TEST_CASE("parse_envy_meta records unknown directives rather than failing") {
+  // An older envy must read past a newer key to reach `version` and re-exec.
   auto directives{ envy::parse_envy_meta(R"(
 -- @envy version "1.0.0"
 -- @envy unknown "some-value"
--- @envy future_directive "another-value"
+-- @envy future-directive "another-value"
 PACKAGES = {}
 )") };
 
   REQUIRE(directives.version.has_value());
   CHECK(*directives.version == "1.0.0");
-  // Unknown directives silently ignored
+  CHECK(directives.unknown == std::vector<std::string>{ "unknown", "future-directive" });
+}
+
+TEST_CASE("envy_meta::report_unknown errors only for the envy the manifest pins") {
+  auto const meta{ [](std::optional<std::string> version) {
+    envy::envy_meta m;
+    m.version = std::move(version);
+    m.unknown = { "cache-locl" };
+    return m;
+  } };
+  // Written for this envy, so the key is a typo.
+  CHECK_THROWS_WITH_AS(meta("1.2.3").report_unknown("1.2.3"),
+                       doctest::Contains("unknown '@envy' directive 'cache-locl'"),
+                       std::runtime_error);
+  // Not this envy's manifest to judge: warn. A 0.0.0 dev build says nothing of its keys.
+  CHECK_NOTHROW(meta("1.2.4").report_unknown("1.2.3"));
+  CHECK_NOTHROW(meta(std::nullopt).report_unknown("1.2.3"));
+  CHECK_NOTHROW(meta("0.0.0").report_unknown("0.0.0"));
+  CHECK_NOTHROW(envy::envy_meta{ .version = "1.2.3" }.report_unknown("1.2.3"));
 }
 
 TEST_CASE("manifest::load populates directives field") {
   char const *script{ R"(
 -- @envy version "1.2.3"
--- @envy bin-dir "tools"
+-- @envy bin "tools"
 -- @envy cache-local "out/.envy"
 PACKAGES = {}
 )" };
@@ -1098,14 +1164,11 @@ PACKAGES = {}
   CHECK(*directives.bin == "tools/bin");
 }
 
-TEST_CASE("parse_envy_meta extracts bin-dir as legacy alias") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin-dir "legacy/path"
-PACKAGES = {}
-)") };
-
-  REQUIRE(directives.bin.has_value());
-  CHECK(*directives.bin == "legacy/path");
+TEST_CASE("parse_envy_meta rejects the removed bin-dir spelling") {
+  // The hooks only ever read `bin`, so a bin-dir project never activated (#448).
+  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy bin-dir \"tools\"\n"),
+                       doctest::Contains("'@envy bin-dir' directive removed"),
+                       std::runtime_error);
 }
 
 TEST_CASE("parse_envy_meta extracts bin with path separators") {
@@ -1132,9 +1195,6 @@ TEST_CASE("parse_envy_meta rejects a bin that is not anchored on the manifest") 
   // '@envy bin ""' is what init used to stamp when no relative path existed between the
   // project and the bin dir; init now refuses that up front, and this is the backstop.
   CHECK_THROWS_AS(envy::parse_envy_meta("-- @envy bin \"\"\n"), std::runtime_error);
-  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy bin-dir \"/opt/tools\"\n"),
-                       doctest::Contains("'@envy bin-dir'"),
-                       std::runtime_error);
 }
 
 TEST_CASE("manifest::load errors on missing bin directive") {
@@ -1184,15 +1244,10 @@ PACKAGES = {}
   CHECK_FALSE(directives.deploy.has_value());
 }
 
-TEST_CASE("parse_envy_meta ignores invalid deploy value") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin "tools"
--- @envy deploy "invalid"
-PACKAGES = {}
-)") };
-
-  // Invalid boolean strings result in nullopt
-  CHECK_FALSE(directives.deploy.has_value());
+TEST_CASE("parse_envy_meta rejects a deploy that is not true or false") {
+  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy deploy \"invalid\"\n"),
+                       doctest::Contains("'@envy deploy' must be \"true\" or \"false\""),
+                       std::runtime_error);
 }
 
 // ============================================================================
@@ -1270,15 +1325,15 @@ PACKAGES = {}
   CHECK_FALSE(directives.root.has_value());
 }
 
-TEST_CASE("parse_envy_meta ignores invalid root value") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin "tools"
--- @envy root "maybe"
-PACKAGES = {}
-)") };
-
-  // Invalid boolean strings result in nullopt
-  CHECK_FALSE(directives.root.has_value());
+TEST_CASE("parse_envy_meta rejects a root that is not true or false") {
+  // ps1's `-ne` read "FALSE" as false; every other reader took it as root (#448).
+  for (char const *v : { "maybe", "FALSE", "False" }) {
+    CAPTURE(v);
+    CHECK_THROWS_WITH_AS(
+        envy::parse_envy_meta(std::string{ "-- @envy root \"" } + v + "\"\n"),
+        doctest::Contains("'@envy root' must be \"true\" or \"false\""),
+        std::runtime_error);
+  }
 }
 
 // ============================================================================
@@ -2148,21 +2203,14 @@ TEST_CASE("parse_envy_meta accepts a mirror containing backslashes") {
   // enters the manifest, rejected these and broke every manifest-aware command for such a
   // project: all 17 test_reexec cases failed on Windows.
   SUBCASE("raw path, as a Windows tool or user writes it") {
-    // `\U` is not a recognized escape, so it survives verbatim.
+    // No escapes: every backslash is a byte of the value.
     auto meta{ envy::parse_envy_meta("-- @envy mirror \"file://C:\\Users\\me\\rel\"\n") };
     REQUIRE(meta.mirror.has_value());
     CHECK(*meta.mirror == "file://C:\\Users\\me\\rel");
   }
 
-  SUBCASE("escaped path, per the documented directive escaping") {
-    auto meta{ envy::parse_envy_meta(
-        "-- @envy mirror \"file://C:\\\\Users\\\\me\\\\rel\"\n") };
-    REQUIRE(meta.mirror.has_value());
-    CHECK(*meta.mirror == "file://C:\\Users\\me\\rel");
-  }
-
   SUBCASE("UNC share") {
-    auto meta{ envy::parse_envy_meta("-- @envy mirror \"\\\\\\\\srv\\\\envy\"\n") };
+    auto meta{ envy::parse_envy_meta("-- @envy mirror \"\\\\srv\\envy\"\n") };
     REQUIRE(meta.mirror.has_value());
     CHECK(*meta.mirror == "\\\\srv\\envy");
   }
@@ -2747,7 +2795,7 @@ TEST_CASE("envy.subproject accepts a subproject pinning an older envy") {
 
 TEST_CASE("manifest::load parses the vendor field's three forms") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = {
       { spec = "a.one@v1",   source = "/fake/r.lua", vendor = true },
@@ -2771,7 +2819,7 @@ TEST_CASE("manifest::load parses the vendor field's three forms") {
 
 TEST_CASE("manifest::load defaults a vendored package to syncing") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = { { spec = "a.one@v1", source = "/fake/r.lua", vendor = true } }
   )" };
@@ -2784,7 +2832,7 @@ TEST_CASE("manifest::load defaults a vendored package to syncing") {
 TEST_CASE("manifest::load reads the vendor table's path like the string form") {
   // { path = "x" } and "x" are the same request spelled two ways.
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { path = "deps/one" } },
       { spec = "b.two@v1", source = "/fake/r.lua", vendor = "deps/one" },
@@ -2800,7 +2848,7 @@ TEST_CASE("manifest::load reads the vendor table's path like the string form") {
 
 TEST_CASE("manifest::load reads auto_sync from the vendor table, both ways") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { auto_sync = false } },
@@ -2819,7 +2867,7 @@ TEST_CASE("manifest::load reads auto_sync from the vendor table, both ways") {
 
 TEST_CASE("manifest::load reads a vendor table holding both keys") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua",
         vendor = { path = "tools/gcc", auto_sync = false } },
@@ -3043,7 +3091,7 @@ TEST_CASE("manifest::load parses vendor on a bundle package entry") {
 TEST_CASE("manifest::load reads an empty vendor table as vendor = true") {
   // No path is a derived name, and no auto_sync is the default; that is `vendor = true`.
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = { { spec = "a.one@v1", source = "/fake/r.lua", vendor = {} } }
   )" };
@@ -3057,7 +3105,7 @@ TEST_CASE("manifest::load reads an empty vendor table as vendor = true") {
 
 TEST_CASE("manifest::load rejects an unknown key in the vendor table") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { pat = "deps/one" } },
     }
@@ -3070,7 +3118,7 @@ TEST_CASE("manifest::load rejects an unknown key in the vendor table") {
 
 TEST_CASE("manifest::load rejects vendor_overwrite, the key this replaced") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = true,
@@ -3085,7 +3133,7 @@ TEST_CASE("manifest::load rejects vendor_overwrite, the key this replaced") {
 
 TEST_CASE("manifest::load rejects a non-boolean vendor auto_sync") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     VENDOR_ROOT = "third_party"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { auto_sync = "yes" } },
@@ -3099,7 +3147,7 @@ TEST_CASE("manifest::load rejects a non-boolean vendor auto_sync") {
 
 TEST_CASE("manifest::load rejects a non-string vendor path") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { path = 42 } },
     }
@@ -3113,7 +3161,7 @@ TEST_CASE("manifest::load rejects a non-string vendor path") {
 TEST_CASE("manifest::load rejects an empty vendor table path") {
   // Distinct from an absent path, which derives: writing path = "" asked for nothing.
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = {
       { spec = "a.one@v1", source = "/fake/r.lua", vendor = { path = "" } },
     }
@@ -3126,7 +3174,7 @@ TEST_CASE("manifest::load rejects an empty vendor table path") {
 
 TEST_CASE("manifest::load rejects a vendor value that is neither bool, string nor table") {
   char const *script{ R"(
-    -- @envy bin-dir "tools"
+    -- @envy bin "tools"
     PACKAGES = { { spec = "a.one@v1", source = "/fake/r.lua", vendor = 42 } }
   )" };
 

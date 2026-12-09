@@ -72,23 +72,20 @@ inline constexpr std::array<envy_release_target, 6> kEnvyReleaseTargets{ {
     { "windows", "x86_64" },
 } };
 
-// A version becomes the envy/<version> cache path component, so reject anything that could
-// escape it or confuse a shell.
+// MAJOR.MINOR.PATCH, digits only -- every release's shape, and the launchers' own test.
 bool envy_release_version_is_valid(std::string_view version);
+
+// Where envy's own releases come from: a non-empty ENVY_MIRROR, then '@envy mirror', then
+// upstream, trailing slashes stripped. The launchers resolve it the same way.
+std::string envy_release_mirror(char const *env_mirror,
+                                std::optional<std::string> const &manifest_mirror);
+
+std::string_view envy_release_strip_trailing_slashes(std::string_view s);
 
 // True when `a` names an earlier release than `b`. Both must parse as MAJOR.MINOR.PATCH;
 // anything that does not is reported as *not* less, so a nonstandard version string never
 // trips a version gate on the strength of a parse failure alone.
 bool envy_release_version_less(std::string_view a, std::string_view b);
-
-// A mirror gets written verbatim into a quoted `-- @envy mirror "..."` manifest directive,
-// which both bootstrap scripts then parse back out into a shell/batch variable. Characters
-// that would need escaping are rejected outright rather than escaped: a newline would
-// inject extra directives into the manifest, and the batch directive parser cannot
-// represent `\"` or `!` at all (see docs/envy-init.md), so escaping would yield a manifest
-// that works on POSIX and silently breaks on Windows. Throws std::runtime_error naming the
-// bad byte.
-void envy_release_validate_mirror(std::string_view mirror, std::string_view op);
 
 // Keyed on the target os rather than the host, so a posix host can name (and mirror) the
 // windows artifacts.

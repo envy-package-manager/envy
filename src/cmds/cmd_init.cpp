@@ -72,9 +72,9 @@ void replace_all(std::string &s, std::string_view from, std::string_view to) {
 // `@envy sha256sums` pins. Fetched rather than computed locally: the pin has to describe
 // the published file byte-for-byte, and this binary has no copy of it.
 std::string fetch_sums_pin(std::optional<std::string> const &mirror) {
-  std::string_view const base{ mirror ? std::string_view{ *mirror }
-                                      : kEnvyReleaseDownloadUrl };
-  auto const url{ envy_release_sums_url(base, ENVY_VERSION_STR) };
+  auto const url{ envy_release_sums_url(
+      envy_release_mirror(std::getenv("ENVY_MIRROR"), mirror),
+      ENVY_VERSION_STR) };
 
   auto const tmp{ platform::create_unique_temp_dir("envy-init-sums") };
   scoped_path_cleanup const cleanup{ tmp };
@@ -281,9 +281,11 @@ void cmd_init::execute() {
                           "retarget with 'envy use'" });
   }
 
-  // Before creating any directories: the mirror is written verbatim into a quoted manifest
-  // directive that both bootstrap scripts parse back out.
-  if (cfg_.mirror) { envy_release_validate_mirror(*cfg_.mirror, "init"); }
+  // Before creating anything: the mirror is stamped verbatim as `@envy mirror`.
+  if (char const *why{ cfg_.mirror ? envy_directive_value_problem(*cfg_.mirror)
+                                   : nullptr }) {
+    throw_runtime_error({ "init: --mirror: ", why, ": '", *cfg_.mirror, "'" });
+  }
 
   // Every version this command writes -- the manifest directive, the bootstrap fallback,
   // the cached types -- is the running binary's, so a requested one is honored by handing
@@ -322,6 +324,12 @@ void cmd_init::execute() {
           "; they sit on different roots, so there is no '@envy bin' to write. Put the "
           "bin directory on the project's own drive." });
   }
+  if (auto const bad{ validate_unrooted_path(relative_bin) }) {  // parse_envy_meta's rule
+    throw_runtime_error({ "init: '@envy bin' ", *bad, ": '", relative_bin, "'" });
+  }
+  if (char const *why{ envy_directive_value_problem(relative_bin) }) {
+    throw_runtime_error({ "init: '@envy bin' ", why, ": '", relative_bin, "'" });
+  }
 
   // Deploy owns the verdict -- it walks up from the bin dir and only refuses when that
   // lands on a *different* envy.lua -- so this is a warning, not a refusal. Worth saying
@@ -342,7 +350,13 @@ void cmd_init::execute() {
   std::optional<std::string> sums_pin;
   if (cfg_.pin_sums) { sums_pin = fetch_sums_pin(cfg_.mirror); }
 
-  auto c{ std::make_unique<cache>(cli_cache_root_) };
+  auto const root{ resolve_user_wide_cache_root(cli_cache_root_) };
+  if (!root) {
+    throw_runtime_error({ "init: cannot determine a cache root: ",
+                          platform::get_default_cache_root_env_vars(),
+                          " unset or relative" });
+  }
+  auto c{ std::make_unique<cache>(*root) };
   std::error_code ec;
 
   if (!fs::exists(cfg_.project_dir)) {

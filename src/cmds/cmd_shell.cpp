@@ -89,7 +89,7 @@ void cmd_shell::execute() {
   if (!hook_root) {
     throw_runtime_error({ "shell: cannot determine a user-wide cache root (",
                           platform::get_default_cache_root_env_vars(),
-                          " not set), so there is nowhere for shell hooks to live. Set "
+                          " unset or relative), so shell hooks have nowhere to live. Set "
                           "ENVY_CACHE_ROOT." });
   }
 

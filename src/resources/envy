@@ -28,65 +28,71 @@ resolve_script_dir() {
     dir_of "$src"; ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$REPLY" && pwd -P)"
 }
 
-# Calls `$2 key value` per known `-- @envy key "value"` in $1's header (blank and comment
-# lines up to the first code line), matching parse_envy_meta in src/manifest.cpp.
+is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }  # MAJOR.MINOR.PATCH, as envy
+
+# Calls `$2 key value` per `-- @envy key "value"` in $1's header, value verbatim. Exits,
+# before any network, on a directive envy would reject: malformed, bad value, repeated.
 manifest_directives() {
-    local line val ws=$' \t' re='^[[:space:]]*--[[:space:]]*@envy[[:space:]]+(version|cache-local|cache-mode|state-dir|mirror|sha256sums|root)[[:space:]]+"(([^"\\]|\\.)*)"'
+    local LC_ALL=C line k v bad seen=" " b=$' \t' br=$' \t\r'  # C: bytes, not UTF-8
+    local re="^[$b]*--[$b]+@envy[$b]+([a-z0-9-]+)[$b]+\"([^\"]*)\""
     # `||`: `read` fails on a final line lacking a newline; it may still be a directive.
     while IFS= read -r line || [[ -n "$line" ]]; do
-        if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
-        if [[ ! "$line" =~ ^[[:space:]]*-- ]]; then break; fi
-        if [[ "$line" =~ $re ]]; then
-            # Spaces and tabs at either end are dropped; parse_envy_meta keeps them.
-            val="${BASH_REMATCH[2]}"
-            val="${val#"${val%%[!$ws]*}"}"; val="${val%"${val##*[!$ws]}"}"
-            "$2" "${BASH_REMATCH[1]}" "$val"
+        if [[ "$line" =~ ^[$br]*$ ]]; then continue; fi
+        if [[ ! "$line" =~ ^[$br]*-- ]]; then break; fi
+        if [[ ! "$line" =~ ^[$b]*--[$b]*@envy ]]; then continue; fi  # a plain comment
+        bad=malformed k="" v=""
+        if [[ "$line" =~ $re ]]; then k="${BASH_REMATCH[1]}" v="${BASH_REMATCH[2]}"; fi
+        if [[ -z "$k" ]]; then :
+        elif [[ -z "$v" ]]; then bad=empty
+        elif [[ "$v" == " "* || "$v" == *" " || "$v" == *[!\ -~]* || "$v" == *!* ]]; then :
+        elif [[ "$seen" == *" $k "* ]]; then bad=repeated
+        else bad=""; fi
+        if [[ -n "$bad" ]]; then
+            echo "ERROR: $bad '@envy' directive in $1: ${line%$'\r'}" >&2
+            exit 1
         fi
+        seen+="$k "
+        "$2" "$k" "$v"
     done < "$1"
 }
 
-# Any `root "false"` makes the manifest non-root, as in envy.bat; parse_envy_meta and the
-# shell hooks take the last `root` instead.
-root_directive() { if [[ "$1" == root && "$2" == false ]]; then ENVY_ROOT=false; fi; }
+header_directive() {
+    case "$1" in
+        version) ENVY_VERSION="$2" ;; cache-local) ENVY_CACHE_LOCAL="$2" ;;
+        cache-mode) ENVY_CACHE_MODE="$2" ;; state-dir) ENVY_STATE_DIR_REL="$2" ;;
+        mirror) ENVY_MANIFEST_MIRROR="$2" ;; sha256sums) ENVY_SUMS_PIN="$2" ;;
+        root) ENVY_ROOT="$2" ;;
+    esac
+}
 
-# Sets ENVY_MANIFEST: walking up from ENVY_SCRIPT_DIR, the first root manifest, else the
-# topmost `root "false"` one. Fails if there is neither.
+# Sets ENVY_MANIFEST as discover() does: up from ENVY_SCRIPT_DIR to a `.git` dir or `/`, the
+# first root manifest, else the topmost `root "false"` one -- either way, the last read.
 find_manifest() {
-    local d="$ENVY_SCRIPT_DIR" ENVY_ROOT
-    local candidates=()
-    while [[ "$d" != / ]]; do
-        if [[ -f "$d/envy.lua" ]]; then
-            ENVY_ROOT=true
-            manifest_directives "$d/envy.lua" root_directive
-            if [[ "$ENVY_ROOT" == true ]]; then ENVY_MANIFEST="$d/envy.lua"; return 0; fi
-            candidates+=("$d/envy.lua")
+    local d="$ENVY_SCRIPT_DIR" f ENVY_ROOT
+    ENVY_MANIFEST=""
+    while :; do
+        f="${d%/}/envy.lua"
+        if [[ -f "$f" ]]; then
+            ENVY_MANIFEST="$f" ENVY_ROOT="" ENVY_VERSION="" ENVY_CACHE_LOCAL="" ENVY_CACHE_MODE=""
+            ENVY_STATE_DIR_REL="" ENVY_MANIFEST_MIRROR="" ENVY_SUMS_PIN=""
+            manifest_directives "$f" header_directive
+            if [[ "$ENVY_ROOT" != false ]]; then return 0; fi
         fi
-        # A repo is a hard boundary, matching discover() in src/manifest.cpp.
-        if [[ -d "$d/.git" ]]; then break; fi
+        if [[ -d "${d%/}/.git" || "$d" == / ]]; then break; fi
         d="${d%/*}"; d="${d:-/}"
     done
-    if [[ ${#candidates[@]} -eq 0 ]]; then return 1; fi
-    ENVY_MANIFEST="${candidates[${#candidates[@]}-1]}"
+    [[ -n "$ENVY_MANIFEST" ]]
 }
 
 resolve_script_dir
 find_manifest || { echo "ERROR: envy.lua not found" >&2; exit 1; }
-
-ENVY_VERSION="" ENVY_CACHE_LOCAL="" ENVY_CACHE_MODE="" ENVY_STATE_DIR_REL="" ENVY_MANIFEST_MIRROR="" ENVY_SUMS_PIN=""
-# Stores a directive this script reads, undoing \" and \\ escapes.
-header_directive() {
-    local val="${2//\\\"/\"}"
-    val="${val//\\\\/\\}"
-    case "$1" in
-        version) ENVY_VERSION="$val" ;; cache-local) ENVY_CACHE_LOCAL="$val" ;;
-        cache-mode) ENVY_CACHE_MODE="$val" ;;
-        state-dir) ENVY_STATE_DIR_REL="$val" ;;
-        mirror) ENVY_MANIFEST_MIRROR="$val" ;;
-        sha256sums) ENVY_SUMS_PIN="$val" ;;
-    esac
-}
-manifest_directives "$ENVY_MANIFEST" header_directive
 ENVY_PINNED_VERSION="$ENVY_VERSION"  # a pin is meaningless against a resolved version
+
+# envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy/.
+if [[ -n "$ENVY_VERSION" ]] && ! is_version "$ENVY_VERSION"; then
+    echo "ERROR: '@envy version' must be MAJOR.MINOR.PATCH, got '$ENVY_VERSION' in $ENVY_MANIFEST" >&2
+    exit 1
+fi
 
 # Fail closed before any network: a pin that silently stops verifying is worse than none.
 if [[ -n "$ENVY_SUMS_PIN" && -z "$ENVY_PINNED_VERSION" ]]; then
@@ -94,7 +100,7 @@ if [[ -n "$ENVY_SUMS_PIN" && -z "$ENVY_PINNED_VERSION" ]]; then
     exit 1
 fi
 
-# Precedence: ENVY_MIRROR env > @envy mirror > upstream, matching src/reexec.cpp.
+# Precedence: ENVY_MIRROR env > @envy mirror > upstream, as envy_release_mirror() has it.
 # ENVY_DEFAULT_MIRROR is always envy's own release URL, never a copy of the directive's.
 if [[ -n "$ENVY_ENV_MIRROR" ]]; then ENVY_MIRROR="$ENVY_ENV_MIRROR"
 elif [[ -n "$ENVY_MANIFEST_MIRROR" ]]; then ENVY_MIRROR="$ENVY_MANIFEST_MIRROR"
@@ -148,7 +154,7 @@ hex_eq() {
 # Anything not MAJOR.MINOR.PATCH is not a version. Clearing defers to the next tier; a
 # `vlatest/` URL 404s, reported as 403 by a bucket without s3:ListBucket.
 keep_valid_version() {
-    if [[ -n "$ENVY_VERSION" && ! "$ENVY_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if [[ -n "$ENVY_VERSION" ]] && ! is_version "$ENVY_VERSION"; then
         echo "WARNING: ignoring implausible envy version '$ENVY_VERSION' from $1" >&2
         ENVY_VERSION=""
     fi
@@ -163,18 +169,19 @@ ENVY_MODE="" ENVY_SHARED_CACHE="" ENVY_MODE_FROM_MARKER=""
 # kind, so this script and the binary have no grammar to disagree about.
 if [[ -n "${ENVY_CACHE_ROOT:-}" ]]; then
     ENVY_CACHE="$ENVY_CACHE_ROOT"
-    # Rejected, not absolutized: the binary anchors a relative value to its own cwd.
-    if [[ "$ENVY_CACHE" != /* ]]; then
-        echo "ERROR: ENVY_CACHE_ROOT must be an absolute path: $ENVY_CACHE" >&2
+    # Rejected, not absolutized or collapsed: the OS walks `..` through symlinks; envy can't.
+    if [[ "$ENVY_CACHE" != /* || "/$ENVY_CACHE/" == */../* ]]; then
+        echo "ERROR: ENVY_CACHE_ROOT must be an absolute path with no '..': $ENVY_CACHE" >&2
         exit 1
     fi
 else
-    # The user's own root; a local tree borrows from it read-only. Guarded: set -u.
+    # The user's own root; a local tree borrows from it read-only. Empty or relative is
+    # unset, as in platform_posix.cpp. Guarded: set -u.
     if [[ "${BASH_VERSINFO[5]}" == *darwin* ]]; then  # read-only, unlike an exported OSTYPE
         # XDG_CACHE_HOME is not consulted on Darwin, matching platform_posix.cpp.
-        if [[ -n "${HOME:-}" ]]; then ENVY_SHARED_CACHE="$HOME/Library/Caches/envy"; fi
-    elif [[ -n "${XDG_CACHE_HOME:-}" ]]; then ENVY_SHARED_CACHE="$XDG_CACHE_HOME/envy"
-    elif [[ -n "${HOME:-}" ]]; then ENVY_SHARED_CACHE="$HOME/.cache/envy"; fi
+        if [[ "${HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$HOME/Library/Caches/envy"; fi
+    elif [[ "${XDG_CACHE_HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$XDG_CACHE_HOME/envy"
+    elif [[ "${HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$HOME/.cache/envy"; fi
 
     # @envy state-dir, else the manifest's own directory -- never `.envy`, which is inside
     # the default local tree `.envy/cache` and would let a cache wipe erase the marker.
@@ -200,10 +207,10 @@ else
         ENVY_CACHE="$ENVY_MANIFEST_DIR/${ENVY_CACHE_LOCAL:-.envy/cache}"
     else ENVY_CACHE="$ENVY_SHARED_CACHE"; fi
 
-    # Shared mode *is* the platform default, so with no HOME there is no root.
+    # Shared mode *is* the platform default, so with no absolute HOME there is no root.
     if [[ -z "$ENVY_CACHE" ]]; then
         echo "ERROR: cannot determine a cache root: neither HOME nor XDG_CACHE_HOME is" \
-             "set. Set ENVY_CACHE_ROOT, or give the project a local cache." >&2
+             "an absolute path. Set ENVY_CACHE_ROOT, or give the project a local cache." >&2
         exit 1
     fi
 fi
@@ -255,9 +262,8 @@ version_lt() {  # $1 < $2, both MAJOR.MINOR.PATCH
 # 0.0.0 is a dev build, let through as in reexec_should(). Both shape tests matter: an
 # unstamped template would reach bash arithmetic and die under set -e. A marker counts too.
 if [[ -n "$ENVY_CACHE_LOCAL$ENVY_CACHE_MODE$ENVY_STATE_DIR_REL$ENVY_MODE_FROM_MARKER" \
-      && "$ENVY_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$ENVY_VERSION" != 0.0.0 \
-      && "$ENVY_MIN_DIRECTIVE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-   && version_lt "$ENVY_VERSION" "$ENVY_MIN_DIRECTIVE_VERSION"; then
+      && "$ENVY_VERSION" != 0.0.0 ]] && is_version "$ENVY_VERSION" \
+   && is_version "$ENVY_MIN_DIRECTIVE_VERSION" && version_lt "$ENVY_VERSION" "$ENVY_MIN_DIRECTIVE_VERSION"; then
     echo "ERROR: $ENVY_MANIFEST resolves its cache mode from '@envy cache-local'/'cache-mode'/" \
          "'state-dir' or an 'envy cache' marker, added in envy" \
          "$ENVY_MIN_DIRECTIVE_VERSION, but resolves envy $ENVY_VERSION. That envy ignores them and" \
@@ -346,10 +352,16 @@ for ENVY_ARG in "$@"; do
     esac
 done
 
-# Install pass: the download deploys itself here and the cache copy runs. If nothing landed
-# (an unwritable cache, a release predating the flag), the download runs from TMPDIR.
-"$ENVY_TMP_DIR/envy" --cache-root "$ENVY_CACHE" cache --self-deploy >/dev/null 2>&1 || true
+# Install pass: the download places itself by the project's rules and prints where; the
+# installed copy runs. Nothing printed (unwritable, refused, too old): run from TMPDIR.
+ENVY_DEPLOYED="$("$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" cache --self-deploy 2>/dev/null)" \
+    || ENVY_DEPLOYED=""
 ENVY_BIN="$ENVY_CACHE/envy/$ENVY_VERSION/envy"
+if [[ -n "$ENVY_DEPLOYED" ]] && ! usable_envy "$ENVY_BIN"; then  # landed, but not here
+    echo "WARNING: envy installed itself in $ENVY_DEPLOYED, but this launcher looks in" \
+         "$ENVY_CACHE, so every run downloads it again. Please report this to envy." >&2
+    ENVY_BIN="$ENVY_DEPLOYED/envy/$ENVY_VERSION/envy"
+fi
 if usable_envy "$ENVY_BIN"; then rm -rf "$ENVY_TMP_DIR" || true
 else ENVY_BIN="$ENVY_TMP_DIR/envy"; fi
 exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"

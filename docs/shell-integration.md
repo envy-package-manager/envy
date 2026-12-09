@@ -28,8 +28,8 @@ Hook files live at `<user-wide cache>/shell/hook.{bash,zsh,fish,ps1}` and are wr
 
 On every directory change:
 
-1. Walk up from `$PWD` looking for `envy.lua`
-2. Respect `@envy root "false"` (continue upward) vs default `root=true` (stop)
+1. Walk up from `$PWD` looking for `envy.lua`, as envy's `discover()` does: stop at a `.git` directory or the filesystem root
+2. Respect `@envy root "false"` (continue upward) vs default `root=true` (stop); with no root manifest, the topmost `root "false"` one is the project
 3. Parse `@envy bin` from the manifest header—blank lines and comments up to the first line of code, same rule as the launcher and the runtime
 4. Entering a project (or switching to another): eval `<bin>/envy activate <shell>`—the bin dir on `PATH`, `ENVY_PROJECT_ROOT`, and every installed package's `ENV` (see `docs/architecture.md`)
 5. Leaving all projects: eval `envy deactivate <shell>`, which restores every variable activation touched

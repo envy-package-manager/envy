@@ -23,7 +23,8 @@ namespace {
 
 constexpr char kEnvyTypesFile[]{ "envy.lua" };  // a deployed envy's types, beside it
 
-// Whole once the binary can run and its types sit beside it; launchers check the same.
+// Whole once the binary can run and its types sit beside it. The launchers test only that
+// the binary is a non-empty executable file.
 bool envy_whole(path const &binary, path const &types) {
   return platform::can_execute_file(binary) && platform::file_exists(types);
 }
@@ -218,14 +219,17 @@ path root_in_mode(path const &local_tree, cache_mode mode) {
   throw_runtime_error({ "cannot determine cache root" });
 }
 
-// Absolute only -- the binary used to absolutize against its own cwd while the launchers
-// took it verbatim. SHARED always, so no caller pairs it with another mode.
+// Absolute with no '..': envy collapses '..' as text, the launchers let the OS walk it.
+// SHARED always, so no caller pairs it with another mode.
 std::optional<cache_root_resolution> override_resolution(cache_root_request const &req) {
   if (!req.cli_override) { return std::nullopt; }
-  if (!req.cli_override->is_absolute()) {
-    throw_runtime_error({ "cache root override must be an absolute path: '",
-                          req.cli_override->string(),
-                          "'" });
+  auto const &root{ *req.cli_override };
+  if (!root.is_absolute()) {
+    throw_runtime_error({ "cache root override must be an absolute path: '", root, "'" });
+  }
+  if (std::ranges::find(root, path{ ".." }) != root.end()) {
+    throw_runtime_error(
+        { "cache root override must not contain a '..' component: '", root, "'" });
   }
   return cache_root_resolution{ normalized(*req.cli_override),
                                 cache_mode::SHARED,
@@ -552,17 +556,7 @@ cache::path cache::scoped_entry_lock::fetch_dir() const { return m->entry_dir_ /
 cache::path cache::scoped_entry_lock::work_dir() const { return m->entry_dir_ / "work"; }
 cache::path cache::scoped_entry_lock::tmp_dir() const { return work_dir() / "tmp"; }
 
-cache::cache(std::optional<path> root) : m{ std::make_unique<impl>() } {
-  if (std::optional<path> maybe_root{ root ? root : platform::get_default_cache_root() }) {
-    m->root_ = *maybe_root;
-    return;
-  }
-
-  std::ostringstream oss;
-  oss << "Unable to determine default cache root: "
-      << platform::get_default_cache_root_env_vars() << " not set";
-  throw_runtime_error({ oss.str() });
-}
+cache::cache(path root) : m{ std::make_unique<impl>() } { m->root_ = std::move(root); }
 
 cache::~cache() = default;
 

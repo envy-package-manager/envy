@@ -789,6 +789,17 @@ TEST_CASE("resolve_cache_root: a relative override is rejected, not absolutized"
   CHECK_THROWS_AS(envy::resolve_cache_root(req), std::runtime_error);
 }
 
+TEST_CASE("resolve_cache_root: a '..' in an override is rejected, not collapsed") {
+  // Collapsed as text it named <root>/cache; the launchers asked the OS, which can't walk
+  // through a missing or symlinked directory the same way (#448).
+  cache_root_request req{ .cli_override = kAbsRoot / "missing" / ".." / "cache" };
+  CHECK_THROWS_WITH_AS(envy::resolve_cache_root(req),
+                       doctest::Contains("must not contain a '..' component"),
+                       std::runtime_error);
+  CHECK(envy::resolve_cache_root({ .cli_override = kAbsRoot / "a" / "." / "b" }).root ==
+        kAbsRoot / "a" / "b");  // '.' resolves the same either way
+}
+
 TEST_CASE("resolve_cache_root: cache-local anchors to the manifest dir") {
   // Not the cwd: the same manifest must name one tree from every directory, or every
   // invocation from a subdirectory refetches the whole package set.

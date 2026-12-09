@@ -17,27 +17,8 @@ from .env import EnvyTestCase
 PINNED_VERSION = test_config.get_envy_version()
 
 
-def _older_than(version: str) -> str:
-    """A version envy orders strictly before `version`.
-
-    A dev build is 0.0.0 with nothing below it, so fall back to a prerelease of the
-    same version -- semver sorts that first, which is the skew this needs.
-    """
-    parts = version.split(".")
-    try:
-        major, minor, patch = (int(p) for p in parts[:3])
-    except ValueError:
-        return f"{version}-old"
-    if patch:
-        return f"{major}.{minor}.{patch - 1}"
-    if minor:
-        return f"{major}.{minor - 1}.999"
-    if major:
-        return f"{major - 1}.999.999"
-    return f"{version}-old"
-
-
-OLDER_VERSION = _older_than(PINNED_VERSION)
+# Stands in for the running envy's version, so both pin branches run on every build.
+SELF_ENV = {**test_config.get_test_env(), "ENVY_TEST_SELF_VERSION": "1.2.3"}
 
 
 SUB_SPEC = """IDENTITY = "local.subtool@v1"
@@ -275,11 +256,24 @@ class TestSubproject(EnvyTestCase):
         self.assertIn("requires envy 99.0.0", run.stderr)
 
     def test_a_subproject_pinning_an_older_envy_only_warns(self):
-        self.write_sub(version=OLDER_VERSION)
-        run = self.install(self.write_super())
+        self.write_sub(version="1.2.2")
+        run = self.install(self.write_super(version="1.2.3"), env=SELF_ENV)
 
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertIn(f"pins envy {OLDER_VERSION}", run.stderr)
+        self.assertIn("pins envy 1.2.2", run.stderr)
+
+    def test_a_subproject_unknown_directive_is_judged_by_its_own_pin(self):
+        """An error if it pins the running envy, else a warning; either names the file."""
+        for pin, refused in (("1.2.3", True), ("1.2.4", False), (None, False)):
+            with self.subTest(pin=pin):
+                self.write_sub(version=pin)
+                sub = self.sub / "envy.lua"
+                sub.write_text('-- @envy cache-locl "out"\n' + sub.read_text(encoding="utf-8"))
+                run = self.install(self.write_super(version=None), env=SELF_ENV)
+
+                self.assertEqual(refused, run.returncode != 0, run.stderr)
+                self.assertIn("unknown '@envy' directive 'cache-locl'", run.stderr)
+                self.assertPathContains(run.stderr, "sub/envy.lua")
 
     def _super_over(self, sub_extra: str) -> Path:
         """A superproject over a subproject that also declares `sub_extra`."""

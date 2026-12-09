@@ -50,6 +50,7 @@ class TestEnvyInit(EnvyTestCase):
 
         env = test_config.get_test_env()
         env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
+        env.update(kwargs.get("env", {}))
 
         return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
 
@@ -236,6 +237,16 @@ class TestEnvyInit(EnvyTestCase):
         self.assertIn(f'-- @envy sha256sums "{expected}"', manifest)
         # The pin is meaningless without a pinned version, and the template stamps one.
         self.assertIn(f'-- @envy version "{test_config.get_envy_version()}"', manifest)
+
+    def test_init_pin_sums_takes_envy_mirror_over_the_flag(self) -> None:
+        """ENVY_MIRROR > --mirror, as re-exec and the launchers resolve it; init went to --mirror."""
+        mirror, expected = self._stage_sums_mirror()
+        result = self._run_init(
+            mirror="file:///nonexistent/mirror", pin_sums=True, env={"ENVY_MIRROR": mirror + "/"}
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        manifest = (self._project_dir / "envy.lua").read_text()
+        self.assertIn(f'-- @envy sha256sums "{expected}"', manifest)
 
     def test_init_without_pin_sums_writes_no_directive(self) -> None:
         """Attestation is opt-in, and plain `envy init` must not need the network."""
@@ -823,6 +834,18 @@ class TestInitPathAnchoring(EnvyTestCase):
 
         self.assertTrue(self.bootstrap(self.proj / "bin").exists())
         self.assertEqual("bin", self.bin_directive())
+
+    def test_a_bin_dir_no_reader_can_name_writes_nothing(self) -> None:
+        """`tools"x` reads back as `tools`; `$`, `%` and `~` are refused on read."""
+        names = ["$tools", "%tools%", "~tools"] + ([] if sys.platform == "win32" else ['tools"x'])
+        for i, name in enumerate(names):
+            with self.subTest(name=name):
+                before = self.snapshot()
+                proj = self.tree / f"proj{i}"
+                run = self.init(proj, os.path.join(proj, name))
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn("@envy bin", run.stderr)
+                self.assertEqual(before, self.snapshot())
 
     # -- escaping bin dirs --------------------------------------------------
 

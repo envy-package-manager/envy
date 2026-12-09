@@ -637,20 +637,16 @@ class InitMirrorSurvivesInstallTest(EnvyTestCase):
         self.assertNotIn(mirror, self._script().read_text())
 
     def test_init_rejects_mirrors_that_cannot_be_stamped(self) -> None:
-        """A mirror is stamped into a quoted directive and quoted shell/batch assignments.
-
-        A newline would append arbitrary directives to envy.lua; a quote or backslash would
-        produce a malformed one. Rejected before anything is written.
-        """
+        """A newline would stamp a second directive, a quote end the value early, a `!`
+        vanish in envy.bat. Rejected before anything is written."""
         for bad in (
             'https://x/y"\n-- @envy version "9.9.9"',  # directive injection
             'https://x/a"b',
-            "https://x/a\\b",
-            "https://x/a!b",  # envy.bat runs under EnableDelayedExpansion
+            "https://x/a!b",
         ):
             result = self._run(["init", ".", "./tools", f"--mirror={bad}", "--platform", test_config.HOST_PLATFORMS])
             self.assertNotEqual(0, result.returncode, f"accepted bad mirror: {bad!r}")
-            self.assertIn("mirror contains", result.stderr)
+            self.assertIn("init: --mirror:", result.stderr)
             self.assertFalse(
                 (self._temp / "envy.lua").exists(),
                 f"manifest was written despite rejecting {bad!r}",

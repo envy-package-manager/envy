@@ -12,12 +12,10 @@ from __future__ import annotations
 
 import json
 import os
-import select
 import shutil
 import stat
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -626,37 +624,17 @@ class TestProcessHandoff(_ProductRunBase):
 
     def test_a_terminal_gets_its_cursor_back_and_the_outcome_row(self) -> None:
         """A lazy install paints progress; the tool must start on a clean, visible terminal."""
-        import pty
-
         a = self.project(
             "a", {"a.lua": self.tool_spec("local.a@r1", "A", _env_a(), install_delay=0.6)},
             ['{ spec = "local.a@r1", source = "a.lua" }'])
-        primary, secondary = pty.openpty()
-        proc = test_config.popen(
-            [str(self.wrapper(a))], cwd=str(self.tree),
-            env={**self.env, "TERM": "xterm-256color"},
-            stdin=subprocess.DEVNULL, stdout=secondary, stderr=secondary,
+        code, out = test_config.pty_collect(
+            *test_config.pty_spawn(
+                [str(self.wrapper(a))], stdout=True, cwd=str(self.tree),
+                env={**self.env, "TERM": "xterm-256color"},
+            ),
+            timeout=60,
         )
-        os.close(secondary)
-        chunks: list[bytes] = []
-        deadline = time.monotonic() + 60
-        try:
-            while time.monotonic() < deadline:
-                if not select.select([primary], [], [], 1)[0]:
-                    if proc.poll() is not None:
-                        break
-                    continue
-                try:
-                    data = os.read(primary, 65536)
-                except OSError:
-                    break
-                if not data:
-                    break
-                chunks.append(data)
-        finally:
-            proc.wait(timeout=30)
-            os.close(primary)
-        out = b"".join(chunks)
+        self.assertIsNotNone(code, out[-500:])
         before, _, tool_json = out.partition(b'{"marker"')
         self.assertTrue(tool_json, out[-500:])
         self.assertIn(b"\x1b[?25l", before, "the install never painted progress")

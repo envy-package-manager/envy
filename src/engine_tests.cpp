@@ -23,7 +23,7 @@ TEST_CASE("engine_extend_dependencies: extends full closure") {
   fs::path const cache_root{ fs::temp_directory_path() / "envy-extend-deps-test-1" };
 
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("test_data/specs/dependency_chain_gn.lua")) };
   engine eng{ c, m.get() };
 
@@ -82,7 +82,7 @@ TEST_CASE("engine_extend_dependencies: leaf package only extends itself") {
   fs::path const cache_root{ fs::temp_directory_path() / "envy-extend-deps-test-2" };
 
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("test_data/specs/dependency_chain_gn.lua")) };
   engine eng{ c, m.get() };
 
@@ -134,7 +134,7 @@ TEST_CASE("resolve_graph: spec_fetch failures are propagated") {
   fs::path const cache_root{ fs::temp_directory_path() / "envy-resolve-fail-test" };
 
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("test_data/specs/simple_python.lua")) };
   engine eng{ c, m.get() };
 
@@ -163,7 +163,7 @@ TEST_CASE("process_fetch_dependencies: manifest bundle parent stays null") {
   fs::path const cache_root{ fs::temp_directory_path() / "envy-bundle-parent-test" };
 
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("test_data/specs/simple_python.lua")) };
   engine eng{ c, m.get() };
 
@@ -418,7 +418,7 @@ TEST_CASE("depot_index_for: no configured depots yields nullptr") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-none" };
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("/fake/envy.lua")) };
   engine eng{ c, m.get() };
 
@@ -432,7 +432,7 @@ TEST_CASE("depot_index_for: ignore-depot yields nullptr and spawns no deps") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-ignore" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = { { spec = "local.tool@r0", source = "test_data/specs/simple_python.lua" } }
 PACKAGE_DEPOTS = {
   { DEPENDS = { "local.tool@r0" }, FETCH = function(ctx) return {} end },
@@ -453,7 +453,7 @@ TEST_CASE("depot_index_for: pre-set index bypasses depot task") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-preset" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = { { spec = "local.tool@r0", source = "test_data/specs/simple_python.lua" } }
 PACKAGE_DEPOTS = {
   { DEPENDS = { "local.tool@r0" }, FETCH = function(ctx) error("must not run") end },
@@ -478,7 +478,7 @@ TEST_CASE("depot_index_for: depot-bootstrap package is exempt") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-exempt" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 PACKAGE_DEPOTS = { { FETCH = function(ctx) error("must not run") end } }
 )",
@@ -497,7 +497,7 @@ TEST_CASE("mark_closure: depot_bootstrap propagates through dependency closure")
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-mark" };
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("/fake/envy.lua")) };
   engine eng{ c, m.get() };
 
@@ -525,7 +525,7 @@ TEST_CASE("depot task: FETCH entries publish a merged index") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-entries" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 PACKAGE_DEPOTS = {
   {
@@ -555,7 +555,7 @@ TEST_CASE("depot task: FETCH raw text parses without SHA256 requirement") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-text" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 PACKAGE_DEPOTS = {
   { FETCH = function(ctx) return "/local/pkg@v1-darwin-arm64-blake3-aaaa.tar.zst\n" end },
@@ -578,7 +578,7 @@ TEST_CASE("depot task: FETCH failure is fatal for waiting importers") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-fail" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 PACKAGE_DEPOTS = { { FETCH = function(ctx) error("boom") end } }
 )",
@@ -597,7 +597,7 @@ TEST_CASE("depot task: unknown DEPENDS identity is fatal") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-missing" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 PACKAGE_DEPOTS = {
   { DEPENDS = { "local.missing@v1" }, FETCH = function(ctx) return {} end },
@@ -618,7 +618,7 @@ TEST_CASE("depot task: DEPENDS spawn as depot-bootstrap and feed ctx.deps") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-depot-eng-deps" };
   cache c{ cache_root };
-  auto m{ manifest::load(R"(-- @envy bin-dir "tools"
+  auto m{ manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {
   { spec = "local.gn@r0", source = "test_data/specs/dependency_chain_gn.lua" },
 }
@@ -1085,7 +1085,7 @@ TEST_CASE("run_full: reports every failure, each exactly once") {
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-run-full-failures" };
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("test_data/specs/failing_setup_a.lua")) };
   engine eng{ c, m.get() };
 
@@ -1124,7 +1124,7 @@ TEST_CASE("run_full: a bootstrap task reports its failure exactly once") {
   fs::path const cache_root{ fs::temp_directory_path() / "envy-run-full-shell-failure" };
   cache c{ cache_root };
   auto m{ manifest::load(
-      "-- @envy bin-dir \"tools\"\nPACKAGES = {}\n"
+      "-- @envy bin \"tools\"\nPACKAGES = {}\n"
       "DEFAULT_SHELL = function() error(\"shell refused\") end\n",
       fs::path("test_data/specs/string_verb_setup.lua")) };
   engine eng{ c, m.get() };
@@ -1264,7 +1264,7 @@ bool is_builtin_shell(resolved_shell const &s) {
 // A function DEFAULT_SHELL that fails if it is ever evaluated: every case below must
 // answer from the bootstrap rule alone, without running the manifest's Lua.
 std::unique_ptr<manifest> exploding_shell_manifest() {
-  return manifest::load(R"(-- @envy bin-dir "tools"
+  return manifest::load(R"(-- @envy bin "tools"
 PACKAGES = {}
 DEFAULT_SHELL = { SHELL = function() error("shell must not be evaluated") end }
 )",
@@ -1295,7 +1295,7 @@ TEST_CASE("default_shell: a value form resolves without any task") {
 #endif
   fs::path const cache_root{ fs::temp_directory_path() / "envy-ds-eng-value" };
   cache c{ cache_root };
-  std::string const script{ std::string{ "-- @envy bin-dir \"tools\"\nPACKAGES = {}\n"
+  std::string const script{ std::string{ "-- @envy bin \"tools\"\nPACKAGES = {}\n"
                                          "DEFAULT_SHELL = " } +
                             kValueShell + "\n" };
   auto m{ manifest::load(script.c_str(), fs::path("/fake/envy.lua")) };
@@ -1386,7 +1386,7 @@ TEST_CASE("collect_all_products: spec_fetch publishes the type, not the step cou
   namespace fs = std::filesystem;
   fs::path const cache_root{ fs::temp_directory_path() / "envy-products-publish" };
   cache c{ cache_root };
-  auto m{ manifest::load("-- @envy bin-dir \"tools\"\nPACKAGES = {}",
+  auto m{ manifest::load("-- @envy bin \"tools\"\nPACKAGES = {}",
                          fs::path("/fake/envy.lua")) };
   engine eng{ c, m.get() };
 

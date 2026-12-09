@@ -303,35 +303,6 @@ class TestInteractiveHandoff(EnvyTestCase):
         (self.specs_dir / "interactive.lua").write_text(SPEC_INTERACTIVE)
         (self.specs_dir / "noisy.lua").write_text(SPEC_NOISY)
 
-    def _spawn_on_controlling_tty(self, manifest):
-        """(process, pty primary) for envy on a pty that is its controlling terminal: an
-        inherited fd alone leaves /dev/tty unopenable, and the prompt never arrives."""
-        import pty
-
-        envy = [
-            str(self.envy),
-            "--cache-root",
-            str(self.cache_root),
-            "--verbose",  # the log stream is the half of the pause that used to leak
-            "install",
-            "--manifest",
-            str(manifest),
-        ]
-        primary, secondary = pty.openpty()
-        try:
-            proc = test_config.popen_on_controlling_tty(
-                envy,
-                secondary,
-                cwd=str(self.project_root),
-                env={**os.environ, "TERM": "xterm-256color"},
-            )
-        except BaseException:
-            os.close(primary)  # never reaches the caller's cleanup
-            raise
-        finally:
-            os.close(secondary)  # the child holds its own; EOF on primary needs ours gone
-        return proc, primary
-
     def test_the_live_region_stops_while_a_child_owns_the_terminal(self):
         manifest = self.test_dir / "envy.lua"
         entry = '  {{ spec = "{0}", source = "{1}", setup = {{ "main" }} }},\n'
@@ -347,23 +318,21 @@ class TestInteractiveHandoff(EnvyTestCase):
             encoding="utf-8",
         )
 
-        import select
         import time
 
-        def read_ready(fd, timeout):
-            """Whatever is on the pty right now, b"" once the last writer has gone.
+        # A controlling tty, or /dev/tty won't open and the prompt never comes.
+        proc, fd, secondary = test_config.pty_spawn(
+            [str(self.envy), "--cache-root", str(self.cache_root),
+             "--verbose",  # the log stream is the half of the pause that used to leak
+             "install", "--manifest", str(manifest)],
+            controlling_tty=True,
+            cwd=str(self.project_root),
+            env={**os.environ, "TERM": "xterm-256color"},
+        )
 
-            Linux raises EIO on a primary whose secondary has closed where macOS just
-            returns nothing; both mean the same thing here.
-            """
-            if not select.select([fd], [], [], max(timeout, 0))[0]:
-                return None
-            try:
-                return os.read(fd, 65536)
-            except OSError:
-                return b""
+        def read_ready(timeout):
+            return test_config.pty_read(proc, fd, timeout)
 
-        proc, fd = self._spawn_on_controlling_tty(manifest)
         painted, seen = b"", b""
         try:
 
@@ -371,7 +340,7 @@ class TestInteractiveHandoff(EnvyTestCase):
                 nonlocal seen
                 deadline = time.monotonic() + budget
                 while needle not in seen:
-                    chunk = read_ready(fd, deadline - time.monotonic())
+                    chunk = read_ready(deadline - time.monotonic())
                     if not chunk:
                         self.fail(f"{what}; got: {seen!r}")
                     seen += chunk
@@ -381,15 +350,16 @@ class TestInteractiveHandoff(EnvyTestCase):
             # The child is blocked on the answer. Anything arriving now is envy's.
             deadline = time.monotonic() + self.QUIET_WINDOW_S
             while (remaining := deadline - time.monotonic()) > 0:
-                painted += read_ready(fd, remaining) or b""
+                painted += read_ready(remaining) or b""
 
             os.write(fd, b"hunter2\n")
             read_until(b"SAW:hunter2", 60.0, "the child never read its answer")
 
-            while read_ready(fd, 60.0):
+            while read_ready(60.0):
                 pass
         finally:
             returncode = proc.wait()
+            os.close(secondary)
             os.close(fd)
 
         self.assertEqual(0, returncode, seen)

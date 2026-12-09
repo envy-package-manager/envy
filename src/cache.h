@@ -175,7 +175,7 @@ class cache : unmovable {
     std::unique_ptr<impl> m;
   };
 
-  explicit cache(std::optional<path> root = std::nullopt);
+  explicit cache(path root);
   ~cache();
 
   path const &root() const;

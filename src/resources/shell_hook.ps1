@@ -9,24 +9,23 @@ function _envy_detect_utf8 {
 }
 _envy_detect_utf8
 
-# One directive's value out of a manifest's header -- blank lines and comments up to the
-# first code line, the rule parse_envy_meta and src/resources/envy both apply. No line cap.
-# Read whole: a repeated directive resolves to the last, as it does there.
+# One directive's value from $manifest's header (blank and comment lines to the first code
+# line), verbatim between the quotes as envy reads it.
 #
 # A StreamReader, not `foreach ($line in Get-Content)`: foreach runs its collection to
 # completion first, materializing the whole manifest twice per directory change. Disposed
 # explicitly -- foreach need not dispose a ReadLines() enumerator, and a leak denies writes
 # to envy.lua until GC. Both call sites pass the absolute path .NET requires.
 function _envy_header_directive($manifest, $key) {
-    $re = '^\s*--\s*@envy\s+' + $key + '\s+"([^"\\]*(?:\\.[^"\\]*)*)"'
+    $re = '^[ \t]*--[ \t]+@envy[ \t]+' + $key + '[ \t]+"([^"]*)"'
     $found = $null
     $reader = $null
     try {
         $reader = [System.IO.File]::OpenText($manifest)
         while ($null -ne ($line = $reader.ReadLine())) {
-            if ($line -match '^\s*$') { continue }
-            if ($line -notmatch '^\s*--') { break }
-            if ($line -match $re) { $found = $Matches[1] }
+            if ($line -match '^[ \t]*$') { continue }
+            if ($line -notmatch '^[ \t]*--') { break }
+            if ($line -cmatch $re) { $found = $Matches[1] }  # keys match exactly, as in envy
         }
     } catch {
         return $null
@@ -36,17 +35,21 @@ function _envy_header_directive($manifest, $key) {
     return $found
 }
 
+# discover()'s walk: up to a `.git` directory or the root, the first root manifest, else
+# the topmost `root "false"` one.
 function _envy_find_manifest {
     $d = (Get-Location).Path
-    while ($d -ne [System.IO.Path]::GetPathRoot($d)) {
+    $found = $null
+    while ($d) {
         $manifest = Join-Path $d "envy.lua"
-        if (Test-Path $manifest -PathType Leaf) {
-            if ((_envy_header_directive $manifest "root") -ne "false") { return $d }
+        if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+            $found = $d
+            if ((_envy_header_directive $manifest "root") -cne "false") { break }  # as envy
         }
+        if (Test-Path -LiteralPath (Join-Path $d ".git") -PathType Container) { break }
         $d = Split-Path $d -Parent
-        if (-not $d) { break }
     }
-    return $null
+    return $found
 }
 
 function _envy_parse_bin($manifestDir) {

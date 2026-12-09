@@ -72,21 +72,25 @@ file_lock &file_lock::operator=(file_lock &&) noexcept = default;
 
 file_lock::operator bool() const { return impl_ != nullptr; }
 
+// Empty or relative is unset, per the XDG spec and the launchers: a relative root would
+// move with the cwd (#448).
 std::optional<std::filesystem::path> get_default_cache_root() {
+  auto const absolute_env{ [](char const *name) -> char const * {
+    char const *v{ std::getenv(name) };
+    return v && *v == '/' ? v : nullptr;
+  } };
 #ifdef __APPLE__
-  if (char const *home{ std::getenv("HOME") }) {
+  if (char const *home{ absolute_env("HOME") }) {
     return std::filesystem::path{ home } / "Library" / "Caches" / "envy";
   }
 #else
-  if (char const *xdg_cache{ std::getenv("XDG_CACHE_HOME") }) {
+  if (char const *xdg_cache{ absolute_env("XDG_CACHE_HOME") }) {
     return std::filesystem::path{ xdg_cache } / "envy";
   }
-
-  if (char const *home{ std::getenv("HOME") }) {
+  if (char const *home{ absolute_env("HOME") }) {
     return std::filesystem::path{ home } / ".cache" / "envy";
   }
 #endif
-
   return std::nullopt;
 }
 

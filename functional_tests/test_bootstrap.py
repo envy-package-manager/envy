@@ -56,13 +56,6 @@ PACKAGES = {
     "local.example@v1",
 }
 """,
-    "with_escapes.lua": """-- @envy version "1.2.3-\\"beta\\""
--- @envy state-dir "path/with\\\\backslash"
-
-PACKAGES = {
-    "local.example@v1",
-}
-""",
     "whitespace_variants.lua": """--   @envy   version   "1.0.0"
 --\t@envy\tcache-local\t"tab/separated"
 
@@ -511,6 +504,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
         fallback_version: str = "1.2.3",
         latest_url: str | None = None,
         min_directive_version: str | None = None,
+        splice: tuple[str, str] | None = None,  # (anchor, replacement); anchor occurs once
     ) -> Path:
         """Write the bootstrap script with every placeholder `envy init` fills in.
 
@@ -535,6 +529,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
             content = content.replace(
                 "@@MIN_DIRECTIVE_VERSION@@", min_directive_version
             )
+        if splice is not None:
+            self.assertEqual(1, content.count(splice[0]), f"anchor gone: {splice[0]!r}")
+            content = content.replace(*splice)
         # CRLF, matching util_write_script(): this harness stamps the template itself rather
         # than running `envy init`, so it must reproduce that or test a file envy never writes.
         if sys.platform == "win32":
@@ -824,6 +821,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("Downloading envy", result.stderr)
+        self.assertNotIn("WARNING", result.stderr)
         cached = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
         self.assertEqual(cached.resolve(), self._running_binary(result.stderr).resolve())
         self.assertEqual([], list(tmp.iterdir()))
@@ -843,6 +841,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 )
 
                 self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertNotIn("WARNING", result.stderr)
                 running = self._running_binary(result.stderr).resolve()
                 self.assertEqual(tmp.resolve(), running.parent.parent)
                 self.assertEqual([running.parent.name], [p.name for p in tmp.iterdir()])
@@ -888,6 +887,42 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertFalse((self._temp_dir / "cache" / "envy").exists())
+
+    def test_a_manifest_envy_rejects_gets_no_install(self) -> None:
+        """envy places itself (#448): a --cache-root pass would put a binary in `./cache`."""
+        version = test_config.get_envy_version()
+        dest = self._write_project_with_header(
+            f'-- @envy version "{version}"\n-- @envy cache-local "./cache"\n'
+        )
+        bootstrap = self._stamp_bootstrap(dest, version)
+
+        result = self._run_local(bootstrap, ["cache", "--root"])
+
+        self.assertNotEqual(0, result.returncode, f"stdout: {result.stdout}")
+        self.assertIn("cache-local", result.stderr)
+        self.assertFalse((dest.parent.parent / "cache").exists(), "installed where envy refuses")
+
+    def test_a_launcher_that_disagrees_with_envy_says_so(self) -> None:
+        """An install that lands elsewhere names both roots, then runs and keeps nothing."""
+        bootstrap = self._setup_test_project("simple.lua")
+        version = self._pin_served_version(bootstrap)
+        tmp, env = self._scratch_tmp()
+        anchor, moved = (
+            ("\n:cache_resolved\n", '\n:cache_resolved\nset "ENVY_CACHE=!ENVY_CACHE!\\elsewhere"\n')
+            if sys.platform == "win32"
+            else ('\nif [[ -z "$ENVY_VERSION" ]]; then\n',
+                  '\nENVY_CACHE="$ENVY_CACHE/elsewhere"\nif [[ -z "$ENVY_VERSION" ]]; then\n')
+        )
+        self._stamp_bootstrap(bootstrap, version, splice=(anchor, moved))
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn(f"installed itself in {self._temp_dir / 'cache'},", result.stderr)
+        self.assertIn("elsewhere", result.stderr)
+        installed = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
+        self.assertEqual(installed.resolve(), self._running_binary(result.stderr).resolve())
+        self.assertEqual([], list(tmp.iterdir()))
 
     def test_another_project_never_gets_this_launchers_install(self) -> None:
         version = test_config.get_envy_version()
@@ -1031,17 +1066,17 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertNotEqual(0, result.returncode, f"stdout: {result.stdout}")
         self.assertIn("cache-local", result.stderr)
 
+    def _write_project_with_header(self, header: str) -> Path:
+        """A fresh project under its own name with `header` as its manifest's header."""
+        project_dir = Path(self.make_temp_dir("project"))
+        (project_dir / "tools").mkdir()
+        self._write_verbatim(project_dir / "envy.lua", header + "\nPACKAGES = {}\n")
+        return project_dir / "tools" / ("envy.bat" if sys.platform == "win32" else "envy")
+
     def _write_project_with_cache_local(self, version: str) -> Path:
-        project_dir = self._temp_dir / "project"
-        bin_dir = project_dir / "tools"
-        bin_dir.mkdir(parents=True)
-        self._write_verbatim(
-            project_dir / "envy.lua",
-            f'-- @envy version "{version}"\n'
-            f'-- @envy cache-local "out/.envy"\n'
-            f"\nPACKAGES = {{}}\n",
+        return self._write_project_with_header(
+            f'-- @envy version "{version}"\n-- @envy cache-local "out/.envy"\n'
         )
-        return bin_dir / ("envy.bat" if sys.platform == "win32" else "envy")
 
     def test_bootstrap_refuses_an_envy_that_predates_the_cache_directives(self) -> None:
         """An older envy ignores cache-local and would silently use the shared cache.
@@ -1176,13 +1211,57 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_parses_version_with_escapes(self) -> None:
-        """Test that bootstrap correctly parses version with escaped characters."""
-        bootstrap = self._setup_test_project("with_escapes.lua")
-        result = self._run_bootstrap(bootstrap, ["version"])
+    def test_bootstrap_refuses_a_malformed_pinned_version(self) -> None:
+        """A pin envy would reject stops the launcher before any network (#448)."""
+        for line in ('-- @envy version " 1.2.3 "', '-- @envy version "1.2"',
+                     '-- @envy version "1.2.3/../9.9.9"', '-- @envy version ""',
+                     '-- @envy version "1.2.3', "-- @envy version 1.2.3"):
+            with self.subTest(line=line):
+                self._server.request_paths.clear()
+                bootstrap = self._stamp_bootstrap(self._write_project_with_header(line + "\n"))
+                result = self._run_bootstrap(bootstrap, ["version"])
 
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        self.assertIn("envy version", result.stderr)
+                self.assertNotEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertIn("@envy version", result.stderr)
+                self.assertNotIn("Downloading", result.stderr)
+                self.assertEqual([], self._server.request_paths)
+                self.assertEqual([], self._github.requested)
+
+    def test_bootstrap_refuses_what_envy_rejects_before_any_network(self) -> None:
+        """Each line, after a valid pin, is one envy refuses; the launcher must refuse it first."""
+        lines = ['--@envy mirror "https://m"', '-- @envy mirror"https://m"',
+                 '-- @envy Mirror "https://m"', '-- @envy cache_local "c"', '-- @envyish "c"',
+                 '-- @envy mirror "" -- later', '-- @envy cache-local " c"',
+                 '-- @envy bin "tools"\n-- @envy bin "tools"']
+        if sys.platform != "win32":  # delayed expansion eats `!` before envy.bat can see it
+            lines.append('-- @envy cache-local "c!"')
+        for line in lines:
+            with self.subTest(line=line):
+                self._server.request_paths.clear()
+                bootstrap = self._stamp_bootstrap(
+                    self._write_project_with_header(f'-- @envy version "1.2.3"\n{line}\n')
+                )
+                result = self._run_bootstrap(bootstrap, ["version"])
+
+                self.assertNotEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertIn("'@envy' directive", result.stderr)
+                self.assertEqual([], self._server.request_paths)
+                self.assertEqual([], self._github.requested)
+
+    def test_bootstrap_refuses_a_repeated_sums_pin(self) -> None:
+        """A second `sha256sums` -- empty or not -- replaced the pin and skipped attestation."""
+        pin = f'-- @envy version "1.2.3"\n-- @envy sha256sums "{self._server.sums_pin}"\n'
+        for again in ('-- @envy sha256sums ""', f'-- @envy sha256sums "{self._server.sums_pin}"'):
+            with self.subTest(again=again):
+                self._server.request_paths.clear()
+                bootstrap = self._stamp_bootstrap(
+                    self._write_project_with_header(pin + again + "\n")
+                )
+                result = self._run_bootstrap(bootstrap, ["version"])
+
+                self.assertNotEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertIn("sha256sums", result.stderr)
+                self.assertEqual([], self._server.request_paths)
 
     def test_bootstrap_requests_correct_architecture(self) -> None:
         """Test that bootstrap constructs the download URL with the correct arch."""

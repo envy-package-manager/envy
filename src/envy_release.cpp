@@ -27,46 +27,37 @@ bool hex_equal(std::string_view a, std::string_view b) {
 }  // namespace
 
 bool envy_release_version_is_valid(std::string_view version) {
-  if (version.empty()) { return false; }
-  // '.' and '..' clear the character filter but name a directory rather than a release:
-  // '<cache>/envy/../envy' exists, and reaching execve with it merely fails.
-  if (version == "." || version == "..") { return false; }
-  // ASCII-only: version becomes the envy/<version> cache path component.
-  for (char c : version) {
-    if (!util_ascii_is_alnum(c) && c != '.' && c != '-' && c != '_') { return false; }
+  int fields{ 1 };
+  bool digit{ false };  // in the current field
+  for (char const c : version) {
+    if (c >= '0' && c <= '9') {
+      digit = true;
+    } else if (c != '.' || !digit || ++fields > 3) {
+      return false;
+    } else {
+      digit = false;
+    }
   }
-  return true;
+  return fields == 3 && digit;
+}
+
+std::string_view envy_release_strip_trailing_slashes(std::string_view s) {
+  while (s.ends_with('/')) { s.remove_suffix(1); }
+  return s;
+}
+
+std::string envy_release_mirror(char const *env_mirror,
+                                std::optional<std::string> const &manifest_mirror) {
+  std::string_view const m{ env_mirror && *env_mirror ? env_mirror
+                            : manifest_mirror         ? *manifest_mirror
+                                                      : kEnvyReleaseDownloadUrl };
+  return std::string{ envy_release_strip_trailing_slashes(m) };
 }
 
 bool envy_release_version_less(std::string_view a, std::string_view b) {
   nsv_semver_t va{}, vb{};
   return semver_parse(va, a) == NSV_RET_OK && semver_parse(vb, b) == NSV_RET_OK &&
          nsv_cmp(&va, &vb) == NSV_CMP_LT;
-}
-
-void envy_release_validate_mirror(std::string_view mirror, std::string_view op) {
-  auto const reject{ [&](std::string_view what) {
-    std::ostringstream msg;
-    msg << op << ": mirror contains " << what
-        << ", which cannot be represented in a manifest directive or bootstrap script: '"
-        << mirror << "'";
-    throw_runtime_error({ msg.str() });
-  } };
-
-  if (mirror.empty()) { reject("nothing (empty value)"); }
-
-  for (unsigned char const c : mirror) {
-    switch (c) {
-      case '"': reject("a double quote"); break;
-      case '\\': reject("a backslash"); break;
-      case '!': reject("an exclamation mark (batch delayed expansion)"); break;
-      case '\n': reject("a newline"); break;
-      case '\r': reject("a carriage return"); break;
-      default:
-        if (c < 0x20 || c == 0x7F) { reject("a control character"); }
-        break;
-    }
-  }
 }
 
 std::string_view envy_release_archive_ext(std::string_view os) {

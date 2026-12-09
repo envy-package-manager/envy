@@ -5,6 +5,7 @@
 #include "lua_envy_module.h"
 #include "manifest.h"
 #include "pkg_cfg.h"
+#include "reexec.h"
 #include "trace.h"
 #include "tui.h"
 #include "util.h"
@@ -155,11 +156,11 @@ void lua_envy_subproject_install(sol::state &lua,
         }
 
         auto const content{ util_load_file(resolved) };
-        check_version_agreement(
-            root_version,
-            parse_envy_meta(
-                { reinterpret_cast<char const *>(content.data()), content.size() }),
-            resolved);
+        auto const sub_meta{ parse_envy_meta(
+            { reinterpret_cast<char const *>(content.data()), content.size() },
+            resolved) };
+        check_version_agreement(root_version, sub_meta, resolved);
+        sub_meta.report_unknown(reexec_self_version());
 
         // Sandbox over _G, as envy.loadenv builds: assigned globals land here. Its envy
         // and later PROJECT_ROOT sit on a layer between, so pairs() never yields them.

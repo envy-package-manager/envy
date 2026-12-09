@@ -2,6 +2,7 @@
 
 import atexit
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -225,13 +226,70 @@ def popen_on_controlling_tty(cmd, tty: int, **kwargs) -> subprocess.Popen:
     )
 
 
+def pty_spawn(argv, *, stdout: bool = False, controlling_tty: bool = False, **kwargs):
+    """(process, primary, secondary): `argv` like popen, stderr (and stdout, or all stdio as
+    its controlling tty) on a new pty. Ours stays open: macOS drops unread output at last close."""
+    import pty
+
+    primary, secondary = pty.openpty()
+    try:
+        proc = (
+            popen_on_controlling_tty(argv, secondary, **kwargs)
+            if controlling_tty
+            else popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=secondary if stdout else subprocess.DEVNULL,
+                stderr=secondary,
+                **kwargs,
+            )
+        )
+    except BaseException:
+        os.close(primary)
+        os.close(secondary)
+        raise
+    return proc, primary, secondary
+
+
+def pty_read(proc: subprocess.Popen, primary: int, timeout: float) -> bytes | None:
+    """What `proc` paints within `timeout`: None if nothing yet, b"" once it has exited and
+    every byte is read. Our open secondary means no EOF; the child's exit is it."""
+    deadline = time.monotonic() + max(timeout, 0)
+    while True:
+        exited = proc.poll() is not None  # anything it wrote is buffered by now
+        if not exited and time.monotonic() >= deadline:
+            return None
+        if select.select([primary], [], [], 0 if exited else 0.05)[0]:
+            return os.read(primary, 65536)
+        if exited:
+            return b""
+
+
+def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int | None, bytes]:
+    """(returncode, every byte painted) once the child exits; closes both ends. A child
+    still running at `timeout` is killed and reported as None."""
+    deadline = time.monotonic() + timeout
+    chunks: list[bytes] = []
+    try:
+        while chunk := pty_read(proc, primary, deadline - time.monotonic()):
+            chunks.append(chunk)
+        if chunk is None:
+            proc.kill()
+            proc.wait()
+            return None, b"".join(chunks)
+        return proc.returncode, b"".join(chunks)
+    finally:
+        os.close(secondary)
+        os.close(primary)
+
+
 # This host's '@envy platforms' value, for tests indifferent to which OSs they serve.
 HOST_PLATFORMS = "windows" if sys.platform == "win32" else "posix"
 
 # Required manifest header: install refuses to stamp a bin dir without '@envy platforms'.
 MANIFEST_HEADER = f'-- @envy bin "envy-bin"\n-- @envy platforms "{HOST_PLATFORMS}"\n'
 
-# Manifest header with deployment enabled (for bin-dir tests)
+# Manifest header with product scripts deployed into the bin dir
 MANIFEST_HEADER_DEPLOY = MANIFEST_HEADER + '-- @envy deploy "true"\n'
 
 

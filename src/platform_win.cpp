@@ -39,19 +39,15 @@ file_lock &file_lock::operator=(file_lock &&) noexcept = default;
 
 file_lock::operator bool() const { return impl_ != nullptr; }
 
+// LOCALAPPDATA alone, absolute or unset, as envy.bat reads it. USERPROFILE\AppData\Local
+// is only that folder's default; a relocated one would have meant a second cache (#448).
 std::optional<std::filesystem::path> get_default_cache_root() {
-  if (char const *local_app_data{ std::getenv("LOCALAPPDATA") }) {
-    return std::filesystem::path{ local_app_data } / "envy";
-  }
-
-  if (char const *user_profile{ std::getenv("USERPROFILE") }) {
-    return std::filesystem::path{ user_profile } / "AppData" / "Local" / "envy";
-  }
-
+  char const *v{ std::getenv("LOCALAPPDATA") };
+  if (std::filesystem::path p{ v ? v : "" }; p.is_absolute()) { return p / "envy"; }
   return std::nullopt;
 }
 
-char const *get_default_cache_root_env_vars() { return "LOCALAPPDATA or USERPROFILE"; }
+char const *get_default_cache_root_env_vars() { return "LOCALAPPDATA"; }
 
 std::filesystem::path get_exe_path() {
   std::vector<wchar_t> buf(32768);

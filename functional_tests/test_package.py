@@ -502,7 +502,7 @@ PACKAGES = {{
 
     def test_package_invalid_manifest_syntax(self):
         """Error when manifest has Lua syntax error."""
-        # Note: create_manifest adds bin-dir header; the syntax error is in the body
+        # create_manifest writes a valid header; the syntax error is in the body
         manifest = self.create_manifest(
             """
 PACKAGES = {
