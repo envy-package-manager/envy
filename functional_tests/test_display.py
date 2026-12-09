@@ -15,10 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import select
-import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -110,58 +107,18 @@ class TestDisplay(EnvyTestCase):
         pipe cannot answer what a person sees. TERM is pinned because a `dumb` one sends
         envy down the same fallback path a pipe does.
         """
-        import pty
-
-        primary, secondary = pty.openpty()
-        proc = test_config.popen(
-            [
-                str(self.envy),
-                "--cache-root",
-                str(self.cache_root),
-                *(str(a) for a in args),
-            ],
-            cwd=str(self.project_root),
-            env={**os.environ, "TERM": "xterm-256color"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=secondary,
+        code, raw = test_config.pty_collect(
+            *test_config.pty_spawn(
+                [str(self.envy), "--cache-root", str(self.cache_root), *map(str, args)],
+                cwd=str(self.project_root),
+                env={**os.environ, "TERM": "xterm-256color"},
+            ),
+            timeout=PTY_TIMEOUT_S,
         )
-        os.close(secondary)
-
-        deadline = time.monotonic() + PTY_TIMEOUT_S
-        chunks: list[bytes] = []
-        overran = False
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                # os.read on a pty blocks forever if the child wedges without writing, so
-                # every wait is bounded and the child is killed rather than waited out.
-                if remaining <= 0 or not select.select([primary], [], [], remaining)[0]:
-                    overran = True
-                    break
-                try:
-                    data = os.read(primary, 65536)
-                except OSError:  # the last writer closed the pty
-                    break
-                if not data:
-                    break
-                chunks.append(data)
-        finally:
-            os.close(primary)
-
-        painted = b"".join(chunks).decode("utf-8", "replace")
-        if overran:
-            proc.kill()
-            proc.wait()
+        painted = raw.decode("utf-8", "replace")
+        if code is None:
             self.fail(f"envy {args} ran past {PTY_TIMEOUT_S}s; painted: {painted!r}")
-
-        try:
-            proc.wait(timeout=max(deadline - time.monotonic(), 1.0))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            self.fail(f"envy {args} closed its pty but never exited")
-        return proc.returncode, painted
+        return code, painted
 
     # -- DISPLAY -------------------------------------------------------------
 

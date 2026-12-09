@@ -304,8 +304,9 @@ class TestInteractiveHandoff(EnvyTestCase):
         (self.specs_dir / "noisy.lua").write_text(SPEC_NOISY)
 
     def _spawn_on_controlling_tty(self, manifest):
-        """(process, pty primary) for envy on a pty that is its controlling terminal: an
-        inherited fd alone leaves /dev/tty unopenable, and the prompt never arrives."""
+        """(process, primary, secondary) for envy on a pty that is its controlling terminal:
+        an inherited fd alone leaves /dev/tty unopenable, and the prompt never arrives. Our
+        secondary stays open, as in test_config.pty_spawn: macOS drops unread output else."""
         import pty
 
         envy = [
@@ -327,10 +328,9 @@ class TestInteractiveHandoff(EnvyTestCase):
             )
         except BaseException:
             os.close(primary)  # never reaches the caller's cleanup
+            os.close(secondary)
             raise
-        finally:
-            os.close(secondary)  # the child holds its own; EOF on primary needs ours gone
-        return proc, primary
+        return proc, primary, secondary
 
     def test_the_live_region_stops_while_a_child_owns_the_terminal(self):
         manifest = self.test_dir / "envy.lua"
@@ -347,23 +347,14 @@ class TestInteractiveHandoff(EnvyTestCase):
             encoding="utf-8",
         )
 
-        import select
         import time
 
+        proc, fd, secondary = self._spawn_on_controlling_tty(manifest)
+
         def read_ready(fd, timeout):
-            """Whatever is on the pty right now, b"" once the last writer has gone.
+            """Whatever is on the pty right now, b"" once envy has exited and all is read."""
+            return test_config.pty_read(fd, proc, timeout)
 
-            Linux raises EIO on a primary whose secondary has closed where macOS just
-            returns nothing; both mean the same thing here.
-            """
-            if not select.select([fd], [], [], max(timeout, 0))[0]:
-                return None
-            try:
-                return os.read(fd, 65536)
-            except OSError:
-                return b""
-
-        proc, fd = self._spawn_on_controlling_tty(manifest)
         painted, seen = b"", b""
         try:
 
@@ -390,6 +381,7 @@ class TestInteractiveHandoff(EnvyTestCase):
                 pass
         finally:
             returncode = proc.wait()
+            os.close(secondary)
             os.close(fd)
 
         self.assertEqual(0, returncode, seen)

@@ -2,6 +2,7 @@
 
 import atexit
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -223,6 +224,63 @@ def popen_on_controlling_tty(cmd, tty: int, **kwargs) -> subprocess.Popen:
         start_new_session=True,
         **kwargs,
     )
+
+
+def pty_spawn(argv, *, stdout: bool = False, **kwargs):
+    """(process, primary, secondary): `argv`, wrapped like popen, with stderr -- and stdout if
+    asked -- on a fresh pty (POSIX). Hand all three to pty_collect, or close them yourself.
+
+    Our secondary stays open until the child is gone: macOS discards a pty's unread output
+    when its last writer closes, so the child's exit must never be that close.
+    """
+    import pty
+
+    primary, secondary = pty.openpty()
+    try:
+        proc = popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=secondary if stdout else subprocess.DEVNULL,
+            stderr=secondary,
+            **kwargs,
+        )
+    except BaseException:
+        os.close(primary)
+        os.close(secondary)
+        raise
+    return proc, primary, secondary
+
+
+def pty_read(primary: int, proc: subprocess.Popen, timeout: float) -> bytes | None:
+    """What `proc` paints within `timeout`: None if nothing yet, b"" once it has exited and
+    every byte is read. With our secondary open the pty never reports EOF; the exit is it."""
+    deadline = time.monotonic() + max(timeout, 0)
+    while True:
+        exited = proc.poll() is not None  # anything it wrote is buffered by now
+        if select.select([primary], [], [], 0 if exited else 0.05)[0]:
+            return os.read(primary, 65536)
+        if exited:
+            return b""
+        if time.monotonic() >= deadline:
+            return None
+
+
+def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int | None, bytes]:
+    """(returncode, every byte painted) once the child exits; closes both ends. A child
+    still running at `timeout` is killed and reported as None."""
+    deadline = time.monotonic() + timeout
+    chunks: list[bytes] = []
+    try:
+        while chunk := pty_read(primary, proc, deadline - time.monotonic()):
+            chunks.append(chunk)
+        if chunk is None:
+            proc.kill()
+            proc.wait()
+            return None, b"".join(chunks)
+        return proc.returncode, b"".join(chunks)
+    finally:
+        os.close(secondary)
+        os.close(primary)
 
 
 # This host's '@envy platforms' value, for tests indifferent to which OSs they serve.
