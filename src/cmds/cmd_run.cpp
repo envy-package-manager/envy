@@ -3,7 +3,6 @@
 #include "activation.h"
 #include "env_ops.h"
 #include "manifest.h"
-#include "reexec.h"
 #include "self_deploy.h"
 #include "shell.h"
 #include "util.h"
@@ -40,9 +39,7 @@ shell_env_t bin_dir_env(fs::path const &start_dir,
   auto const &manifest_path{ discovered->path };
   auto const &meta{ discovered->meta };  // discovery parsed the directives already
 
-  auto const resolved{ resolve_cache_root(
-      meta.cache_request(cli_cache_root, manifest_path.parent_path())) };
-  reexec_if_needed(meta, resolved, manifest_path.parent_path());
+  auto const resolved{ cmd_resolve("run", *discovered, cli_cache_root, cmd_load::QUERY) };
 
   if (!meta.bin) {
     throw_runtime_error({ "run: manifest has no @envy bin directive: ", manifest_path });

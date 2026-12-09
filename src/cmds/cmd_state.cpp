@@ -6,7 +6,6 @@
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_state.h"
-#include "reexec.h"
 #include "tree_hash.h"
 #include "tui.h"
 #include "util.h"
@@ -166,12 +165,8 @@ cmd_state_clean::cmd_state_clean(cfg cfg, std::optional<fs::path> const &cli_cac
 void cmd_state_clean::clean_all() const {
   // The '@envy' header alone re-execs into the pinned envy, so a broken manifest resets.
   auto const found{ manifest::find_and_discover(std::nullopt, false, cfg_.project_dir) };
-  found.meta.require_host("state clean");  // before re-exec, as cmd_startup_load does
+  cmd_resolve("state clean", found, cli_cache_root_, cmd_load::MUTATE);
   auto const manifest_dir{ found.path.parent_path() };
-  reexec_if_needed(
-      found.meta,
-      resolve_cache_root(found.meta.cache_request(cli_cache_root_, manifest_dir)),
-      manifest_dir);
 
   auto const project_root{ util_canonical_path(found.path).parent_path() };
   require_cleanable(found.meta, manifest_dir, project_root);

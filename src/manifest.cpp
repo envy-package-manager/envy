@@ -621,7 +621,7 @@ namespace {
 
 // One read, reused: the directives are parsed out of the same bytes a caller goes on to
 // hand to Lua, and the scan stops at the manifest's first line of code.
-manifest::discovery read_manifest(std::filesystem::path manifest_path) {
+manifest_discovery read_manifest(std::filesystem::path manifest_path) {
   auto content{ util_load_file(manifest_path) };
   auto meta{ parse_envy_meta(
       { reinterpret_cast<char const *>(content.data()), content.size() },
@@ -631,17 +631,17 @@ manifest::discovery read_manifest(std::filesystem::path manifest_path) {
 
 }  // namespace
 
-std::optional<manifest::discovery> manifest::discover(
+std::optional<manifest_discovery> manifest::discover(
     bool nearest,
     std::filesystem::path const &start_dir) {
   namespace fs = std::filesystem;
 
   // Non-root manifests encountered during the search. Each was read to reach its root
   // directive, so the winner's bytes are carried out rather than read a second time.
-  std::vector<discovery> candidates;
+  std::vector<manifest_discovery> candidates;
   auto cur{ start_dir };
 
-  auto const closest_to_root{ [&]() -> std::optional<discovery> {
+  auto const closest_to_root{ [&]() -> std::optional<manifest_discovery> {
     if (candidates.empty()) { return std::nullopt; }
     return std::move(candidates.back());
   } };
@@ -711,7 +711,7 @@ std::filesystem::path manifest::find_manifest_path(
   }
 }
 
-manifest::discovery manifest::find_and_discover(
+manifest_discovery manifest::find_and_discover(
     std::optional<std::filesystem::path> const &explicit_path,
     bool nearest,
     std::optional<std::filesystem::path> const &project_dir) {

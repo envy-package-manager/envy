@@ -9,7 +9,6 @@
 #include "pkg_env.h"
 #include "pkg_key.h"
 #include "platform.h"
-#include "reexec.h"
 #include "tui.h"
 #include "util.h"
 
@@ -286,26 +285,18 @@ activation activation_compute(std::optional<std::filesystem::path> const &projec
                               bool reuse_current) {
   // A manifest that fails to load still activates its bin dir and root.
   auto const found{ manifest::find_and_discover(std::nullopt, false, project_dir) };
-  auto const resolved{ resolve_cache_root(
-      found.meta.cache_request(cli_cache_root, found.path.parent_path())) };
+  auto const resolved{ cmd_resolve("activate", found, cli_cache_root, cmd_load::PROMPT) };
 
   // Read before any package is inspected: an install finishing mid-activation then leaves
   // the recorded generation stale, and the next prompt refreshes.
   auto const anchor{ activation_anchor_read(resolved.root, found.path) };
   if (reuse_current && env_activation_current(live, anchor.root.string(), anchor.gen)) {
-    // The pinned envy still takes over, as cmd_startup_load below would make it.
-    reexec_if_needed(found.meta, resolved, found.path.parent_path());
     return { .target = live, .root = anchor.root.string(), .vars = 0 };
   }
 
   std::optional<cmd_startup> startup;
   try {
-    startup.emplace(cmd_startup_load("activate",
-                                     found.path,
-                                     cli_cache_root,
-                                     false,
-                                     std::nullopt,
-                                     cmd_load::PROMPT));
+    startup.emplace(cmd_startup_load("activate", found, resolved, cmd_load::PROMPT));
   } catch (std::exception const &e) {
     tui::warn("activate: %s; only the bin dir is active", e.what());
   }

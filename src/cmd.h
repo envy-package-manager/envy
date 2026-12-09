@@ -15,7 +15,9 @@ namespace envy {
 
 class cache;
 struct cache_root_request;
+struct cache_root_resolution;
 struct manifest;
+struct manifest_discovery;
 
 // A command's last act: become `argv` in environment `to` (`from` now). Thrown so main
 // runs it after the tui and libraries are down -- no thread races the env, no row lingers.
@@ -40,8 +42,22 @@ struct cmd_startup {
 // platforms' leaves out; PROMPT (activation) never fetches nor announces a cache tree.
 enum class cmd_load { QUERY, MUTATE, PROMPT };
 
-// Anchor precedence: manifest_path, then project_dir (the global --project, which a bin
-// dir's launcher injects so its own project outranks the caller's CWD), then the CWD.
+// A found manifest's cache root, resolved once per run: MUTATE first refuses a host
+// '@envy platforms' leaves out, then a pinned envy takes over (throws reexec_request).
+cache_root_resolution cmd_resolve(
+    std::string_view cmd_name,
+    manifest_discovery const &found,
+    std::optional<std::filesystem::path> const &cli_cache_root,
+    cmd_load load);
+
+// Deploys into `resolved`, then loads `found` against that cache.
+cmd_startup cmd_startup_load(std::string_view cmd_name,
+                             manifest_discovery const &found,
+                             cache_root_resolution const &resolved,
+                             cmd_load load);
+
+// Finds, resolves and loads. Anchor precedence: manifest_path, then project_dir (the
+// global --project a launcher injects to outrank the caller's CWD), then the CWD.
 cmd_startup cmd_startup_load(std::string_view cmd_name,
                              std::optional<std::filesystem::path> const &manifest_path,
                              std::optional<std::filesystem::path> const &cli_cache_root,

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from . import test_config
 from .env import EnvyTestCase
 from .test_export_import import create_test_archive
+from .trace_parser import TraceParser
 
 HOST = test_config.HOST_PLATFORMS
 LOCAL = Path("out", ".envy")  # every scene project's cache-local tree
@@ -147,6 +148,20 @@ class TestDeployTarget(EnvyTestCase):
 
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertUntouched(s, s.q)
+        self.assertTrue(self._deployed(s.p / LOCAL))
+
+    def test_activate_resolves_its_project_once(self):
+        """It resolved, then cmd_startup_load re-read and re-resolved: two answers a
+        concurrent `cache --local` could split."""
+        s = self._scene()
+        trace = s.outside / "trace.jsonl"
+
+        r = self._envy(s, f"--trace=file:{trace}", "--project", s.p, "activate", "bash",
+                       cwd=s.outside)
+
+        self.assertEqual(0, r.returncode, r.stderr)
+        events = [e for e in TraceParser(trace).parse() if e.event == "manifest_resolved"]
+        self.assertEqual(1, len(events), [e.raw for e in events])
         self.assertTrue(self._deployed(s.p / LOCAL))
 
     def test_import_of_an_archive_deploys_into_the_manifest_it_names(self):
