@@ -43,7 +43,6 @@ shell_env_t bin_dir_env(fs::path const &start_dir,
   auto const resolved{ resolve_cache_root(
       meta.cache_request(cli_cache_root, manifest_path.parent_path())) };
   reexec_if_needed(meta, resolved, manifest_path.parent_path());
-  self_deploy::ensure(resolved.root, resolved.mode);
 
   if (!meta.bin) {
     throw_runtime_error({ "run: manifest has no @envy bin directive: ", manifest_path });
@@ -54,6 +53,7 @@ shell_env_t bin_dir_env(fs::path const &start_dir,
     throw_runtime_error({ "run: bin directory does not exist: ", bin_dir_raw });
   }
   auto const bin_dir{ fs::canonical(bin_dir_raw) };
+  self_deploy::ensure(resolved.root, resolved.mode);
 
   shell_env_t out{ live };
   env_ops_apply(out,

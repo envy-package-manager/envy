@@ -121,7 +121,7 @@ envy state clean              # everything
 
 **cmd sessions** — `tools\envy activate cmd` / `deactivate cmd` change the calling cmd session in place; exit status is the activation's. No prompt hook: re-run after an install. A value holding a line break, or a line past 8191 characters, is refused.
 
-**`envy shell <shell>`** — Print the `source` line to add to your shell profile for automatic PATH management. Supported shells: `bash`, `zsh`, `fish`, `powershell`. Hook files live under the user-wide cache and are created during self-deploy, which this command runs into the project's cache (the user-wide one outside a project). Warns only under `--cache-root`/`ENVY_CACHE_ROOT`, and reports plainly that a project-local cache never populates hooks. Names a stale project-local `shell/` an older envy left behind. See `docs/shell-integration.md` for details.
+**`envy shell <shell>`** — Print the `source` line to add to your shell profile for automatic PATH management. Supported shells: `bash`, `zsh`, `fish`, `powershell`. Self-deploys into the user-wide cache, which writes the hook files, unless the project is on a local cache. Warns only under `--cache-root`/`ENVY_CACHE_ROOT`, and reports plainly that a project-local cache never populates hooks. Names a stale project-local `shell/` an older envy left behind. See `docs/shell-integration.md` for details.
 
 ### Utilities
 

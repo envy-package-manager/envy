@@ -39,9 +39,7 @@ def parse_report(stdout: str) -> tuple[str, dict[str, list[tuple[str, str]]], st
 class TestCacheUsage(EnvyTestCase):
     """'envy cache' reports the cache location and per-entry sizes."""
 
-    # `cache` self-deploys the (sanitizer-instrumented) binary into the scratch cache
-    # root, which is a large copy.
-    envy_watchdog_timeout = 60
+    envy_watchdog_timeout = 60  # `cache` self-deploys the sanitized binary: a large copy
 
     def setUp(self):
         super().setUp()

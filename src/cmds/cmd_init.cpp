@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -357,7 +356,7 @@ void cmd_init::execute() {
                           platform::get_default_cache_root_env_vars(),
                           " unset or relative" });
   }
-  auto const c{ self_deploy::ensure(*root, cache_mode::SHARED) };  // where types go
+  self_deploy::ensure(*root, cache_mode::SHARED);  // binary and the types .luarc names
   std::error_code ec;
 
   if (!fs::exists(cfg_.project_dir)) {
@@ -385,7 +384,6 @@ void cmd_init::execute() {
     tui::info("Created %s", bootstrap_script_path(bin_dir, plat).string().c_str());
   }
 
-  extract_lua_ls_types(c->root());
   write_luarc(cfg_.project_dir, envy_meta{});
   ensure_gitignore_entries(cfg_.project_dir);
   // Last: a failed init leaves no envy.lua for the one-shot check to refuse a rerun on.

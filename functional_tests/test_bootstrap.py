@@ -972,10 +972,8 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertFalse((self._sandbox_user_wide_root() / "envy" / version).exists())
 
     def test_a_cold_bootstrap_keeps_the_hook_restart_notice(self) -> None:
-        """The pass leaves hooks to the command, which tells the user to restart.
-
-        One that resolves the project's cache: a manifest-free `version` deploys nowhere.
-        """
+        """The pass leaves hooks to a cache-resolving command (not `version`), which says
+        restart."""
         script = self._shared_project("hooks", test_config.get_envy_version())
         hook = self._sandbox_user_wide_root() / "shell" / "hook.zsh"
         hook.parent.mkdir(parents=True)

@@ -1,6 +1,5 @@
 ---@meta
 -- lua_ls type definitions for envy
--- Generated for envy @@ENVY_VERSION@@
 
 --------------------------------------------------------------------------------
 -- Platform Constants

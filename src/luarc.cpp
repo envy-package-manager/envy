@@ -3,7 +3,6 @@
 #include "cache.h"
 
 #include "embedded_init_resources.h"
-#include "envy_release.h"
 #include "semver.h"
 #include "tui.h"
 #include "util.h"
@@ -65,13 +64,6 @@ void replace_all(std::string &s, std::string_view from, std::string_view to) {
     s.replace(pos, from.length(), to);
     pos += to.length();
   }
-}
-
-std::string stamp_placeholders(std::string_view content, std::string_view download_url) {
-  std::string result{ content };
-  replace_all(result, "@@ENVY_VERSION@@", ENVY_VERSION_STR);
-  replace_all(result, "@@DOWNLOAD_URL@@", download_url);
-  return result;
 }
 
 // Check if a path ends with /envy/<valid-semver>
@@ -177,27 +169,6 @@ void update_luarc_types_path(fs::path const &project_dir, envy_meta const &meta)
 
   util_write_file(luarc_path, *result);
   tui::info("Updated .luarc.json types paths");
-}
-
-fs::path extract_lua_ls_types(fs::path const &cache_root) {
-  fs::path const types_dir{ cache_root / "envy" / ENVY_VERSION_STR };
-  fs::path const types_path{ types_dir / "envy.lua" };
-
-  if (fs::exists(types_path)) { return types_dir; }
-
-  std::error_code ec;
-  fs::create_directories(types_dir, ec);
-  if (ec) {
-    throw_runtime_error(
-        { "init: failed to create types directory ", types_dir, ": ", ec.message() });
-  }
-
-  auto const types{ stamp_placeholders(util_unpack_resource(embedded::kTypeDefinitions),
-                                       kEnvyReleaseDownloadUrl) };
-  util_write_file(types_path, types);
-
-  tui::info("Extracted type definitions to %s", types_path.string().c_str());
-  return types_dir;
 }
 
 void write_luarc(fs::path const &project_dir, envy_meta const &meta) {

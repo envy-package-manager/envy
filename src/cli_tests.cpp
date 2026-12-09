@@ -998,35 +998,34 @@ TEST_CASE("cli_parse: global --project") {
   }
 
   SUBCASE("reaches every manifest-loading command") {
-    auto const anchor_of{
-      [](std::vector<std::string> args) -> std::optional<std::filesystem::path> {
-        auto argv{ make_argv(args) };
-        auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
-        REQUIRE(parsed.cmd_cfg.has_value());
-        return envy::visit(
-            [](auto const &c) -> std::optional<std::filesystem::path> {
-              using T = std::decay_t<decltype(c)>;
-              if constexpr (std::derived_from<T, envy::cmd_project_anchor>) {
-                return c.project_dir;
-              } else {
-                return std::nullopt;
-              }
-            },
-            *parsed.cmd_cfg);
-      }
-    };
+    auto const anchored{ [](std::vector<std::string> args) {
+      auto argv{ make_argv(args) };
+      auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
+      REQUIRE(parsed.cmd_cfg.has_value());
+      return envy::visit(
+          [](auto const &c) {
+            if constexpr (std::derived_from<std::decay_t<decltype(c)>,
+                                            envy::cmd_project_anchor>) {
+              return c.project_dir.has_value();
+            } else {
+              return false;
+            }
+          },
+          *parsed.cmd_cfg);
+    } };
 
-    CHECK(anchor_of({ "envy", "--project", ".", "install" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "install", "--sync-only" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "package", "a.b@v1" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "export" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "import", "--dir", "." }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "cache" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "use", "1.2.3" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "vendor", "--all" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "run", "ls" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "state" }).has_value());
-    CHECK(anchor_of({ "envy", "--project", ".", "state", "clean" }).has_value());
+    CHECK(anchored({ "envy", "--project", ".", "install" }));
+    CHECK(anchored({ "envy", "--project", ".", "install", "--sync-only" }));
+    CHECK(anchored({ "envy", "--project", ".", "package", "a.b@v1" }));
+    CHECK(anchored({ "envy", "--project", ".", "export" }));
+    CHECK(anchored({ "envy", "--project", ".", "import", "--dir", "." }));
+    CHECK(anchored({ "envy", "--project", ".", "cache" }));
+    CHECK(anchored({ "envy", "--project", ".", "use", "1.2.3" }));
+    CHECK(anchored({ "envy", "--project", ".", "vendor", "--all" }));
+    CHECK(anchored({ "envy", "--project", ".", "run", "ls" }));
+    CHECK(anchored({ "envy", "--project", ".", "state" }));
+    CHECK(anchored({ "envy", "--project", ".", "state", "clean" }));
+    CHECK_FALSE(anchored({ "envy", "--project", ".", "hash", "a" }));  // loads no manifest
   }
 
   SUBCASE("a repeat wins, so an injected anchor can be overridden") {

@@ -7,8 +7,10 @@
 #include "util.h"
 #include "version.h"
 
+#include <exception>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -86,8 +88,8 @@ bool copy_binary(path const &src, path const &dst) {
 bool deploy(cache &c) {
   auto result{ c.ensure_envy(ENVY_VERSION_STR) };
   if (!result.already_cached) {
-    if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
     util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
+    if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
   }
   update_latest_if_newer(result.envy_dir.parent_path(), ENVY_VERSION_STR);
   return true;

@@ -305,7 +305,7 @@ PACKAGES = {{}}
         self.assertNotEqual(0, result.returncode)
         self.assertIn("absolute", result.stderr)
 
-    def test_an_unusable_cache_root_is_refused_before_any_command(self):
+    def test_an_unusable_cache_root_fails_init_before_any_write(self):
         """`init` built its cache from the raw override, unvalidated."""
         (self.test_dir / "existing").mkdir()
         for i, value in enumerate(
@@ -613,12 +613,8 @@ PACKAGES = {}
     # ---- regressions -----------------------------------------------------------------
 
     def test_a_bad_directive_does_not_break_manifest_free_commands(self):
-        """`envy --version` must work inside a project it cannot parse.
-
-        A manifest-free command never reads the manifest. When main() resolved a deploy
-        root for every command, a single stale directive anywhere above the cwd failed
-        commands that had nothing to do with it -- the state migrating off cache-posix leaves.
-        """
+        """`envy --version` works inside a project it cannot parse: it never reads the
+        manifest, so a stale directive (cache-posix, say) can't fail it."""
         self.create_manifest('-- @envy cache-posix "/opt/whatever"\nPACKAGES = {}\n')
         sub = self.test_dir / "sub"
         sub.mkdir(exist_ok=True)

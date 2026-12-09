@@ -778,6 +778,7 @@ TEST_CASE("resolve_cache_root: override outranks every project tier") {
                           .manifest_dir = kAbsRoot / "repo" };
   auto const r{ envy::resolve_cache_root(req) };
   CHECK(r.root == kAbsRoot / "cli" / "override");
+  CHECK(r.mode == cache_mode::SHARED);  // a local-cache project's override still gets hooks
   CHECK(r.tier == cache_root_tier::CLI_OVERRIDE);
 }
 

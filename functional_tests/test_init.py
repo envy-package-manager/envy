@@ -437,7 +437,7 @@ class TestEnvyInit(EnvyTestCase):
 
 
 class TestSelfDeployment(EnvyTestCase):
-    """Test envy self-deployment on startup."""
+    """Self-deployment into the cache a command resolves."""
 
     def setUp(self) -> None:
         self._temp_dir = self.make_temp_dir("_temp_dir")
@@ -460,8 +460,7 @@ class TestSelfDeployment(EnvyTestCase):
 
     def _run_envy_with_self_deploy(self) -> subprocess.CompletedProcess[str]:
         """Run an envy command that triggers self-deployment."""
-        # Only commands that call cache::ensure() trigger self-deployment
-        # init is a good choice as it requires cache but not manifest
+        # init deploys into the user-wide tree without needing a manifest
         return self._run_envy("init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS)
 
     def test_self_deploy_creates_binary_in_cache(self) -> None:

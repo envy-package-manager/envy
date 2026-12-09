@@ -1,6 +1,7 @@
 """Shared configuration for functional tests."""
 
 import atexit
+import functools
 import os
 import select
 import shlex
@@ -478,6 +479,7 @@ def seed_cached_envy(cache_root: Path, version: str) -> Path:
     return binary
 
 
+@functools.cache  # the binary can't change mid-run
 def get_envy_version() -> str:
     """The version baked into the built envy."""
     result = run(

@@ -139,8 +139,8 @@ void cache_announce_root_once(cache_root_resolution const &resolved,
   // naming it told users nothing actionable and read as a warning about normal operation.
   if (resolved.mode != cache_mode::LOCAL) { return; }
 
-  // Keyed on packages/, not the root, which self-deploy creates first. The first entry
-  // makes packages/, so a teardown or mode switch brings the notice back when it helps.
+  // Keyed on packages/, not the root: self-deploy makes the root before any package lands.
+  // A teardown or mode switch drops packages/, so the notice comes back when it helps.
   if (std::filesystem::exists(resolved.root / "packages")) { return; }
 
   // tui::info, not print_stdout: log lines go to stderr (see the drain in tui.cpp), which
@@ -217,7 +217,7 @@ path root_in_mode(path const &local_tree, cache_mode mode) {
 }
 
 // Absolute with no '..': envy collapses '..' as text, the launchers let the OS walk it.
-// SHARED always, so no caller pairs it with another mode.
+// SHARED always: an override is the user's own tree, so it gets the hooks.
 std::optional<cache_root_resolution> override_resolution(cache_root_request const &req) {
   if (!req.cli_override) { return std::nullopt; }
   auto const &root{ *req.cli_override };

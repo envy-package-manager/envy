@@ -94,6 +94,9 @@ void cmd_cache::set_mode(envy_meta const &meta,
         { "cache: no envy.lua found, so there is no project to record a cache mode for" });
   }
   meta.require_host("cache");
+  auto const ovr{ cli_cache_root_ ? std::optional{ resolve_cache_root(
+                                        { .cli_override = cli_cache_root_ }) }
+                                  : std::nullopt };  // a bad one fails before the write
 
   auto const state{ resolve_state_dir(meta.state_dir, manifest_dir) };
 
@@ -130,7 +133,7 @@ void cmd_cache::set_mode(envy_meta const &meta,
   }
 
   auto const after{ resolve_cache_root(meta.cache_request(std::nullopt, manifest_dir)) };
-  auto const next{ resolve_cache_root(meta.cache_request(cli_cache_root_, manifest_dir)) };
+  auto const &next{ ovr ? *ovr : after };
   self_deploy::ensure(next.root, next.mode);  // the tree the next command resolves
   tui::print_stdout("Cache: %s  (%s)\n",
                     after.root.string().c_str(),

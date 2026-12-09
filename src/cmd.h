@@ -14,6 +14,7 @@
 namespace envy {
 
 class cache;
+struct cache_root_request;
 struct manifest;
 
 // A command's last act: become `argv` in environment `to` (`from` now). Thrown so main
@@ -47,6 +48,12 @@ cmd_startup cmd_startup_load(std::string_view cmd_name,
                              bool subproject,
                              std::optional<std::filesystem::path> const &project_dir,
                              cmd_load load);
+
+// For a command that needs no project: the override alone, else the cache of the project
+// at manifest_path or found from project_dir, else the user-wide one.
+cache_root_request cmd_cache_request(std::optional<std::filesystem::path> const &cli_cache_root,
+                                     std::optional<std::filesystem::path> const &project_dir,
+                                     std::optional<std::filesystem::path> const &manifest_path);
 
 // --subproject means "the manifest nearest to where I stand", so it anchors on the CWD
 // even under an injected --project -- a launcher's bin dir is the wrong "here".

@@ -23,7 +23,7 @@ The version is the *only* project value a script carries. The mirror and the sum
 
 **Fast path:** If envy is cached, the bootstrap adds ~0ms overhead—it's just `exec`.
 
-**Self-deployment:** Envy handles its own cache installation. The bootstrap script execs a cached binary; a fresh download first installs itself (`cache --self-deploy`), its temp dir is deleted, and the cache copy runs. See `docs/cache.md` for when a download runs from temp instead. Once a command resolves its cache, envy checks whether it is deployed there; if not, it copies itself there and extracts types alongside. This keeps bootstrap scripts simple (no `mkdir`, no knowledge of cache internals) and makes envy the single source of truth for cache structure. A binary borrowed from the user-wide tree is copied into the project's own on the same pass, so the local tree ends up self-contained either way.
+**Self-deployment:** Envy handles its own cache installation. The bootstrap script execs a cached binary; a fresh download first installs itself (`cache --self-deploy`), its temp dir is deleted, and the cache copy runs. See `docs/cache.md` for when a download runs from temp instead. A command that resolves a cache checks for this envy there; if missing, it copies itself in and extracts types alongside. This keeps bootstrap scripts simple (no `mkdir`, no knowledge of cache internals) and makes envy the single source of truth for cache structure. A binary borrowed from the user-wide tree is copied into the project's own on the same pass, so the local tree ends up self-contained either way.
 
 **Concurrent installation:** Multiple envy instances may attempt self-deployment simultaneously (e.g., parallel CI jobs, multiple terminals). Envy uses the same cache locking strategy as spec and package installation: acquire exclusive lock on `$CACHE/locks/envy.$VERSION.lock`, check if already deployed (another process may have finished), deploy if still missing, release lock. Lock-free fast path: if `$CACHE/envy/$VERSION/envy` exists, skip locking entirely.
 
@@ -184,7 +184,7 @@ cache cost nothing when the user already has that version.
 
 Every tier resolves to an absolute, normalized path. `cache-local` and `state-dir` anchor to the **manifest's directory**, never the cwd, so one manifest names one tree from every working directory—otherwise each subdirectory would refetch the whole package set into a tree of its own, and the relative root would leak into `envy product` output and into phase `stage_dir`/`install_dir`.
 
-**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected, not absolutized—envy would anchor it to its cwd while the launchers took it verbatim; a `..` is rejected, not collapsed—envy collapses text, the OS walks missing and symlinked directories. Either fails before any command runs.
+**No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected, not absolutized—envy would anchor it to its cwd while the launchers took it verbatim; a `..` is rejected, not collapsed—envy collapses text, the OS walks missing and symlinked directories. Either fails any command that resolves a cache, before it writes.
 
 **Overriding per project.** `envy cache --local` / `--shared` records the choice as a zero-byte marker under the state dir. Existence is the whole signal—no contents to read, so `[[ -f ]]`, `if exist` and `fs::exists` cannot disagree over CRLF, trailing whitespace or an empty file. A marker exists only when the effective mode *differs* from what the manifest declares, so `--local` on a project that already defaults local removes both markers instead of writing a redundant one. Both markers present is an error: envy never writes that state.
 
@@ -559,7 +559,7 @@ Option B: Accept per-machine paths (simpler)
 
 ### Extraction
 
-envy binary embeds lua_ls type definitions. On any envy command:
+envy binary embeds lua_ls type definitions. When a command deploys into its cache:
 
 1. Check `$CACHE/envy/$VERSION/envy.lua` exists (types live alongside binary)
 2. If missing: write embedded types to same directory as binary
