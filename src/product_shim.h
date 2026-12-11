@@ -9,8 +9,9 @@ namespace envy {
 
 // envy's half of the Windows product shim (src/resources/product_shim.c). The shim starts
 // envy.bat with no arguments and these set, so envy.bat runs `envy --project <bin>`.
-inline constexpr char kEnvShim[]{ "ENVY_SHIM" };                 // the product
+inline constexpr char kEnvShim[]{ "ENVY_SHIM" };                 // the product, as run
 inline constexpr char kEnvShimCmdline[]{ "ENVY_SHIM_CMDLINE" };  // the shim's command line
+inline constexpr char kEnvShimCwd[]{ "ENVY_SHIM_CWD" };          // the caller's directory
 
 // `cmdline` split as the C runtime splits a Windows command line into argv. argv[0] ends
 // at the first unquoted blank and escapes nothing. After it, 2N backslashes before '"' are
@@ -27,7 +28,9 @@ std::optional<std::vector<std::string>> product_shim_argv(
     std::vector<std::string> args);
 
 // main's first act: takes the variables out of the environment, so nothing envy starts
-// sees them, and returns the argv main's stands for, if the shim started this envy.
+// sees them, and returns the argv main's stands for, if the shim started this envy. The
+// product is the shim's name as stored in the bin dir (`TOOL` runs tool.exe), and envy
+// goes back to the caller's directory: cmd can't hold a UNC one.
 std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv);
 
 }  // namespace envy

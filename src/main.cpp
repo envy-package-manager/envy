@@ -29,7 +29,14 @@ int main(int argc, char *argv[]) {
   // A product shim's envy.bat passes only --project; the rest is in the environment.
   std::vector<std::string> shim_args;
   std::vector<char *> shim_argv;
-  if (auto shim{ envy::product_shim_take(argc, argv) }) {
+  std::optional<std::vector<std::string>> shim;
+  try {  // before the tui: an argument the code page can't hold (pre-1903) throws here
+    shim = envy::product_shim_take(argc, argv);
+  } catch (std::exception const &e) {
+    std::fprintf(stderr, "error: product shim: %s\n", e.what());
+    return EXIT_FAILURE;
+  }
+  if (shim) {
     shim_args = std::move(*shim);
     for (auto &a : shim_args) { shim_argv.push_back(a.data()); }
     shim_argv.push_back(nullptr);

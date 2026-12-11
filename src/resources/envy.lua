@@ -520,10 +520,11 @@ PACKAGES = {}
 ---@type string|nil
 VENDOR_ROOT = nil
 
----Products whose bin-dir script runs `envy install` before the tool -- unless a phase,
----or a tool another listed product of this manifest started, runs it. Every name must
----be some package's product, on any platform. Root manifest only: a subproject's list
----is an error until the root's holds all of it (`envy.extend(sub.INSTALL_ON_RUN, {...})`).
+---Products whose bin-dir script runs `envy install` before the tool -- unless a phase, a
+---running install of this manifest, or a tool another listed product of it started runs
+---it. Every name must be some package's product, on any platform. Root manifest only: a
+---subproject's list is inert until the root takes all, some or none of it
+---(`envy.extend({ "gn" }, sub.INSTALL_ON_RUN)`).
 ---@type string[]|nil
 INSTALL_ON_RUN = nil
 

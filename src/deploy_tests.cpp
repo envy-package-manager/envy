@@ -78,7 +78,7 @@ TEST_CASE("deploy: the Windows shim is a PE image carrying the marker in its DOS
   CHECK(envy::bootstrap_head_is_envy_managed(shim));
   // The stamp line: schema, then a digest of product_shim.c's text (12 hex), NUL-padded.
   std::string const head{ "\n# envy-managed schema \"" +
-                          std::to_string(envy::kProductScriptVersion) + "\" source \"" };
+                          std::to_string(envy::kProductShimVersion) + "\" source \"" };
   REQUIRE(shim.compare(2, head.size(), head) == 0);
   std::string_view const digest{ std::string_view{ shim }.substr(2 + head.size(), 12) };
   CHECK(std::ranges::all_of(digest, [](char c) {
@@ -114,6 +114,9 @@ TEST_CASE("deploy: a shim with the current stamp is current, whatever MSVC built
   older[0x30] = older[0x30] == 'a' ? 'b' : 'a';
   CHECK_FALSE(envy::deploy_shim_current(older, shim));
   CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x3B), shim));  // truncated
+  // Its stamp intact, its body cut short: a checkout or copy that stopped partway.
+  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, shim.size() - 0x100), shim));
+  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x40), shim));
   CHECK_FALSE(envy::deploy_shim_current("", shim));
   CHECK_FALSE(envy::deploy_shim_current("#!/bin/sh\n# envy-managed schema \"8\"\n", shim));
 }

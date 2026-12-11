@@ -19,6 +19,10 @@ struct product_info;
 // ENVY_PROJECT_ROOT and activation; 4 strict bash; 3 prefixed ENVY_.
 inline constexpr int kProductScriptVersion = 8;
 
+// The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
+// script's bump leaves Windows bin dirs alone. Bump it to restamp shims of one source.
+inline constexpr int kProductShimVersion = 8;
+
 // The file install writes for `product_name`: a bash script on POSIX, the shim's bytes
 // (the same for every product) on Windows.
 std::string deploy_stamp_product_script(std::string_view product_name,

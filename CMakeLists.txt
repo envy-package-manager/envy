@@ -155,12 +155,17 @@ endif()
 include(cmake/Dependencies.cmake)
 include(cmake/EmbedResource.cmake)
 
-# Extract product script version from deploy.h (single source of truth)
-file(STRINGS src/deploy.h _prod_script_ver_line REGEX "kProductScriptVersion = [0-9]+")
-if(NOT _prod_script_ver_line)
-    message(FATAL_ERROR "Failed to extract kProductScriptVersion from src/deploy.h")
-endif()
-string(REGEX MATCH "[0-9]+" ENVY_PRODUCT_SCRIPT_VERSION "${_prod_script_ver_line}")
+# Product script and shim versions from deploy.h (single source of truth)
+foreach(_ver kProductScriptVersion kProductShimVersion)
+    file(STRINGS src/deploy.h _ver_line REGEX "${_ver} = [0-9]+")
+    if(NOT _ver_line)
+        message(FATAL_ERROR "Failed to extract ${_ver} from src/deploy.h")
+    endif()
+    string(REGEX MATCH "[0-9]+" ${_ver} "${_ver_line}")
+endforeach()
+set(ENVY_PRODUCT_SCRIPT_VERSION ${kProductScriptVersion})
+set(ENVY_PRODUCT_SHIM_VERSION ${kProductShimVersion})
+unset(_ver_line)
 
 # The version above is read at configure time and stamped into the embedded script, while the
 # C++ that compares against it reads the header directly. Without this, bumping the constant
@@ -190,21 +195,27 @@ embed_resources(envy_embedded_resources
 )
 
 # Windows product shim (src/resources/product_shim.c): install copies it to bin\<name>.exe
-# from any host. x64 MSVC builds it; every other toolchain embeds the committed copy,
-# src/resources/product_shim.exe, so both check that copy against the source (see
-# cmake/scripts/stamp_product_shim.py). Either way envy embeds out/build/product_shim.exe.
-# Fixed flags, not a target's: no build type, LTO or compiler launcher may change the bytes.
+# from any host. Every build embeds the committed copy, src/resources/product_shim.exe, once
+# cmake/scripts/stamp_product_shim.py finds it stamped for this source and schema: one
+# release, one shim. x64 MSVC also rebuilds it, failing when the rebuild is larger; either
+# failure's fix is copying out/build/product_shim.built.exe over the committed copy.
+# Fixed flags, not a target's: no build type, LTO, compiler launcher, or CL/LINK variable
+# may change the bytes.
 set(ENVY_PRODUCT_SHIM_COMMITTED "${PROJECT_SOURCE_DIR}/src/resources/product_shim.exe")
 set(ENVY_PRODUCT_SHIM "${CMAKE_CURRENT_BINARY_DIR}/product_shim.exe")
 set(_shim_src "${PROJECT_SOURCE_DIR}/src/resources/product_shim.c")
 set(_shim_stamp "${PROJECT_SOURCE_DIR}/cmake/scripts/stamp_product_shim.py")
-if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+set(_shim_args --schema "${ENVY_PRODUCT_SHIM_VERSION}" --source "${_shim_src}"
+    --committed "${ENVY_PRODUCT_SHIM_COMMITTED}")
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     set(_shim_obj "${CMAKE_CURRENT_BINARY_DIR}/product_shim.obj")
     set(_shim_linked "${CMAKE_CURRENT_BINARY_DIR}/product_shim.linked.exe")
+    set(_shim_env "${CMAKE_COMMAND}" -E env --unset=CL --unset=_CL_ --unset=LINK
+        --unset=_LINK_)
     add_custom_command(
         OUTPUT "${_shim_obj}"
         # No CRT: /Zl names no default library, /GS- wants no cookie, /Oi- no memset.
-        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /W4 /WX /O1 /Os /GS- /Zl /Oi-
+        COMMAND ${_shim_env} "${CMAKE_C_COMPILER}" /nologo /c /W4 /WX /O1 /Os /GS- /Zl /Oi-
             "/Fo${_shim_obj}" "${_shim_src}"
         DEPENDS "${_shim_src}"
         COMMENT "Compiling the Windows product shim"
@@ -215,7 +226,7 @@ if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
         # .rdata and .pdata fold into .text (MSVC can't merge .idata); x64 code needs no
         # relocations. The last two flags, undocumented, drop the Rich header and the
         # POGO debug entry: neither a timestamp nor the toolset's version reach the bytes.
-        COMMAND "${CMAKE_LINKER}" /nologo /WX /NODEFAULTLIB /ENTRY:shim_main
+        COMMAND ${_shim_env} "${CMAKE_LINKER}" /nologo /WX /NODEFAULTLIB /ENTRY:shim_main
             /SUBSYSTEM:CONSOLE /MERGE:.rdata=.text /MERGE:.pdata=.text /MANIFEST:NO
             /DEBUG:NONE /GUARD:NO /CETCOMPAT:NO /OPT:REF /OPT:ICF /INCREMENTAL:NO
             /EMITTOOLVERSIONINFO:NO /EMITPOGOPHASEINFO
@@ -226,10 +237,10 @@ if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     )
     add_custom_command(
         OUTPUT "${ENVY_PRODUCT_SHIM}"
-        COMMAND "${Python3_EXECUTABLE}" "${_shim_stamp}" stamp
-            "${_shim_linked}" "${ENVY_PRODUCT_SHIM}"
-            --schema "${ENVY_PRODUCT_SCRIPT_VERSION}" --source "${_shim_src}"
-            --committed "${ENVY_PRODUCT_SHIM_COMMITTED}"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/product_shim.built.exe"
+        COMMAND "${Python3_EXECUTABLE}" "${_shim_stamp}" stamp "${_shim_linked}"
+            "${CMAKE_CURRENT_BINARY_DIR}/product_shim.built.exe" "${ENVY_PRODUCT_SHIM}"
+            ${_shim_args}
         DEPENDS "${_shim_linked}" "${_shim_src}" "${_shim_stamp}"
                 "${ENVY_PRODUCT_SHIM_COMMITTED}"
         COMMENT "Stamping the Windows product shim"
@@ -237,12 +248,12 @@ if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     )
     unset(_shim_obj)
     unset(_shim_linked)
+    unset(_shim_env)
 else()
     add_custom_command(
         OUTPUT "${ENVY_PRODUCT_SHIM}"
         COMMAND "${Python3_EXECUTABLE}" "${_shim_stamp}" check "${ENVY_PRODUCT_SHIM}"
-            --schema "${ENVY_PRODUCT_SCRIPT_VERSION}" --source "${_shim_src}"
-            --committed "${ENVY_PRODUCT_SHIM_COMMITTED}"
+            ${_shim_args}
         DEPENDS "${_shim_src}" "${_shim_stamp}" "${ENVY_PRODUCT_SHIM_COMMITTED}"
         COMMENT "Checking the committed Windows product shim"
         VERBATIM
@@ -250,6 +261,7 @@ else()
 endif()
 unset(_shim_src)
 unset(_shim_stamp)
+unset(_shim_args)
 # Its own pack: the text resources' NORMALIZE_EOL and DEFINES would corrupt a binary.
 embed_resources(envy_embedded_shim
     OUTPUT embedded_shim.h

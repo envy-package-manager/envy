@@ -90,7 +90,18 @@ void env_var_unset(char const *name) {
   }
 }
 
-file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended) {
+file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended)
+    : impl_{ acquire(path, true, on_contended) } {}
+
+file_lock file_lock::try_acquire(std::filesystem::path const &path) {
+  file_lock lock;
+  lock.impl_ = acquire(path, false, {});
+  return lock;
+}
+
+std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
+                                                    bool wait,
+                                                    contended_cb_t const &on_contended) {
   HANDLE const h{ ::CreateFileW(path.c_str(),
                                 GENERIC_READ | GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -114,7 +125,12 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
                     MAXDWORD,
                     &probe)) {
     // A held lock is contention; a bad handle is not, and the call below reports it.
-    if (::GetLastError() == ERROR_LOCK_VIOLATION && on_contended) { on_contended(); }
+    bool const held{ ::GetLastError() == ERROR_LOCK_VIOLATION };
+    if (held && !wait) {
+      ::CloseHandle(h);
+      return nullptr;
+    }
+    if (held && on_contended) { on_contended(); }
 
     OVERLAPPED ovlp{};
     if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ovlp)) {
@@ -126,9 +142,7 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     }
   }
 
-  impl_ = std::make_unique<impl>();
-  impl_->handle = h;
-  impl_->lock_path = path;
+  return std::make_unique<impl>(impl{ .handle = h, .lock_path = path });
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {

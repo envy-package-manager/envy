@@ -16,17 +16,19 @@ SCRIPT = Path(__file__).parent / "stamp_product_shim.py"
 SOURCE = b"int shim_main(void) { return 0; }\n"
 LFANEW = 0x80  # past a DOS stub, where a Rich header would sit
 OPT = LFANEW + 4 + 20
+CODE = 0x200  # one section, from here to the end
 
 
-def linked(size: int = 512, code: bytes = b"\xc3") -> bytes:
+def linked(size: int = 512 + CODE, code: bytes = b"\xc3") -> bytes:
     """A PE32+ image as link.exe leaves it: a timestamp, its own linker version."""
     img = bytearray(size)
     img[:2] = b"MZ"
     struct.pack_into("<I", img, 0x3C, LFANEW)
     img[LFANEW:LFANEW + 4] = b"PE\0\0"
-    struct.pack_into("<HHI", img, LFANEW + 4, 0x8664, 1, 0x5EED5EED)
+    struct.pack_into("<HHIIIH", img, LFANEW + 4, 0x8664, 1, 0x5EED5EED, 0, 0, 240)
     struct.pack_into("<HBB", img, OPT, 0x20B, 14, 44)
-    img[OPT + 240:OPT + 240 + len(code)] = code
+    struct.pack_into("<8sIIII", img, OPT + 240, b".text", 0, 0x1000, size - CODE, CODE)
+    img[CODE:CODE + len(code)] = code
     return bytes(img)
 
 
@@ -58,7 +60,9 @@ class StampLineTest(unittest.TestCase):
         struct.pack_into("<II", debug, OPT + 112 + 6 * 8, 0x1000, 28)
         pe32 = bytearray(linked())
         struct.pack_into("<H", pe32, OPT, 0x10B)
-        for image, why in ((rich, "Rich"), (debug, "debug"), (pe32, "PE32+")):
+        cut = linked()[:-1]
+        for image, why in ((rich, "Rich"), (debug, "debug"), (pe32, "PE32+"),
+                           (cut, "cut short")):
             with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
                 sps.stamp(bytes(image), slot)
 
@@ -71,6 +75,7 @@ class ModesTest(unittest.TestCase):
         self.source = self.tmp / "product_shim.c"
         self.source.write_bytes(SOURCE)
         self.committed = self.tmp / "committed.exe"
+        self.built = self.tmp / "built.exe"
         self.out = self.tmp / "out.exe"
 
     def run_mode(self, mode: str, *paths: Path, schema: str = "8"):
@@ -82,29 +87,32 @@ class ModesTest(unittest.TestCase):
     def stamp(self, image: bytes, **kw):
         link = self.tmp / "linked.exe"
         link.write_bytes(image)
-        return self.run_mode("stamp", link, self.out, **kw)
+        return self.run_mode("stamp", link, self.built, self.out, **kw)
 
     def commit(self, image: bytes, schema: str = "8", source: bytes = SOURCE):
         self.committed.write_bytes(sps.stamp(image, sps.stamp_slot(schema, source)))
 
-    def test_another_msvcs_bytes_pass(self):
+    def test_another_msvcs_bytes_pass_and_the_committed_copy_is_embedded(self):
         self.commit(linked(code=b"\x90\xc3"))
         r = self.stamp(linked(code=b"\xc3"))
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertNotEqual(self.committed.read_bytes(), self.out.read_bytes())
-        self.assertEqual(self.committed.read_bytes()[:0x3C], self.out.read_bytes()[:0x3C])
+        self.assertEqual(self.committed.read_bytes(), self.out.read_bytes())
+        self.assertNotEqual(self.committed.read_bytes(), self.built.read_bytes())
+        self.assertEqual(self.committed.read_bytes()[:0x3C], self.built.read_bytes()[:0x3C])
 
     def test_a_smaller_build_passes(self):
-        self.commit(linked(1024))
-        self.assertEqual(0, self.stamp(linked(512)).returncode)
+        self.commit(linked(1024 + CODE))
+        self.assertEqual(0, self.stamp(linked(512 + CODE)).returncode)
 
     def test_growth_fails_but_leaves_the_build_to_copy(self):
-        self.commit(linked(512))
-        r = self.stamp(linked(1024))
+        self.commit(linked(512 + CODE))
+        r = self.stamp(linked(1024 + CODE))
         self.assertEqual(1, r.returncode)
-        self.assertIn("1024 bytes, more than the committed copy's 512", r.stderr)
-        self.assertIn(f"copy {self.out} over {self.committed}", r.stderr)
-        self.assertEqual(1024, self.out.stat().st_size)
+        self.assertIn(f"{1024 + CODE} bytes, more than the committed copy's {512 + CODE}",
+                      r.stderr)
+        self.assertIn(f"copy {self.built} over {self.committed}", r.stderr)
+        self.assertEqual(1024 + CODE, self.built.stat().st_size)
+        self.assertFalse(self.out.exists())
 
     def test_a_committed_copy_of_another_source_or_schema_fails(self):
         for schema, source in (("8", SOURCE + b"//\n"), ("7", SOURCE)):
@@ -112,7 +120,8 @@ class ModesTest(unittest.TestCase):
                 self.commit(linked(), schema, source)
                 r = self.stamp(linked())
                 self.assertEqual(1, r.returncode)
-                self.assertIn("is not the shim of this product_shim.c", r.stderr)
+                self.assertIn("is not the shim of product_shim.c", r.stderr)
+                self.assertIn(f"Update it: copy {self.built}", r.stderr)
 
     def test_check_passes_only_the_current_committed_copy_through(self):
         self.commit(linked())
@@ -125,6 +134,12 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(1, r.returncode)
         self.assertIn("Build envy with x64 MSVC", r.stderr)
         self.assertFalse(self.out.exists())
+
+        self.commit(linked())
+        self.committed.write_bytes(self.committed.read_bytes()[:-0x100])  # cut short
+        r = self.run_mode("check", self.out)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("product_shim.built.exe", r.stderr)
 
         self.committed.unlink()
         self.assertEqual(1, self.run_mode("check", self.out).returncode)

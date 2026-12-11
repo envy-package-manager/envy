@@ -731,7 +731,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
         The bootstrap prefers native curl.exe/tar.exe; PowerShell is only a fallback.
         Shadow `powershell`/`pwsh` with always-failing stubs earlier in PATH (a tripwire:
         any PowerShell use in the happy path would fail the operation) and assert the
-        bootstrap still downloads, extracts, and execs.
+        bootstrap still downloads, extracts, and execs. curl.exe and tar.exe come from
+        System32 by path: product shims of those names, first on PATH in an activated
+        shell, would start this launcher again.
         """
         bootstrap = self._setup_test_project("simple.lua")
 
@@ -741,6 +743,8 @@ class BootstrapIntegrationTest(EnvyTestCase):
             (sabotage / name).write_text(
                 "@echo PowerShell blocked by policy (test) 1>&2\r\n@exit /b 1\r\n"
             )
+        for name in ("curl.exe", "tar.exe"):
+            shutil.copy(test_config.product_shim(), sabotage / name)
         scrubbed_path = f"{sabotage}{os.pathsep}{os.environ.get('PATH', '')}"
 
         result = self._run_bootstrap(
@@ -754,6 +758,18 @@ class BootstrapIntegrationTest(EnvyTestCase):
             any(p.endswith(".zip") for p in self._server.request_paths),
             f"expected a .zip download request, got: {self._server.request_paths}",
         )
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
+    def test_a_launcher_started_by_its_own_launch_refuses(self) -> None:
+        """A product shim shadowing a command envy.bat runs starts envy.bat again before
+        envy: the inner one stops rather than download, and so recurse, without end."""
+        bootstrap = self._setup_test_project("simple.lua")
+        result = self._run_bootstrap(
+            bootstrap, ["version"], env_overrides={"ENVY_LAUNCHING": "1"}
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("envy.bat started itself", result.stderr)
+        self.assertEqual([], self._server.request_paths)
 
     def test_bootstrap_caches_binary(self) -> None:
         """Test that bootstrap uses cached binary when present."""

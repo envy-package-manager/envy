@@ -3,8 +3,10 @@
 // caller quotes its arguments for the C runtime, never for cmd. So the shim keeps cmd off
 // the argument path: its whole command line reaches envy through the environment.
 //
-//   ENVY_SHIM          the product: this file's name as stored, less ".exe"
+//   ENVY_SHIM          the product: this file's name as run, less ".exe" (`TOOL` may start
+//                      tool.exe; envy reads the stored spelling from the bin dir)
 //   ENVY_SHIM_CMDLINE  GetCommandLineW(), argv[0] included
+//   ENVY_SHIM_CWD      the caller's directory, which cmd drops when it is a UNC path
 //   "<system32>\cmd.exe" /d /e:on /v:off /s /c ""<bin>\envy.bat""
 //
 // envy.bat resolves and runs envy as it does for any command, passing `--project <bin>`
@@ -18,9 +20,11 @@
 #define N 32768  // the longest path or command line Windows has, terminator included
 
 // Zero-filled by the loader: no CRT to clear a stack frame, and no file bytes either.
-static WCHAR g_self[N];           // this file; then its directory
-static WCHAR g_cmd[N];            // cmd.exe's command line
-static WIN32_FIND_DATAW g_found;  // this file's stored name: `TOOL` may start tool.exe
+static WCHAR g_self[N];             // this file; then <bin>\envy.bat
+static WCHAR g_name[N];             // this file's name, less ".exe"
+static WCHAR g_cwd[N];              // the caller's directory
+static WCHAR g_sys[MAX_PATH];       // system32
+static WCHAR g_cmd[MAX_PATH + N];   // cmd.exe's command line
 static STARTUPINFOW g_si;
 static PROCESS_INFORMATION g_pi;
 
@@ -39,7 +43,7 @@ static __declspec(noreturn) void fail(void) {
   ExitProcess(1);
 }
 
-// Out of line: three inlined copies cost more than the calls.
+// Out of line: inlined copies cost more than the calls. Returns the terminator.
 static __declspec(noinline) WCHAR *put(WCHAR *d, WCHAR const *s) {
   while ((*d = *s++) != 0) { ++d; }
   return d;
@@ -47,34 +51,36 @@ static __declspec(noinline) WCHAR *put(WCHAR *d, WCHAR const *s) {
 
 __declspec(noreturn) void shim_main(void) {
   DWORD const n = GetModuleFileNameW(NULL, g_self, N);
-  if (!n || n >= N) { fail(); }
-  // The search handle dies with the process; FindClose would only add an import.
-  if (FindFirstFileW(g_self, &g_found) == INVALID_HANDLE_VALUE) { fail(); }
-
-  WCHAR *end = g_found.cFileName;
-  while (*end) { ++end; }
-  if (end - g_found.cFileName <= 4) { fail(); }
-  end[-4] = 0;  // ".exe"
-  if (!SetEnvironmentVariableW(L"ENVY_SHIM", g_found.cFileName) ||
-      !SetEnvironmentVariableW(L"ENVY_SHIM_CMDLINE", GetCommandLineW())) {
+  if (!n || n >= N - 8) { fail(); }  // room for envy.bat in place of the name
+  WCHAR *dir_end = g_self + n;      // absolute: a backslash precedes the name
+  while (dir_end[-1] != L'\\') { --dir_end; }
+  WCHAR *const name_end = put(g_name, dir_end);
+  if (name_end - g_name <= 4) { fail(); }
+  name_end[-4] = 0;  // ".exe"
+  put(dir_end, L"envy.bat");
+  DWORD const cwd = GetCurrentDirectoryW(N, g_cwd);
+  if (!cwd || cwd >= N || !SetEnvironmentVariableW(L"ENVY_SHIM", g_name) ||
+      !SetEnvironmentVariableW(L"ENVY_SHIM_CMDLINE", GetCommandLineW()) ||
+      !SetEnvironmentVariableW(L"ENVY_SHIM_CWD", g_cwd)) {
     fail();
   }
 
-  WCHAR *dir_end = g_self + n;  // absolute: a backslash precedes the name
-  while (dir_end[-1] != L'\\') { --dir_end; }
-  *dir_end = 0;
-
-  WCHAR *p = g_cmd;
-  *p++ = L'"';
-  UINT const sys = GetSystemDirectoryW(p, MAX_PATH);
+  UINT const sys = GetSystemDirectoryW(g_sys, MAX_PATH);
   if (!sys || sys >= MAX_PATH) { fail(); }
-  p = put(p + sys, L"\\cmd.exe\" /d /e:on /v:off /s /c \"\"");
-  p = put(p, g_self);
-  put(p, L"envy.bat\"\"");
+  // cmd can't run a \\?\ path, which a caller's canonicalized one may be.
+  WCHAR const *bat = g_self;
+  if (bat[0] == L'\\' && bat[1] == L'\\' && bat[2] == L'?' && bat[3] == L'\\') { bat += 4; }
+  g_cmd[0] = L'"';
+  WCHAR *p = put(g_cmd + 1, g_sys);
+  p = put(p, L"\\cmd.exe\" /d /e:on /v:off /s /c \"\"");
+  put(put(p, bat), L"\"\"");
 
   SetConsoleCtrlHandler(ignore_ctrl, TRUE);
   g_si.cb = sizeof g_si;
-  if (!CreateProcessW(NULL, g_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &g_si, &g_pi)) {
+  // cmd refuses a UNC directory, saying so on the tool's stderr: it starts in system32, and
+  // envy goes back to ENVY_SHIM_CWD.
+  WCHAR const *const dir = g_cwd[0] == L'\\' && g_cwd[1] == L'\\' ? g_sys : NULL;
+  if (!CreateProcessW(NULL, g_cmd, NULL, NULL, TRUE, 0, NULL, dir, &g_si, &g_pi)) {
     fail();
   }
   WaitForSingleObject(g_pi.hProcess, INFINITE);

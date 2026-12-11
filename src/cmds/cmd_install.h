@@ -35,11 +35,13 @@ class cmd_install : public cmd {
 };
 
 // `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command
-// itself, and what `product --run` does first for a product INSTALL_ON_RUN lists.
-// `quiet_idle` keeps cache hits at DEBUG, off a tool's stderr.
-void install_project(cmd_install::cfg const &cfg,
+// itself, and what `product --run` does first for a product INSTALL_ON_RUN lists. One
+// install of a manifest runs at a time. `for_run` is that pass: it never waits, returning
+// false while another install of `m` runs -- one whose phase may be this run's caller --
+// and a no-op stays off the tool's stderr and the project's shells.
+bool install_project(cmd_install::cfg const &cfg,
                      manifest const &m,
                      cache &c,
-                     bool quiet_idle);
+                     bool for_run);
 
 }  // namespace envy

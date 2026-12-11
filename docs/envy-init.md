@@ -238,9 +238,10 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 ```
 
 - **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.
-- **Only `envy-managed` files are deleted**; a hand-written `tool.bat` or `envy.bat` stays.
+- **Only `envy-managed` files are deleted**; a hand-written `tool.bat` stays, though `tool.exe`, a product's, runs first. A product's own names (`tool.exe`, `tool`) are envy's whatever holds them.
+- **Commit shims as binaries.** `.gitattributes` `tools/*.exe -text`; under a `*.exe` ignore rule, `!tools/*.exe`.
 - **An undeclared host changes nothing.** On an OS the directive leaves out, the commands that change the project refuse (`docs/commands.md`, Package Management).
-- **A product new to `envy.lua` needs no install.** Every command that runs phases first creates the scripts missing for its graph; `install` alone updates and prunes.
+- **A product new to `envy.lua` needs no install.** Every command that runs phases first creates the scripts missing for its graph; `install`, or a run of a product `INSTALL_ON_RUN` lists, updates and prunes.
 - **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 

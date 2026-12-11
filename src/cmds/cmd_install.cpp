@@ -72,11 +72,22 @@ void check_install_on_run(manifest const &m, std::vector<product_info> const &pr
 
 }  // namespace
 
-void install_project(cmd_install::cfg const &cfg,
+bool install_project(cmd_install::cfg const &cfg,
                      manifest const &m,
                      cache &c,
-                     bool quiet_idle) {
-  activation_refresh_guard const refresh{ c.root(), m.manifest_path };
+                     bool for_run) {
+  auto const lock{ c.lock_install(m.manifest_path, !for_run, [&] {
+    tui::info("install: waiting for another envy installing %s",
+              m.manifest_path.string().c_str());
+  }) };
+  if (!lock) {
+    tui::debug("install: another envy is installing %s; the run installs its closure only",
+               m.manifest_path.string().c_str());
+    return false;
+  }
+  // A run's packages bump the generation themselves when they do work (phase_completion).
+  std::optional<activation_refresh_guard> refresh;
+  if (!for_run) { refresh.emplace(c.root(), m.manifest_path); }
 
   fs::path const manifest_dir{ m.manifest_path.parent_path() };
   fs::path const bin_dir{ manifest_dir / *m.meta.bin };  // manifest::load requires it
@@ -95,11 +106,11 @@ void install_project(cmd_install::cfg const &cfg,
   auto const targets{ engine_resolve_targets(m.packages, cfg.queries, "install") };
   if (targets.empty() && !stamp) {  // an empty manifest's bin dir still stamps
     if (check_runs) { check_install_on_run(m, {}); }
-    return;
+    return true;
   }
 
   engine eng{ c, &m };
-  eng.set_quiet_idle_outcomes(quiet_idle);
+  eng.set_quiet_idle_outcomes(for_run);
   if (cfg.ignore_depot) { eng.set_ignore_depot(true); }
 
   if (stamp) { update_luarc_types_path(manifest_dir, m.meta); }
@@ -121,7 +132,7 @@ void install_project(cmd_install::cfg const &cfg,
     }
     if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
     finalize(whole);
-    return;
+    return true;
   }
 
   auto const host{ engine_filter_host_platform(targets) };
@@ -143,13 +154,14 @@ void install_project(cmd_install::cfg const &cfg,
   eng.run_to_completion();  // throws on failure
 
   // Activation keeps state under the top project; the report reads this host's graph.
-  if (cfg.queries.empty() && !cfg.manifest_path && !cfg.subproject) {
+  if (!for_run && cfg.queries.empty() && !cfg.manifest_path && !cfg.subproject) {
     pkg_state_report_unused(eng, m);
   }
 
   if ((stamp || check_runs) && !other.empty()) { eng.resolve_graph(other); }
   if (stamp && !other.empty()) { finalize(whole); }
   if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
+  return true;
 }
 
 }  // namespace envy

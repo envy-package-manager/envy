@@ -2380,7 +2380,8 @@ class TestDeclaredPlatforms(EnvyTestCase):
 
     def test_a_differently_cased_bat_is_still_a_windows_script(self):
         """On a case-insensitive filesystem an unchanged 'envy.BAT' keeps its case; the
-        sweep must not read it, or 'TOOL.EXE', as a POSIX file."""
+        sweep must not read it, or 'TOOL.EXE', as a POSIX file. The shim takes its
+        product's spelling: it names the product by its stored name."""
         self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
         if not (self.bin / "ENVY.BAT").exists():
             self.skipTest("case-sensitive filesystem")
@@ -2388,7 +2389,7 @@ class TestDeclaredPlatforms(EnvyTestCase):
         (self.bin / "tool.exe").rename(self.bin / "TOOL.EXE")
         run = self.sync_only(self.manifest("all"))  # read as POSIX, the prune takes them
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual(["TOOL.EXE", "envy", "envy.BAT", "tool"], self.listing())
+        self.assertEqual(["envy", "envy.BAT", "tool", "tool.exe"], self.listing())
 
     def test_deployment_off_sync_only_resolves_nothing(self):
         """Launchers and .luarc.json need no product, so an unresolvable spec can't block

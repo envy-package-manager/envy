@@ -13,11 +13,12 @@
 #include "tui.h"
 
 #include <algorithm>
-#include <array>
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace envy {
@@ -68,29 +69,92 @@ fs::path product_script_path(fs::path const &bin_dir,
 
 constexpr size_t kShimStampEnd{ 0x3C };  // e_lfanew: "MZ", then the stamp line
 
+// Names a file moved aside: still a temp name, so prune and product keys keep off it.
+std::string const kAsidePrefix{ std::string{ kUtilTempPrefix } + "old-" };
+
+// Windows refuses to replace or delete a running image, or a read-only file, but renames
+// either. Moved aside, it goes now if it can and at a later prune if not (running).
+bool move_aside(fs::path const &path) {
+  static std::atomic<std::uint64_t> s_seq{ 0 };
+  std::error_code ec;
+  if (fs::symlink_status(path, ec).type() != fs::file_type::regular) { return false; }
+  fs::path const aside{ path.parent_path() /
+                        (kAsidePrefix + std::to_string(platform::get_process_id()) + "." +
+                         std::to_string(s_seq++)) };
+  fs::rename(path, aside, ec);
+  if (ec) { return false; }
+  fs::remove(aside, ec);
+  return true;
+}
+
 // A POSIX script gets LF and +x; the shim's bytes are written as they are, unless the
-// file is that shim already (deploy_shim_current).
+// file is that shim already (deploy_shim_current). Whatever file holds the path goes.
 script_write write_product_file(fs::path const &path,
                                 std::string content,
                                 platform_id platform) {
-  if (platform != platform_id::WINDOWS) {
-    return util_write_script(path, std::move(content), platform);
+  std::error_code ec;
+  if (fs::symlink_status(path, ec).type() == fs::file_type::directory) {
+    throw_runtime_error(
+        { "deploy: ",
+          path,
+          " is a directory, but that name is a product's in the bin dir" });
   }
-  bool const current{ [&] {  // closed before the write: Windows can't replace an open file
-    std::array<char, kShimStampEnd> head{};
-    std::ifstream in{ path, std::ios::binary };
-    in.read(head.data(), head.size());
-    return deploy_shim_current({ head.data(), static_cast<size_t>(in.gcount()) }, content);
+  std::string const existing{ util_read_file_or_empty(path) };
+  auto const write{ [&] {
+    if (platform != platform_id::WINDOWS) {
+      return util_write_script(path, content, platform);
+    }
+    return deploy_shim_current(util_read_file_or_empty(path), content)
+               ? script_write::UNCHANGED
+               : util_write_if_changed(path, content, util_file_mode::DEFAULT);
+  } };
+  script_write const done{ [&] {
+    try {
+      return write();
+    } catch (std::system_error const &) {
+      if (!move_aside(path)) { throw; }
+      write();
+      return script_write::UPDATED;
+    }
   }() };
-  return current ? script_write::UNCHANGED
-                 : util_write_if_changed(path, content, util_file_mode::DEFAULT);
+  if (done == script_write::UPDATED && !existing.empty() &&
+      !bootstrap_head_is_envy_managed(existing)) {
+    tui::warn("deploy: replaced %s, which envy did not write: the name is a product's",
+              path.string().c_str());
+  }
+  return done;
+}
+
+// Every byte its headers place is in the file: not so a copy or checkout cut short.
+bool pe_whole(std::string_view img) {
+  auto const le{ [&](size_t at, size_t n) {
+    std::uint32_t v{ 0 };
+    for (size_t i{ n }; i-- > 0;) {
+      v = (v << 8) | static_cast<unsigned char>(img[at + i]);
+    }
+    return v;
+  } };
+  if (img.size() < 0x40) { return false; }
+  size_t const pe{ le(0x3C, 4) };
+  if (pe > img.size() || img.size() - pe < 24 ||
+      img.substr(pe, 4) != std::string_view{ "PE\0\0", 4 }) {
+    return false;
+  }
+  size_t const table{ pe + 24 + le(pe + 20, 2) };  // past the optional header
+  size_t const sections{ le(pe + 6, 2) };
+  if (table > img.size() || (img.size() - table) / 40 < sections) { return false; }
+  for (size_t s{ table }; s < table + 40 * sections; s += 40) {
+    if (std::uint64_t{ le(s + 20, 4) } + le(s + 16, 4) > img.size()) { return false; }
+  }
+  return true;
 }
 
 }  // namespace
 
 bool deploy_shim_current(std::string_view on_disk, std::string_view shim) {
   return shim.size() >= kShimStampEnd &&
-         on_disk.substr(0, kShimStampEnd) == shim.substr(0, kShimStampEnd);
+         on_disk.substr(0, kShimStampEnd) == shim.substr(0, kShimStampEnd) &&
+         pe_whole(on_disk);
 }
 
 std::string deploy_stamp_product_script(std::string_view product_name,
@@ -166,12 +230,53 @@ struct script_counts {
   size_t unchanged{};
 };
 
+// A product renamed by case alone: NTFS and APFS keep the old spelling, which the shim
+// takes its product from, and a case-sensitive host keeps both files. Each envy file
+// whose name differs from a product's by case alone, with that product's name.
+std::vector<std::pair<std::string, std::string>> case_renames(
+    fs::path const &bin_dir,
+    std::vector<std::string> const &names) {
+  std::vector<std::pair<std::string, std::string>> out;
+  std::error_code ec;
+  for (fs::directory_iterator it{ bin_dir, ec }, end; !ec && it != end; it.increment(ec)) {
+    std::string const have{ it->path().filename().string() };
+    if (std::ranges::find(names, have) != names.end()) { continue; }
+    auto const want{ std::ranges::find_if(names, [&](std::string const &n) {
+      return util_iequals_ascii(n, have);
+    }) };
+    if (want != names.end() && bootstrap_is_envy_managed(it->path())) {
+      out.emplace_back(have, *want);
+    }
+  }
+  return out;
+}
+
 // The bin dir is envy's: a product's script path is written whatever holds it.
 script_counts write_product_scripts(fs::path const &bin_dir,
                                     std::vector<product_info> const &products,
                                     std::vector<platform_id> const &platforms) {
   std::string const templates[]{ get_product_script_template(platform_id::POSIX),
                                  get_product_script_template(platform_id::WINDOWS) };
+  std::vector<fs::path> paths;
+  for (auto const &product : products) {
+    for (auto const plat : platforms) {
+      if (product.script && util_platform_matches_platform_id(product.platforms, plat)) {
+        paths.push_back(product_script_path(bin_dir, product.product_name, plat));
+      }
+    }
+  }
+  std::vector<std::string> names;
+  for (auto const &p : paths) { names.push_back(p.filename().string()); }
+  for (auto const &[have, want] : case_renames(bin_dir, names)) {
+    std::error_code ec;
+    fs::rename(bin_dir / have, bin_dir / want, ec);
+    tui::debug("deploy: %s -> %s%s%s",
+               have.c_str(),
+               want.c_str(),
+               ec ? ": " : "",
+               ec ? ec.message().c_str() : "");
+  }
+
   script_counts counts;
   for (auto const &product : products) {
     if (!product.script) { continue; }
@@ -240,10 +345,12 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
          it.increment(ec)) {
       std::string const name{ it->path().filename().string() };
       std::error_code type_ec;  // symlink_status: a user's link to a script is not envy's
-      if (it->symlink_status(type_ec).type() != fs::file_type::regular ||
-          name.starts_with(kUtilTempPrefix)) {
+      if (it->symlink_status(type_ec).type() != fs::file_type::regular) { continue; }
+      if (name.starts_with(kAsidePrefix)) {  // move_aside's, once nothing runs it
+        fs::remove(it->path(), type_ec);
         continue;
       }
+      if (name.starts_with(kUtilTempPrefix)) { continue; }  // another writer's, mid-write
 
       auto const ends_with{ [&](std::string_view ext) {
         return name.size() > ext.size() &&
@@ -274,6 +381,7 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
   for (auto const &f : stale) {
     std::error_code ec;
     fs::remove(f.path, ec);
+    if (ec && move_aside(f.path)) { ec.clear(); }  // running: it goes once it exits
     if (ec) {
       tui::warn("Failed to remove obsolete script %s: %s",
                 f.path.string().c_str(),

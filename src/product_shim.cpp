@@ -6,6 +6,7 @@
 #include "util.h"
 
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 namespace envy {
@@ -78,8 +79,9 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   if (!product) { return std::nullopt; }
   std::string const *const cmdline{ env_get(env, kEnvShimCmdline) };
   auto args{ cmdline ? product_shim_split(*cmdline) : std::vector<std::string>{} };
-  platform::env_var_unset(kEnvShim);
-  if (cmdline) { platform::env_var_unset(kEnvShimCmdline); }
+  for (char const *name : { kEnvShim, kEnvShimCmdline, kEnvShimCwd }) {
+    if (env_get(env, name)) { platform::env_var_unset(name); }
+  }
   if (!args.empty()) { args.erase(args.begin()); }  // the shim's own name
 
   // main's argv is the native encoding; plan_run converts it back.
@@ -87,9 +89,27 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
     return util_path_from_utf8(utf8).string();
   } };
   for (auto &a : args) { a = native(a); }
-  return product_shim_argv(std::vector<std::string>(argv, argv + argc),
-                           native(*product),
-                           std::move(args));
+  auto out{ product_shim_argv(std::vector<std::string>(argv, argv + argc),
+                              native(*product),
+                              std::move(args)) };
+  if (!out) { return out; }
+
+  // The spelling the file has, not the caller's: NTFS matched `TOOL` to tool.exe.
+  std::string const file{ (*out)[5] + ".exe" };
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it{ (*out)[2], ec }, end; !ec && it != end;
+       it.increment(ec)) {
+    std::string const stored{ it->path().filename().string() };
+    if (util_iequals_ascii(stored, file)) {
+      (*out)[5] = stored.substr(0, stored.size() - 4);
+      break;
+    }
+  }
+  if (std::string const *const cwd{ env_get(env, kEnvShimCwd) }) {
+    // Gone since: the tool runs where cmd left it, as before the shim.
+    std::filesystem::current_path(util_path_from_utf8(*cwd), ec);
+  }
+  return out;
 }
 
 }  // namespace envy

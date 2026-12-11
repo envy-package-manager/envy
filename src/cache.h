@@ -231,6 +231,12 @@ class cache : unmovable {
   // with lock held so caller can deploy.
   envy_ensure_result ensure_envy(std::string_view version);
 
+  // Held by an install of `manifest` for its run; one per manifest, whatever the cache
+  // entries. With `wait` false it never waits: empty while another install holds it.
+  platform::file_lock lock_install(path const &manifest,
+                                   bool wait,
+                                   platform::file_lock::contended_cb_t on_contended = {});
+
   // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.
   std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
 

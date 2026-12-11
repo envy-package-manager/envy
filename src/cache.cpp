@@ -646,6 +646,18 @@ cache::ensure_result cache::ensure_spec(
                       on_lock_contended);
 }
 
+platform::file_lock cache::lock_install(path const &manifest,
+                                        bool wait,
+                                        platform::file_lock::contended_cb_t on_contended) {
+  std::string const key{ util_normalized_path(util_canonical_path(manifest)) };
+  auto const digest{ blake3_hash(key.data(), key.size()) };
+  std::filesystem::create_directories(m->locks_dir());
+  path const lock{ m->locks_dir() /
+                   ("install." + util_bytes_to_hex(digest.data(), 8) + ".lock") };
+  return wait ? platform::file_lock{ lock, std::move(on_contended) }
+              : platform::file_lock::try_acquire(lock);
+}
+
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {
   path const envy_dir{ m->root_ / "envy" / std::string{ version } };
   path const binary_path{ envy_dir / platform::exe_name("envy") };

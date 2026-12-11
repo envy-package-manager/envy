@@ -48,10 +48,18 @@ class file_lock : uncopyable {
   file_lock(file_lock &&) noexcept;
   file_lock &operator=(file_lock &&) noexcept;
 
+  // Never waits: empty (false) while another holder has it.
+  static file_lock try_acquire(std::filesystem::path const &path);
+
   explicit operator bool() const;
 
  private:
   struct impl;
+  file_lock() = default;
+  // Held, or null when another holder has it and `wait` is false.
+  static std::unique_ptr<impl> acquire(std::filesystem::path const &path,
+                                       bool wait,
+                                       contended_cb_t const &on_contended);
   std::unique_ptr<impl> impl_;
 };
 

@@ -871,6 +871,16 @@ TEST_CASE("product name validation") {
   SUBCASE("a temp-file name is never swept, so it can't be a script") {
     expect_rejected(".envy-tmp-tool", "'.envy-tmp-'");
   }
+
+  SUBCASE("a script's key is one file in the bin dir, and not the launcher") {
+    expect_rejected("../envy.lua", "names a path");
+    expect_rejected("sub/tool", "names a path");
+    expect_rejected("..", "ends in '.'");
+    expect_rejected("tool.exe.", "ends in '.'");
+    expect_rejected("envy", "the launcher's name");
+    expect_rejected("ENVY", "the launcher's name");
+    expect_valid("envy-tool");
+  }
 }
 
 TEST_CASE("PRODUCTS table syntax") {

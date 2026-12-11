@@ -794,6 +794,16 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
                               "'" });
       }
     }
+    // A script's key is its file name in the bin dir: no path out of it, no name Windows
+    // folds into another ('tool.' is 'tool'), and not the launcher's.
+    if (char const *const why{
+            !script                                  ? nullptr
+            : key_str.find('/') != std::string::npos ? "names a path"
+            : key_str.ends_with('.')                 ? "ends in '.', which Windows drops"
+            : util_iequals_ascii(key_str, "envy")    ? "is the launcher's name"
+                                                     : nullptr }) {
+      throw_runtime_error({ "PRODUCTS key '", key_str, "' ", why, " in spec '", id, "'" });
+    }
     if (script && key_str.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
       throw_runtime_error({ "PRODUCTS key '",
                             key_str,

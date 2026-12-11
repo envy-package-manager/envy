@@ -139,11 +139,15 @@ class TestProductCommand(EnvyTestCase):
             "local.um@v1", products % (key, name, key, self.lua_path(self.tool_py))))
 
     def decoy(self) -> Path:
-        """A wrapper in the bin dir named like this Python: reaching it is the bug."""
+        """A wrapper in the bin dir named like this Python: reaching it is the bug. On
+        Windows, product python's shim answers to python.exe: the same name."""
         decoy = self.work / "envy-bin" / PY.name
         decoy.parent.mkdir()
-        decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
-        decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
+        if WINDOWS:
+            decoy.write_bytes(test_config.product_shim().read_bytes())
+        else:
+            decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
+            decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
         return decoy.parent
 
     # -- running ------------------------------------------------------------
@@ -167,7 +171,6 @@ class TestProductCommand(EnvyTestCase):
         argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool"))
         self.assert_tool_argv(m, argv, ["--fixed"])
 
-    @unittest.skipIf(WINDOWS, "the decoy wrapper is a POSIX script")
     def test_run_skips_the_wrapper_of_the_product_that_supplied_the_program(self):
         """`{{python3}}` renders bare; the bin dir's `python3` wrapper is not it."""
         m = self.manifest(("local.um@v1", self.bare_python()))
@@ -278,7 +281,6 @@ class TestProductCommand(EnvyTestCase):
         else:
             self.assert_tool_argv(m, out, ["", 'say "hi"'])
 
-    @unittest.skipIf(WINDOWS, "the decoy wrapper is a POSIX script")
     def test_a_command_skips_the_products_wrapper_on_path(self):
         """A bin dir already on PATH (CI adds it) holds the product's own wrapper."""
         consumer = self.consumer_spec(

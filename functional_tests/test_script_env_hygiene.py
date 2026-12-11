@@ -91,7 +91,7 @@ class TestGeneratedScriptEnvHygiene(unittest.TestCase):
     def test_windows_product_shim(self) -> None:
         source = (_RESOURCES / "product_shim.c").read_text(encoding="utf-8")
         found = set(re.findall(r'SetEnvironmentVariableW\(L"(\w+)"', source))
-        self.assertEqual({"ENVY_SHIM", "ENVY_SHIM_CMDLINE"}, found)
+        self.assertEqual({"ENVY_SHIM", "ENVY_SHIM_CMDLINE", "ENVY_SHIM_CWD"}, found)
         self.assertEqual(set(), _offenders(found))
 
     def test_the_check_can_fail(self) -> None:
