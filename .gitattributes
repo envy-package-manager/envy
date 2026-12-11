@@ -1,4 +1,6 @@
 src/resources/* eol=lf
+# The Windows product shim: install writes these bytes into bin dirs as they are.
+src/resources/product_shim.exe -text
 
 # What `envy init` writes, mirrored here byte for byte. CRLF because cmd.exe resolves
 # `goto`/`call :label` by seeking and computes those offsets as if every line ended CRLF:

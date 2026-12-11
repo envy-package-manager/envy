@@ -315,9 +315,10 @@ void env_write_process(shell_env_t const &from, shell_env_t const &to) {
 }
 
 shell_env_t const &env_pristine() {
-  static shell_env_t const pristine{ [] {  // an enclosing phase is not this run's
+  static shell_env_t const pristine{ [] {  // an enclosing phase or run is not this one's
     shell_env_t env{ env_restore(shell_getenv()) };
     env_erase(env, kEnvPhase);
+    env_erase(env, kEnvRunInstalled);
     return env;
   }() };
   return pristine;

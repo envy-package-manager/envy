@@ -1388,18 +1388,20 @@ TEST_CASE("cli_parse: cmd_install bin-dir flags") {
     auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK_FALSE(cfg->sync_only);
-    CHECK_FALSE(cfg->strict);
     CHECK_FALSE(cfg->subproject);
   }
 
-  SUBCASE("--sync-only, --strict and --subproject compose") {
-    auto const parsed{ install({ "--sync-only", "--strict", "--subproject" }) };
+  SUBCASE("--sync-only and --subproject compose") {
+    auto const parsed{ install({ "--sync-only", "--subproject" }) };
     REQUIRE(parsed.cmd_cfg.has_value());
     auto const *cfg{ std::get_if<envy::cmd_install::cfg>(&*parsed.cmd_cfg) };
     REQUIRE(cfg != nullptr);
     CHECK(cfg->sync_only);
-    CHECK(cfg->strict);
     CHECK(cfg->subproject);
+  }
+
+  SUBCASE("--strict is gone: the bin dir's product script names are envy's") {
+    CHECK_FALSE(install({ "--strict" }).cmd_cfg.has_value());
   }
 
   SUBCASE("--sync-only takes no query: only the whole graph knows what is stale") {
@@ -3278,8 +3280,6 @@ TEST_CASE("cli_parse: repeated options") {
     CHECK(accepts<envy::cmd_install::cfg>(
               { "envy", "install", "--ignore-depot", "--ignore-depot" })
               .ignore_depot);
-    CHECK(accepts<envy::cmd_install::cfg>({ "envy", "install", "--strict", "--strict" })
-              .strict);
     CHECK(parse_argv({ "envy", "--verbose", "--verbose", "version" }).verbosity ==
           envy::tui::level::TUI_DEBUG);
   }

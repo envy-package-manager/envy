@@ -472,7 +472,7 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        script = "tool.bat" if _non_host_platform() == "windows" else "tool"
+        script = "tool.exe" if _non_host_platform() == "windows" else "tool"
         self.assertTrue((bin_dir / script).exists(), "non-host product got no script")
 
 
@@ -681,7 +681,7 @@ class TestProductPlatformFilter(PlatformFilterBase):
         )
 
     def test_posix_only_product_no_bat_script(self):
-        """Product with platforms={"darwin","linux"} gets posix script but not .bat."""
+        """Product with platforms={"darwin","linux"} gets posix script but not .exe."""
         spec_path = self.write_spec("mixedplat", SPEC_MIXED_PLATFORM_PRODUCTS)
         manifest = self.create_manifest(
             f"""
@@ -695,17 +695,17 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        # posix_only: posix script YES, .bat NO
+        # posix_only: posix script YES, .exe NO
         self.assertTrue(
             (bin_dir / "posix_only").exists(), "posix_only posix script missing"
         )
         self.assertFalse(
-            (bin_dir / "posix_only.bat").exists(),
-            "posix_only should not have .bat script",
+            (bin_dir / "posix_only.exe").exists(),
+            "posix_only should not have .exe shim",
         )
 
     def test_windows_only_product_no_posix_script(self):
-        """Product with platforms={"windows"} gets .bat script but not posix."""
+        """Product with platforms={"windows"} gets .exe shim but not posix."""
         spec_path = self.write_spec("mixedplat", SPEC_MIXED_PLATFORM_PRODUCTS)
         manifest = self.create_manifest(
             f"""
@@ -719,9 +719,9 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        # win_only: .bat YES, posix script NO
+        # win_only: .exe YES, posix script NO
         self.assertTrue(
-            (bin_dir / "win_only.bat").exists(), "win_only .bat script missing"
+            (bin_dir / "win_only.exe").exists(), "win_only .exe shim missing"
         )
         self.assertFalse(
             (bin_dir / "win_only").exists(),
@@ -729,7 +729,7 @@ PACKAGES = {{
         )
 
     def test_unconstrained_product_gets_both_scripts(self):
-        """Product with no platforms field gets both posix and .bat scripts."""
+        """Product with no platforms field gets both posix and .exe scripts."""
         spec_path = self.write_spec("mixedplat", SPEC_MIXED_PLATFORM_PRODUCTS)
         manifest = self.create_manifest(
             f"""
@@ -748,11 +748,11 @@ PACKAGES = {{
             (bin_dir / "allplat").exists(), "allplat posix script missing"
         )
         self.assertTrue(
-            (bin_dir / "allplat.bat").exists(), "allplat .bat script missing"
+            (bin_dir / "allplat.exe").exists(), "allplat .exe shim missing"
         )
 
     def test_every_deployed_script_uses_its_targets_newlines(self):
-        """`.bat` is CRLF, POSIX shims are LF -- bootstrap and product shims alike.
+        """`.bat` is CRLF, POSIX scripts LF -- bootstrap and product alike; the shim bytes.
 
         The shims used to be written LF while bin/envy.bat was written CRLF. A project
         cannot fix that from `.gitattributes`, because envy overwrites bin/ after checkout,
@@ -774,7 +774,7 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         scripts = sorted(p for p in bin_dir.iterdir() if p.is_file())
         names = [p.name for p in scripts]
-        for expected in ("envy", "envy.bat", "allplat", "allplat.bat", "win_only.bat"):
+        for expected in ("envy", "envy.bat", "allplat", "allplat.exe", "win_only.exe"):
             self.assertIn(expected, names)
 
         for path in scripts:
@@ -805,7 +805,7 @@ PACKAGES = {{
 
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue((bin_dir / "posix_only").exists())
-        self.assertTrue((bin_dir / "win_only.bat").exists())
+        self.assertTrue((bin_dir / "win_only.exe").exists())
 
         # Deploy again — cleanup should NOT remove the other-platform scripts
         result = self._run_sync_only(manifest)
@@ -816,12 +816,12 @@ PACKAGES = {{
             "posix_only removed by second deploy cleanup",
         )
         self.assertFalse(
-            (bin_dir / "posix_only.bat").exists(),
-            "posix_only.bat should never exist",
+            (bin_dir / "posix_only.exe").exists(),
+            "posix_only.exe should never exist",
         )
         self.assertTrue(
-            (bin_dir / "win_only.bat").exists(),
-            "win_only.bat removed by second deploy cleanup",
+            (bin_dir / "win_only.exe").exists(),
+            "win_only.exe removed by second deploy cleanup",
         )
         self.assertFalse(
             (bin_dir / "win_only").exists(),
@@ -851,18 +851,18 @@ PACKAGES = {{
             "posix_only should not exist (disjoint platforms)",
         )
         self.assertFalse(
-            (bin_dir / "posix_only.bat").exists(),
-            "posix_only.bat should not exist (disjoint platforms)",
+            (bin_dir / "posix_only.exe").exists(),
+            "posix_only.exe should not exist (disjoint platforms)",
         )
         # win_only: package=windows ∩ product=windows = windows
         self.assertTrue(
-            (bin_dir / "win_only.bat").exists(),
-            "win_only.bat should exist (intersection = windows)",
+            (bin_dir / "win_only.exe").exists(),
+            "win_only.exe should exist (intersection = windows)",
         )
         # allplat: package=windows ∩ product=all = windows
         self.assertTrue(
-            (bin_dir / "allplat.bat").exists(),
-            "allplat.bat should exist (inherits package constraint)",
+            (bin_dir / "allplat.exe").exists(),
+            "allplat.exe should exist (inherits package constraint)",
         )
         self.assertFalse(
             (bin_dir / "allplat").exists(),

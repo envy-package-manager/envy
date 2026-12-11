@@ -520,6 +520,13 @@ PACKAGES = {}
 ---@type string|nil
 VENDOR_ROOT = nil
 
+---Products whose bin-dir script runs `envy install` before the tool -- unless a phase,
+---or a tool another listed product of this manifest started, runs it. Every name must
+---be some package's product, on any platform. Root manifest only: a subproject's list
+---is an error until the root's holds all of it (`envy.extend(sub.INSTALL_ON_RUN, {...})`).
+---@type string[]|nil
+INSTALL_ON_RUN = nil
+
 ---Bundle aliases for this file: each key is a short name `bundle = "..."` may use in
 ---this manifest's PACKAGES (or this spec's DEPENDENCIES); each value names the real
 ---bundle identity. Aliases are resolved at parse time and discarded.

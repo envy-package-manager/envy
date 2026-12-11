@@ -187,7 +187,74 @@ embed_resources(envy_embedded_resources
         type_definitions=src/resources/envy.lua
         luarc_template=src/resources/luarc_template.json
         product_script_posix=src/resources/product_script
-        product_script_windows=src/resources/product_script.bat
+)
+
+# Windows product shim (src/resources/product_shim.c): install copies it to bin\<name>.exe
+# from any host. x64 MSVC builds it; every other toolchain embeds the committed copy,
+# src/resources/product_shim.exe, so both check that copy against the source (see
+# cmake/scripts/stamp_product_shim.py). Either way envy embeds out/build/product_shim.exe.
+# Fixed flags, not a target's: no build type, LTO or compiler launcher may change the bytes.
+set(ENVY_PRODUCT_SHIM_COMMITTED "${PROJECT_SOURCE_DIR}/src/resources/product_shim.exe")
+set(ENVY_PRODUCT_SHIM "${CMAKE_CURRENT_BINARY_DIR}/product_shim.exe")
+set(_shim_src "${PROJECT_SOURCE_DIR}/src/resources/product_shim.c")
+set(_shim_stamp "${PROJECT_SOURCE_DIR}/cmake/scripts/stamp_product_shim.py")
+if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    set(_shim_obj "${CMAKE_CURRENT_BINARY_DIR}/product_shim.obj")
+    set(_shim_linked "${CMAKE_CURRENT_BINARY_DIR}/product_shim.linked.exe")
+    add_custom_command(
+        OUTPUT "${_shim_obj}"
+        # No CRT: /Zl names no default library, /GS- wants no cookie, /Oi- no memset.
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /c /W4 /WX /O1 /Os /GS- /Zl /Oi-
+            "/Fo${_shim_obj}" "${_shim_src}"
+        DEPENDS "${_shim_src}"
+        COMMENT "Compiling the Windows product shim"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${_shim_linked}"
+        # .rdata and .pdata fold into .text (MSVC can't merge .idata); x64 code needs no
+        # relocations. The last two flags, undocumented, drop the Rich header and the
+        # POGO debug entry: neither a timestamp nor the toolset's version reach the bytes.
+        COMMAND "${CMAKE_LINKER}" /nologo /WX /NODEFAULTLIB /ENTRY:shim_main
+            /SUBSYSTEM:CONSOLE /MERGE:.rdata=.text /MERGE:.pdata=.text /MANIFEST:NO
+            /DEBUG:NONE /GUARD:NO /CETCOMPAT:NO /OPT:REF /OPT:ICF /INCREMENTAL:NO
+            /EMITTOOLVERSIONINFO:NO /EMITPOGOPHASEINFO
+            "/OUT:${_shim_linked}" "${_shim_obj}" kernel32.lib
+        DEPENDS "${_shim_obj}"
+        COMMENT "Linking the Windows product shim"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${ENVY_PRODUCT_SHIM}"
+        COMMAND "${Python3_EXECUTABLE}" "${_shim_stamp}" stamp
+            "${_shim_linked}" "${ENVY_PRODUCT_SHIM}"
+            --schema "${ENVY_PRODUCT_SCRIPT_VERSION}" --source "${_shim_src}"
+            --committed "${ENVY_PRODUCT_SHIM_COMMITTED}"
+        DEPENDS "${_shim_linked}" "${_shim_src}" "${_shim_stamp}"
+                "${ENVY_PRODUCT_SHIM_COMMITTED}"
+        COMMENT "Stamping the Windows product shim"
+        VERBATIM
+    )
+    unset(_shim_obj)
+    unset(_shim_linked)
+else()
+    add_custom_command(
+        OUTPUT "${ENVY_PRODUCT_SHIM}"
+        COMMAND "${Python3_EXECUTABLE}" "${_shim_stamp}" check "${ENVY_PRODUCT_SHIM}"
+            --schema "${ENVY_PRODUCT_SCRIPT_VERSION}" --source "${_shim_src}"
+            --committed "${ENVY_PRODUCT_SHIM_COMMITTED}"
+        DEPENDS "${_shim_src}" "${_shim_stamp}" "${ENVY_PRODUCT_SHIM_COMMITTED}"
+        COMMENT "Checking the committed Windows product shim"
+        VERBATIM
+    )
+endif()
+unset(_shim_src)
+unset(_shim_stamp)
+# Its own pack: the text resources' NORMALIZE_EOL and DEFINES would corrupt a binary.
+embed_resources(envy_embedded_shim
+    OUTPUT embedded_shim.h
+    COMPRESS
+    RESOURCES product_shim=${ENVY_PRODUCT_SHIM}
 )
 
 # envy_luac compiles src/resources/lua/ to bytecode against envy's own Lua: nothing parses
@@ -318,6 +385,7 @@ set(ENVY_BASE_SOURCES
     src/lua_ctx/lua_envy_toml.cpp
     src/lua_ctx/lua_phase_context.cpp
     src/product_expand.cpp
+    src/product_shim.cpp
     src/product_util.cpp
     src/reexec.cpp
     src/self_deploy.cpp
@@ -415,7 +483,7 @@ function(configure_envy_executable TARGET_NAME)
         ${CMAKE_CURRENT_BINARY_DIR}/generated
     )
     add_dependencies(${TARGET_NAME}
-        envy_embedded_resources envy_embedded_licenses envy_embedded_lua)
+        envy_embedded_resources envy_embedded_shim envy_embedded_licenses envy_embedded_lua)
     target_compile_options(${TARGET_NAME} PRIVATE ${ENVY_COMMON_COMPILE_OPTIONS})
     set_target_properties(${TARGET_NAME} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
     target_link_libraries(${TARGET_NAME} PRIVATE envy::thirdparty)
@@ -574,6 +642,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/lua_envy_tests.cpp
     src/platform_tests.cpp
     src/product_expand_tests.cpp
+    src/product_shim_tests.cpp
     src/product_util_tests.cpp
     src/reexec_tests.cpp
     src/semver_tests.cpp
@@ -642,10 +711,14 @@ add_custom_command(
         "${PROJECT_SOURCE_DIR}/cmake/scripts/test_embed_resource.py"
     COMMAND ${Python3_EXECUTABLE}
         "${PROJECT_SOURCE_DIR}/cmake/scripts/test_shell_strictness.py"
+    COMMAND ${Python3_EXECUTABLE}
+        "${PROJECT_SOURCE_DIR}/cmake/scripts/test_stamp_product_shim.py"
     COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/script_tests.timestamp"
     DEPENDS "${PROJECT_SOURCE_DIR}/cmake/scripts/embed_resource.py"
             "${PROJECT_SOURCE_DIR}/cmake/scripts/test_embed_resource.py"
             "${PROJECT_SOURCE_DIR}/cmake/scripts/test_shell_strictness.py"
+            "${PROJECT_SOURCE_DIR}/cmake/scripts/stamp_product_shim.py"
+            "${PROJECT_SOURCE_DIR}/cmake/scripts/test_stamp_product_shim.py"
             ${_envy_shell_lint_inputs}
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     COMMENT "Running build-script tests"

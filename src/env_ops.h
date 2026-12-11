@@ -36,6 +36,9 @@ inline constexpr char kEnvStateRoot[]{ "ENVY_ACTIVATE_ROOT" };
 inline constexpr char kEnvStateSchema[]{ "1" };
 // The phase a bin-dir script runs under, for its `product --run` (pkg_env_for_phase).
 inline constexpr char kEnvPhase[]{ "ENVY_PHASE" };
+// The manifest an enclosing `product --run` installed for INSTALL_ON_RUN: a tool's own
+// call to another listed product of the project runs without installing again.
+inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 

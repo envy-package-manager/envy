@@ -861,7 +861,9 @@ TEST_CASE("product name validation") {
     expect_rejected("tool!");
   }
 
-  SUBCASE("a '.bat' name is another product's Windows script") {
+  SUBCASE("a '.exe' or '.bat' name is another product's Windows file") {
+    expect_rejected("tool.exe", "'.exe'");
+    expect_rejected("tool.EXE", "'.exe'");
     expect_rejected("tool.bat", "'.bat'");
     expect_rejected("tool.BAT", "'.bat'");
   }

@@ -3,6 +3,7 @@
 #include "cmd.h"
 #include "env_ops.h"
 #include "libgit2_util.h"
+#include "product_shim.h"
 #include "reexec.h"
 #include "shell.h"
 #include "termination.h"
@@ -14,14 +15,27 @@
 #include <cstdlib>
 #include <exception>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 int main(int argc, char *argv[]) {
   std::setlocale(LC_ALL, "");
   envy::termination_handler_install();
   envy::tui::init();
   envy::shell_init();
+
+  // A product shim's envy.bat passes only --project; the rest is in the environment.
+  std::vector<std::string> shim_args;
+  std::vector<char *> shim_argv;
+  if (auto shim{ envy::product_shim_take(argc, argv) }) {
+    shim_args = std::move(*shim);
+    for (auto &a : shim_args) { shim_argv.push_back(a.data()); }
+    shim_argv.push_back(nullptr);
+    argc = static_cast<int>(shim_args.size());
+    argv = shim_argv.data();
+  }
 
   auto args{ envy::cli_parse(argc, argv) };
   envy::tui::configure_trace_outputs(args.trace_outputs);

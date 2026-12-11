@@ -114,7 +114,8 @@ class EnvyTestCase(unittest.TestCase):
         )
 
     def assertTargetNewlines(self, path: Path):
-        """Assert a deployed script's newlines match its target: CRLF for .bat, else LF.
+        """Assert a deployed script's newlines match its target: CRLF for .bat, else LF;
+        the .exe shim byte for byte as envy embeds it, which no newline policy may touch.
 
         cmd.exe resolves `goto`/`call :label` by seeking, computing offsets as if every
         line ended CRLF, so an LF-only batch drifts a byte per line until the search walks
@@ -123,6 +124,10 @@ class EnvyTestCase(unittest.TestCase):
         which git cannot report: worktree LF against index LF is a clean-filter no-op.
         """
         raw = path.read_bytes()
+        if path.suffix.lower() == ".exe":
+            shim = test_config.product_shim().read_bytes()
+            self.assertEqual(shim, raw, f"{path.name} is not the shim")
+            return
         self.assertIn(b"\n", raw, f"{path.name} has no line endings at all")
         if path.suffix == ".bat":
             self.assertEqual(

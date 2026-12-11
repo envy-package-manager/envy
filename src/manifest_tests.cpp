@@ -2627,6 +2627,49 @@ TEST_CASE("envy.subproject refuses a subproject that assigns PROJECT_ROOT") {
   }
 }
 
+TEST_CASE("INSTALL_ON_RUN: absent is empty; a list is kept in order, once per name") {
+  CHECK(load_super("PACKAGES = {}")->install_on_run.empty());
+  CHECK(load_super("PACKAGES = {}\nINSTALL_ON_RUN = {}")->install_on_run.empty());
+  CHECK(load_super(R"(PACKAGES = {}
+                      INSTALL_ON_RUN = { "siso", "gn", "siso" })")
+            ->install_on_run == std::vector<std::string>{ "siso", "gn" });
+}
+
+TEST_CASE("INSTALL_ON_RUN: anything but a list of names is refused") {
+  for (char const *value : { R"("gn")",
+                             R"({ gn = true })",
+                             R"({ "gn", x = 1 })",
+                             R"({ "" })",
+                             R"({ 42 })",
+                             R"({ { "gn" } })" }) {
+    CAPTURE(value);
+    CHECK_THROWS_WITH(
+        load_super(std::string{ "PACKAGES = {}\nINSTALL_ON_RUN = " } + value),
+        doctest::Contains("INSTALL_ON_RUN must be a list of product names"));
+  }
+}
+
+TEST_CASE("INSTALL_ON_RUN: only the root's counts; it takes any part of a sub's") {
+  CHECK(load_super(R"(local s = envy.subproject("install_on_run")
+                      PACKAGES = {})")
+            ->install_on_run.empty());
+  CHECK(load_super(R"(local s = envy.subproject("install_on_run")
+                      INSTALL_ON_RUN = { s.INSTALL_ON_RUN[2] }
+                      PACKAGES = {})")
+            ->install_on_run == std::vector<std::string>{ "siso" });
+  CHECK(load_super(R"(INSTALL_ON_RUN = envy.subproject("install_on_run").INSTALL_ON_RUN
+                      PACKAGES = {})")
+            ->install_on_run == std::vector<std::string>{ "gn", "siso" });
+  // Merged in any order, from any number of subprojects.
+  CHECK(load_super(R"(local a = envy.subproject("install_on_run")
+                      local b = envy.subproject("install_on_run_b")
+                      INSTALL_ON_RUN = envy.extend({ "python" }, b.INSTALL_ON_RUN,
+                                                   a.INSTALL_ON_RUN)
+                      PACKAGES = {})")
+            ->install_on_run ==
+        std::vector<std::string>{ "python", "ninja", "gn", "siso" });
+}
+
 TEST_CASE("a superproject copying a subproject's globals keeps its own envy") {
   auto m{ load_super(R"(
     for k, v in pairs(envy.subproject("sub")) do _ENV[k] = v end

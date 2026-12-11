@@ -102,11 +102,11 @@ class _AnchorTestBase(EnvyTestCase):
     # -- deployed script names ----------------------------------------------
     #
     # A host-platforms manifest deploys this host's scripts only, so a test that names
-    # 'tool' finds nothing on Windows, where install writes 'tool.bat'.
+    # 'tool' finds nothing on Windows, where install writes 'tool.exe'.
 
     @staticmethod
     def product_name(name: str) -> str:
-        return f"{name}.bat" if sys.platform == "win32" else name
+        return f"{name}.exe" if sys.platform == "win32" else name
 
     @staticmethod
     def launcher_name() -> str:
@@ -306,7 +306,7 @@ class TestDeployedScripts(_AnchorTestBase):
     """The shipped launcher and product scripts, run from a foreign CWD.
 
     Both platforms: the product script and launcher differ per platform, and the .bat
-    half is only ever exercised here -- everything else about it is a string match.
+    launcher is only ever exercised here -- everything else about it is a string match.
     """
 
     def setUp(self):
@@ -596,19 +596,18 @@ class TestProductScriptFailures(_AnchorTestBase):
 
 
 class TestWindowsProductScript(_AnchorTestBase):
-    """The .bat cannot run here; assert the shape cmd.exe will be handed."""
+    """The Windows files may not run here; assert what cmd.exe and the loader get."""
 
-    def test_bat_hands_the_tool_to_its_sibling_launcher_and_writes_nothing(self):
-        """envy owns PATH, ENVY_PROJECT_ROOT and the activation; the .bat sets nothing."""
+    def test_shim_is_the_embedded_bytes_whatever_the_bin_dir(self):
+        """The shim names no product, path or project: its file name is the product."""
         p = self.project("winny", '{ tool = "W-tool" }', bin_value="build/tools",
                          platforms="all")
         run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
 
-        script = (p / "build" / "tools" / "tool.bat").read_text(encoding="utf-8")
-        self.assertNotIn("@@", script)
-        self.assertIn('\n"%~dp0envy.bat" product --run "tool" -- %*', script)
-        self.assertNotIn("set ", script.lower())
+        shim = test_config.product_shim().read_bytes()
+        self.assertEqual(shim, (p / "build" / "tools" / "tool.exe").read_bytes())
+        self.assertFalse((p / "build" / "tools" / "tool.bat").exists())
 
     def test_bat_launcher_injects_the_anchor(self):
         p = self.project("winny", '{ tool = "W-tool" }', platforms="all")
@@ -748,7 +747,7 @@ class TestBinDirRoundTrip(_AnchorTestBase):
         p = self.project("flat", '{ tool = "FLAT-tool" }', bin_value=".")
         run = self.install(p / "envy.lua", cwd=p)
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertNotIn("@@", self.product(p, "tool").read_text(encoding="utf-8"))
+        self.assertNotIn(b"@@", self.product(p, "tool").read_bytes())
 
     def test_an_ordinary_layout_is_silent(self):
         p = self.project("plain", '{ tool = "PLAIN-tool" }', bin_value="build/tools")

@@ -1,0 +1,95 @@
+#include "product_shim.h"
+
+#include "env_ops.h"
+#include "platform.h"
+#include "shell.h"
+#include "util.h"
+
+#include <filesystem>
+#include <utility>
+
+namespace envy {
+
+std::vector<std::string> product_shim_split(std::string_view cmdline) {
+  std::vector<std::string> argv;
+  auto p{ cmdline.begin() };
+  auto const end{ cmdline.end() };
+  auto const blank{ [](char c) { return c == ' ' || c == '\t'; } };
+
+  std::string arg0;  // quotes toggle and vanish; a backslash is a backslash
+  for (bool quoted{ false }; p != end && (quoted || !blank(*p)); ++p) {
+    if (*p == '"') {
+      quoted = !quoted;
+    } else {
+      arg0.push_back(*p);
+    }
+  }
+  argv.push_back(std::move(arg0));
+
+  for (;;) {
+    while (p != end && blank(*p)) { ++p; }
+    if (p == end) { return argv; }
+    std::string arg;
+    bool quoted{ false };
+    for (;;) {
+      size_t slashes{ 0 };
+      while (p != end && *p == '\\') {
+        ++p;
+        ++slashes;
+      }
+      bool literal{ true };
+      if (p != end && *p == '"') {
+        if (slashes % 2 == 0) {
+          if (quoted && p + 1 != end && p[1] == '"') {
+            ++p;  // "" in quotes: one literal '"', still quoted
+          } else {
+            literal = false;
+            quoted = !quoted;
+          }
+        }
+        slashes /= 2;
+      }
+      arg.append(slashes, '\\');
+      if (p == end || (!quoted && blank(*p))) { break; }
+      if (literal) { arg.push_back(*p); }
+      ++p;
+    }
+    argv.push_back(std::move(arg));
+  }
+}
+
+std::optional<std::vector<std::string>> product_shim_argv(
+    std::vector<std::string> const &argv,
+    std::string product,
+    std::vector<std::string> args) {
+  if (argv.size() != 3 || argv[1] != "--project" || product.empty()) {
+    return std::nullopt;
+  }
+  std::vector<std::string> out{ argv[0],   argv[1], argv[2],
+                                "product", "--run", std::move(product),
+                                "--" };
+  for (auto &a : args) { out.push_back(std::move(a)); }
+  return out;
+}
+
+std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv) {
+  shell_env_t const env{ shell_getenv() };  // UTF-8
+  std::string const *const product{ env_get(env, kEnvShim) };
+  if (!product) { return std::nullopt; }
+  std::string const *const cmdline{ env_get(env, kEnvShimCmdline) };
+  auto args{ cmdline ? product_shim_split(*cmdline) : std::vector<std::string>{} };
+  platform::env_var_unset(kEnvShim);
+  if (cmdline) { platform::env_var_unset(kEnvShimCmdline); }
+  if (!args.empty()) { args.erase(args.begin()); }  // the shim's own name
+
+  // main's argv is the native encoding; plan_run converts it back.
+  auto const native{ [](std::string const &utf8) {
+    return util_path_from_utf8(utf8).string();
+  } };
+  for (auto &a : args) { a = native(a); }
+  return product_shim_argv(std::vector<std::string>(argv, argv + argc),
+                           native(*product),
+                           std::move(args));
+}
+
+}  // namespace envy

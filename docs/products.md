@@ -16,8 +16,8 @@ PRODUCTS = {                        -- or function(options) returning the same t
 ```
 
 Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces — they become
-deployed script names, so a scripted one may neither end in `.bat` (another key's Windows script)
-nor start with `.envy-tmp-` (envy's temp files). Values are non-empty, and for a cache-managed spec must be a
+deployed script names, so a scripted one may end in neither `.exe` (another key's Windows shim)
+nor `.bat` (the script it replaced, which install prunes), nor start with `.envy-tmp-` (envy's temp files). Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
@@ -112,8 +112,8 @@ docker ps --format '{{{{.ID}}}}'
 - Only text envy runs expands. A Makefile or script calling `yarn` finds it on `PATH`, the
   bin dir's script running what `{{yarn}}` would (`docs/architecture.md`, Environment); a
   build that records where it found a program records that dir, so hand it a path product
-  (`PERL={{perl}}`). Under CMD the scripts are batch files: `call yarn`. Ninja and
-  `CreateProcess` skip `PATHEXT`, so on Windows they need `{{yarn}}`.
+  (`PERL={{perl}}`). On Windows each is a native `yarn.exe` shim: cmd needs no `call`, and
+  Ninja and `CreateProcess`, which skip `PATHEXT` but try `.exe`, find it by bare name.
 - One scope everywhere: the closure — a provider's for `PRODUCTS.command`, a phase's (its
   edges `needed_by` has reached, and everything behind them) for phase text and `ENV`.
 

@@ -234,7 +234,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 `@envy platforms` fixes a bin dir's contents: `install` writes the launcher—and, under `@envy deploy "true"`, product scripts—for each declared OS and deletes envy's own for any other, so the bin dir depends on the manifest, not the host. Without it `install` refuses to stamp; a host default would let a macOS run restamp `envy` and leave `envy.bat` stale.
 
 ```lua
--- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.bat
+-- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.exe
 ```
 
 - **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.

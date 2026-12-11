@@ -60,7 +60,8 @@ void tag_declarations(sol::table const &env, std::string const &base) {
 }
 
 // Globals read only from the root state. PACKAGES and BUNDLES are read back out of the
-// sandbox; PACKAGE_DEPOTS only accelerates, so leaving one unadopted is harmless.
+// sandbox; PACKAGE_DEPOTS only accelerates, so leaving one unadopted is harmless, and
+// INSTALL_ON_RUN is the root's to take all, some or none of.
 constexpr char const *kRootOnlyGlobals[]{ "DEFAULT_SHELL", "VENDOR_ROOT" };
 
 sol::table subproject_list(sol::state_view lua) {

@@ -390,6 +390,12 @@ def get_envy_executable() -> Path:
     return _get_executable("envy", "envy binary")
 
 
+def product_shim() -> Path:
+    """The Windows product shim the built envy embeds: x64 MSVC builds it, any other
+    toolchain copies src/resources/product_shim.exe, both beside envy."""
+    return get_envy_executable().parent / "product_shim.exe"
+
+
 def get_test_env() -> dict[str, str]:
     """Get environment variables for running tests."""
     env = os.environ.copy()

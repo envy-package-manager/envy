@@ -905,7 +905,7 @@ class TestInitPathAnchoring(EnvyTestCase):
 
         bin_dir = self.proj / "bin"
         self.assertTrue(self.bootstrap(bin_dir).exists())
-        product = bin_dir / ("tool.bat" if sys.platform == "win32" else "tool")
+        product = bin_dir / ("tool.exe" if sys.platform == "win32" else "tool")
         self.assertTrue(product.exists(), f"no product script at {product}")
         self.assertOnlyWroteUnder(before, "proj")
 

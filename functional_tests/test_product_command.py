@@ -133,9 +133,10 @@ class TestProductCommand(EnvyTestCase):
     def bare_python(self) -> Path:
         """local.um@v1: `<python name>` names this Python bare; `tool` runs tool.py by it."""
         name = PY.name
+        key = PY.stem if WINDOWS else name  # python.exe is product python's bin-dir shim
         products = '{ ["%s"] = "%s", tool = { command = { "{{%s}}", "%s", "--fixed" } } }'
         return self.write_spec("um.lua", self.user_spec(
-            "local.um@v1", products % (name, name, name, self.lua_path(self.tool_py))))
+            "local.um@v1", products % (key, name, key, self.lua_path(self.tool_py))))
 
     def decoy(self) -> Path:
         """A wrapper in the bin dir named like this Python: reaching it is the bug."""

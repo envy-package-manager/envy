@@ -4,6 +4,7 @@
 
 #include "bootstrap.h"
 #include "embedded_init_resources.h"
+#include "embedded_shim.h"
 #include "engine.h"
 #include "manifest.h"
 #include "platform.h"
@@ -12,7 +13,9 @@
 #include "tui.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,11 +26,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// The POSIX script's template, or the shim, which every Windows product shares as is.
 std::string get_product_script_template(platform_id platform) {
   switch (platform) {
     case platform_id::POSIX: return util_unpack_resource(embedded::kProductScriptPosix);
-    case platform_id::WINDOWS:
-      return util_unpack_resource(embedded::kProductScriptWindows);
+    case platform_id::WINDOWS: return util_unpack_resource(embedded::kProductShim);
     default:
       throw std::logic_error("unhandled platform_id in get_product_script_template");
   }
@@ -45,24 +48,56 @@ bool declares(std::vector<platform_id> const &platforms, platform_id plat) {
   return std::find(platforms.begin(), platforms.end(), plat) != platforms.end();
 }
 
-std::string stamp_product_script(std::string tmpl, std::string_view product_name) {
-  replace_all(tmpl, "@@PRODUCT_NAME@@", product_name);
-  return tmpl;  // LF as embedded; util_write_script owns the newline policy
+// The shim names no product: its file name does.
+std::string stamp_product_script(std::string tmpl,
+                                 std::string_view product_name,
+                                 platform_id platform) {
+  if (platform != platform_id::WINDOWS) {
+    replace_all(tmpl, "@@PRODUCT_NAME@@", product_name);
+  }
+  return tmpl;  // LF as embedded; write_product_file owns the newline policy
 }
 
 fs::path product_script_path(fs::path const &bin_dir,
                              std::string_view product_name,
                              platform_id platform) {
   return (platform == platform_id::WINDOWS)
-             ? bin_dir / (std::string(product_name) + ".bat")
+             ? bin_dir / (std::string(product_name) + ".exe")
              : bin_dir / product_name;
+}
+
+constexpr size_t kShimStampEnd{ 0x3C };  // e_lfanew: "MZ", then the stamp line
+
+// A POSIX script gets LF and +x; the shim's bytes are written as they are, unless the
+// file is that shim already (deploy_shim_current).
+script_write write_product_file(fs::path const &path,
+                                std::string content,
+                                platform_id platform) {
+  if (platform != platform_id::WINDOWS) {
+    return util_write_script(path, std::move(content), platform);
+  }
+  bool const current{ [&] {  // closed before the write: Windows can't replace an open file
+    std::array<char, kShimStampEnd> head{};
+    std::ifstream in{ path, std::ios::binary };
+    in.read(head.data(), head.size());
+    return deploy_shim_current({ head.data(), static_cast<size_t>(in.gcount()) }, content);
+  }() };
+  return current ? script_write::UNCHANGED
+                 : util_write_if_changed(path, content, util_file_mode::DEFAULT);
 }
 
 }  // namespace
 
+bool deploy_shim_current(std::string_view on_disk, std::string_view shim) {
+  return shim.size() >= kShimStampEnd &&
+         on_disk.substr(0, kShimStampEnd) == shim.substr(0, kShimStampEnd);
+}
+
 std::string deploy_stamp_product_script(std::string_view product_name,
                                         platform_id platform) {
-  return stamp_product_script(get_product_script_template(platform), product_name);
+  return stamp_product_script(get_product_script_template(platform),
+                              product_name,
+                              platform);
 }
 
 void deploy_verify_bin_dir(fs::path const &bin_dir,
@@ -131,9 +166,9 @@ struct script_counts {
   size_t unchanged{};
 };
 
+// The bin dir is envy's: a product's script path is written whatever holds it.
 script_counts write_product_scripts(fs::path const &bin_dir,
                                     std::vector<product_info> const &products,
-                                    bool strict,
                                     std::vector<platform_id> const &platforms) {
   std::string const templates[]{ get_product_script_template(platform_id::POSIX),
                                  get_product_script_template(platform_id::WINDOWS) };
@@ -146,23 +181,13 @@ script_counts write_product_scripts(fs::path const &bin_dir,
         product_script_path(bin_dir, product.product_name, plat)
       };
 
-      if (fs::exists(script_path) && !bootstrap_is_envy_managed(script_path)) {
-        if (strict) {
-          throw_runtime_error(
-              { "deploy: file '",
-                script_path,
-                "' exists but is not envy-managed. Remove manually or rename product." });
-        }
-        continue;
-      }
-
       // No `default`: -Wswitch is what makes a new script_write fail the build here
       // rather than silently trace the wrong action.
       auto const action{ [&]() -> char const * {
         std::string const &tmpl{ templates[plat == platform_id::WINDOWS] };
-        switch (util_write_script(script_path,
-                                  stamp_product_script(tmpl, product.product_name),
-                                  plat)) {
+        switch (write_product_file(script_path,
+                                   stamp_product_script(tmpl, product.product_name, plat),
+                                   plat)) {
           case script_write::UNCHANGED: ++counts.unchanged; return "unchanged";
           case script_write::CREATED:
             ++counts.created;
@@ -185,11 +210,14 @@ script_counts write_product_scripts(fs::path const &bin_dir,
   return counts;
 }
 
-// Deletes envy's scripts for undeclared platforms, launchers too, and with `prune` any no
-// product names; returns product scripts removed. Case-blind: NTFS's 'TOOL.BAT' is tool's.
+// Deletes envy's files for undeclared platforms, launchers too; with `deploy && prune`,
+// any no product names -- the .bat a Windows product had before the shim among them.
+// Returns product files removed.
+// Case-blind: NTFS's 'TOOL.EXE' is tool's.
 size_t remove_stale_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             std::vector<platform_id> const &platforms,
+                            bool deploy,
                             bool prune) {
   auto const named{ [&](std::string_view name, platform_id plat) {
     return std::ranges::any_of(products, [&](product_info const &p) {
@@ -217,14 +245,20 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
         continue;
       }
 
-      bool const bat{ name.size() > 4 &&
-                      util_iequals_ascii(std::string_view{ name }.substr(name.size() - 4),
-                                         ".bat") };
-      platform_id const plat{ bat ? platform_id::WINDOWS : platform_id::POSIX };
-      std::string const product{ bat ? name.substr(0, name.size() - 4) : name };
-      bool const launcher{ util_iequals_ascii(product, "envy") };
-      if ((!declares(platforms, plat) || (prune && !launcher && !named(product, plat))) &&
-          bootstrap_is_envy_managed(it->path())) {
+      auto const ends_with{ [&](std::string_view ext) {
+        return name.size() > ext.size() &&
+               util_iequals_ascii(
+                   std::string_view{ name }.substr(name.size() - ext.size()),
+                   ext);
+      } };
+      bool const exe{ ends_with(".exe") };
+      bool const bat{ ends_with(".bat") };  // a launcher, or a product's pre-shim script
+      platform_id const plat{ exe || bat ? platform_id::WINDOWS : platform_id::POSIX };
+      std::string const product{ exe || bat ? name.substr(0, name.size() - 4) : name };
+      bool const launcher{ !exe && util_iequals_ascii(product, "envy") };
+      bool const stale{ !declares(platforms, plat) ||
+                        (deploy && prune && !launcher && (bat || !named(product, plat))) };
+      if (stale && bootstrap_is_envy_managed(it->path())) {
         found.push_back({ it->path(), launcher ? std::string{} : product, plat });
       }
     }
@@ -292,7 +326,6 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
-                     bool strict,
                      std::filesystem::path const &manifest_path,
                      envy_meta const &meta,
                      bool prune) {
@@ -318,11 +351,11 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   }
 
   bool const deploy{ meta.deploy.value_or(false) };
-  auto const counts{ deploy ? write_product_scripts(bin_dir, products, strict, platforms)
+  auto const counts{ deploy ? write_product_scripts(bin_dir, products, platforms)
                             : script_counts{} };
-  // Deletions last, so a refusal above (a user's launcher, --strict) deletes nothing.
+  // Deletions last, so a refusal above (a user's launcher) deletes nothing.
   size_t const removed{
-    remove_stale_scripts(bin_dir, products, platforms, deploy && prune)
+    remove_stale_scripts(bin_dir, products, platforms, deploy, prune)
   };
 
   if (deploy && (counts.created > 0 || counts.updated > 0 || removed > 0)) {
@@ -383,7 +416,7 @@ void deploy_refresh(engine const &eng) {
       if (product.empty()) {
         bootstrap_write_script(bin_dir, plat);
       } else {
-        util_write_script(file, deploy_stamp_product_script(product, plat), plat);
+        write_product_file(file, deploy_stamp_product_script(product, plat), plat);
       }
       tui::debug("deploy: created %s", file.string().c_str());
     }
