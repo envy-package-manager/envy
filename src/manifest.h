@@ -109,6 +109,9 @@ struct manifest : unmovable {
   // that needs it and does not find it is an error naming that entry.
   std::optional<std::string> vendor_root;
 
+  // INSTALL_ON_RUN: products whose `--run` (a bin dir's script) runs `envy install` first.
+  std::vector<std::string> install_on_run;
+
   // Resolved and collision-free, or throws. Covers every host-matching PACKAGES entry,
   // not a command's targets, so two installs cannot each pass while colliding.
   vendor_plan resolve_vendor_plan() const;

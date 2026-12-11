@@ -166,7 +166,7 @@ class _ProductRunBase(EnvyTestCase):
 
     @staticmethod
     def wrapper(proj: Path, name: str = "tool") -> Path:
-        return proj / "tools" / (f"{name}.bat" if WINDOWS else name)
+        return proj / "tools" / (f"{name}.exe" if WINDOWS else name)
 
     @staticmethod
     def launcher(proj: Path) -> Path:

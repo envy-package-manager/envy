@@ -1,6 +1,7 @@
 #include "cmd_install.h"
 
 #include "activation.h"
+#include "cache.h"
 #include "deploy.h"
 #include "engine.h"
 #include "luarc.h"
@@ -34,7 +35,6 @@ cli_cmd &cmd_install::register_cli(cli_cmd &app, cfg &c) {
       .excludes(manifest_opt);
   sub.flag("--sync-only", c.sync_only, "Stamp the bin dir; install only what specs need")
       .excludes(queries);  // pruning stale scripts needs the whole graph
-  sub.flag("--strict", c.strict, "Error on non-envy-managed product script conflicts");
   sub.flag("--ignore-depot", c.ignore_depot, "Ignore package depot; rebuild from source")
       .envname("ENVY_IGNORE_DEPOT");
   return sub;
@@ -50,45 +50,89 @@ void cmd_install::execute() {
                                       cfg_.subproject,
                                       subproject_anchor(cfg_.subproject, cfg_.project_dir),
                                       cmd_load::MUTATE) };
-  activation_refresh_guard const refresh{ c->root(), m->manifest_path };
+  install_project(cfg_, *m, *c, false);
+}
 
-  fs::path const manifest_dir{ m->manifest_path.parent_path() };
-  fs::path const bin_dir{ manifest_dir / *m->meta.bin };  // manifest::load requires it
-  bool const deploy{ m->meta.deploy.value_or(false) };
-  bool const stamp{ cfg_.sync_only || deploy };
+namespace {
+
+// INSTALL_ON_RUN names products of the whole graph, on any platform: a Windows-only tool
+// lists from macOS too. A name nothing provides would install on no run of it.
+void check_install_on_run(manifest const &m, std::vector<product_info> const &products) {
+  for (auto const &name : m.install_on_run) {
+    if (std::ranges::none_of(products, [&](product_info const &p) {
+          return p.product_name == name;
+        })) {
+      throw_runtime_error({ m.manifest_path,
+                            ": INSTALL_ON_RUN names '",
+                            name,
+                            "', which no package provides" });
+    }
+  }
+}
+
+}  // namespace
+
+bool install_project(cmd_install::cfg const &cfg,
+                     manifest const &m,
+                     cache &c,
+                     bool for_run) {
+  auto const lock{ c.lock_install(m.manifest_path, !for_run, [&] {
+    tui::info("install: waiting for another envy installing %s",
+              m.manifest_path.string().c_str());
+  }) };
+  if (!lock) {
+    tui::debug("install: another envy is installing %s; the run installs its closure only",
+               m.manifest_path.string().c_str());
+    return false;
+  }
+  // A run's packages bump the generation themselves when they do work (phase_completion).
+  std::optional<activation_refresh_guard> refresh;
+  if (!for_run) { refresh.emplace(c.root(), m.manifest_path); }
+
+  fs::path const manifest_dir{ m.manifest_path.parent_path() };
+  fs::path const bin_dir{ manifest_dir / *m.meta.bin };  // manifest::load requires it
+  bool const deploy{ m.meta.deploy.value_or(false) };
+  bool const stamp{ cfg.sync_only || deploy };
+  bool const check_runs{ cfg.queries.empty() && !m.install_on_run.empty() };
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
-  auto const platforms{ stamp ? deploy_platforms(m->meta) : std::vector<platform_id>{} };
-  if (stamp) { deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta); }
-  if (cfg_.sync_only && !deploy) {
-    tui::warn("deployment is disabled in %s", m->manifest_path.string().c_str());
+  auto const platforms{ stamp ? deploy_platforms(m.meta) : std::vector<platform_id>{} };
+  if (stamp) { deploy_prepare_bin_dir(bin_dir, m.manifest_path, m.meta); }
+  if (cfg.sync_only && !deploy) {
+    tui::warn("deployment is disabled in %s", m.manifest_path.string().c_str());
     tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
   }
 
-  auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "install") };
-  if (targets.empty() && !stamp) { return; }  // an empty manifest's bin dir still stamps
+  auto const targets{ engine_resolve_targets(m.packages, cfg.queries, "install") };
+  if (targets.empty() && !stamp) {  // an empty manifest's bin dir still stamps
+    if (check_runs) { check_install_on_run(m, {}); }
+    return true;
+  }
 
-  engine eng{ *c, m.get() };
-  if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
+  engine eng{ c, &m };
+  eng.set_quiet_idle_outcomes(for_run);
+  if (cfg.ignore_depot) { eng.set_ignore_depot(true); }
 
-  if (stamp) { update_luarc_types_path(manifest_dir, m->meta); }
+  if (stamp) { update_luarc_types_path(manifest_dir, m.meta); }
   // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
-  bool const whole{ cfg_.queries.empty() && m->manifest_path.filename() == "envy.lua" };
+  bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
   auto const finalize{ [&](bool prune) {
     deploy_finalize(bin_dir,
                     eng.collect_all_products(),
                     platforms,
-                    cfg_.strict,
-                    m->manifest_path,
-                    m->meta,
+                    m.manifest_path,
+                    m.meta,
                     prune);
   } };
 
-  if (cfg_.sync_only || targets.empty()) {
+  if (cfg.sync_only || targets.empty()) {
     // Products feed only product scripts: deployment off, launchers need no resolve.
-    if (deploy && !targets.empty()) { eng.resolve_graph(targets); }  // installs nothing
+    if ((deploy || check_runs) && !targets.empty()) {
+      eng.resolve_graph(targets);  // installs nothing
+    }
+    if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
     finalize(whole);
-    return;
+    return true;
   }
 
   auto const host{ engine_filter_host_platform(targets) };
@@ -102,7 +146,7 @@ void cmd_install::execute() {
     }()
   };
 
-  eng.set_vendor_plan(m->resolve_vendor_plan());  // collisions fail before any copy
+  eng.set_vendor_plan(m.resolve_vendor_plan());  // collisions fail before any copy
   eng.resolve_graph(host);
   // Stamped before any phase runs: phases find their dependencies' products by bare name
   // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
@@ -110,14 +154,14 @@ void cmd_install::execute() {
   eng.run_to_completion();  // throws on failure
 
   // Activation keeps state under the top project; the report reads this host's graph.
-  if (cfg_.queries.empty() && !cfg_.manifest_path && !cfg_.subproject) {
-    pkg_state_report_unused(eng, *m);
+  if (!for_run && cfg.queries.empty() && !cfg.manifest_path && !cfg.subproject) {
+    pkg_state_report_unused(eng, m);
   }
 
-  if (stamp && !other.empty()) {
-    eng.resolve_graph(other);
-    finalize(whole);
-  }
+  if ((stamp || check_runs) && !other.empty()) { eng.resolve_graph(other); }
+  if (stamp && !other.empty()) { finalize(whole); }
+  if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
+  return true;
 }
 
 }  // namespace envy

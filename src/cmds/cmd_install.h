@@ -9,7 +9,9 @@
 
 namespace envy {
 
+class cache;
 class cli_cmd;
+struct manifest;
 
 class cmd_install : public cmd {
  public:
@@ -18,7 +20,6 @@ class cmd_install : public cmd {
     std::optional<std::filesystem::path> manifest_path;
     bool subproject = false;  // If true, use nearest manifest instead of root
     bool sync_only = false;   // Stamp the bin dir; install nothing
-    bool strict = false;      // Error on non-envy-managed product script conflicts
     bool ignore_depot = false;
   };
 
@@ -32,5 +33,15 @@ class cmd_install : public cmd {
   cfg cfg_;
   std::optional<std::filesystem::path> cli_cache_root_;
 };
+
+// `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command
+// itself, and what `product --run` does first for a product INSTALL_ON_RUN lists. One
+// install of a manifest runs at a time. `for_run` is that pass: it never waits, returning
+// false while another install of `m` runs -- one whose phase may be this run's caller --
+// and a no-op stays off the tool's stderr and the project's shells.
+bool install_project(cmd_install::cfg const &cfg,
+                     manifest const &m,
+                     cache &c,
+                     bool for_run);
 
 }  // namespace envy

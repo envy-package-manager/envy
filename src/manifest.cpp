@@ -360,6 +360,38 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   return cfg;
 }
 
+// The optional INSTALL_ON_RUN global: a list of product names, deduplicated in order --
+// lists merged from subprojects may share one. Which package provides each, install
+// checks.
+std::vector<std::string> parse_install_on_run(sol::object const &obj,
+                                              std::filesystem::path const &manifest_path) {
+  std::vector<std::string> names;
+  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return names; }
+  auto const fail{ [&] {
+    throw_runtime_error({ manifest_path,
+                          ": INSTALL_ON_RUN must be a list of product names, e.g. "
+                          "INSTALL_ON_RUN = { \"gn\", \"siso\" }" });
+  } };
+  if (obj.get_type() != sol::type::table) { fail(); }
+  sol::table const t{ obj.as<sol::table>() };
+  size_t const n{ t.size() };
+  size_t entries{ 0 };
+  for (auto const &kv : t) {
+    (void)kv;
+    ++entries;
+  }
+  if (entries != n) { fail(); }  // a key past the sequence: `{ gn = true }`
+  for (size_t i{ 1 }; i <= n; ++i) {
+    sol::object const v{ t[i] };
+    if (v.get_type() != sol::type::string || v.as<std::string>().empty()) { fail(); }
+    if (std::string name{ v.as<std::string>() };
+        std::ranges::find(names, name) == names.end()) {
+      names.push_back(std::move(name));
+    }
+  }
+  return names;
+}
+
 // Parse the optional PACKAGE_DEPOTS global: list of URI strings and/or
 // { DEPENDS = {...}, FETCH = function } tables.
 std::vector<manifest::depot_source> parse_package_depots(sol::object const &depots_obj) {
@@ -827,6 +859,7 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
     m->vendor_root = vendor_root_obj.as<std::string>();
   }
 
+  m->install_on_run = parse_install_on_run((*m->lua_)["INSTALL_ON_RUN"], manifest_path);
   return m;
 }
 

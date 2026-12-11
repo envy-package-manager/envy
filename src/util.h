@@ -287,6 +287,12 @@ void util_apply_script_eol(std::string &script, platform_id plat);
 
 enum class script_write { UNCHANGED, CREATED, UPDATED };
 
+// util_write_file unless `path` holds `content` already -- and, for EXECUTABLE, owner +x.
+script_write util_write_if_changed(std::filesystem::path const &path,
+                                   std::string_view content,
+                                   util_file_mode mode);
+
+// util_write_if_changed with `plat`'s newlines: +x for POSIX, as is for WINDOWS.
 script_write util_write_script(std::filesystem::path const &path,
                                std::string content,
                                platform_id plat);

@@ -1,6 +1,9 @@
 #include "cmd_product.h"
 
 #include "activation.h"
+#include "blake3_util.h"
+#include "cli.h"
+#include "cmd_install.h"
 #include "deploy.h"
 #include "engine.h"
 #include "env_ops.h"
@@ -287,8 +290,49 @@ tool_plan plan_phase_tool(engine &eng,
   return { .argv = std::move(argv), .live = live, .to = std::move(live) };
 }
 
+// `envy install` as typed here, env defaults and all, anchored where this run is.
+cmd_install::cfg install_cfg_of(cmd_product::cfg const &cfg) {
+  std::string a0{ "envy" }, a1{ "install" };
+  char *argv[]{ a0.data(), a1.data(), nullptr };
+  auto parsed{ cli_parse(2, argv) };
+  if (!parsed.cmd_cfg) {  // an env default `envy install` would refuse too
+    throw_runtime_error({ "INSTALL_ON_RUN: cannot install before '",
+                          cfg.product_name,
+                          "': ",
+                          parsed.cli_output });
+  }
+  auto install{ std::get<cmd_install::cfg>(std::move(*parsed.cmd_cfg)) };
+  install.project_dir = cfg.project_dir;
+  install.manifest_path = cfg.manifest_path;
+  return install;
+}
+
+// kEnvRunInstalled's value: "<digest of the manifest's bytes> <manifest>". A tool that
+// outlives an edit to it -- a shell or an IDE a listed product started -- installs again.
+constexpr size_t kRunMarkerDigest{ 16 };
+std::string run_installed_marker(manifest const &m) {
+  auto const bytes{ util_read_file_or_empty(m.manifest_path) };
+  auto const digest{ blake3_hash(bytes.data(), bytes.size()) };
+  return util_bytes_to_hex(digest.data(), kRunMarkerDigest / 2) + " " +
+         util_path_to_utf8(m.manifest_path);
+}
+
+// A tool of this manifest's own INSTALL_ON_RUN run called us, the manifest unchanged
+// since: its install stands.
+bool installed_by_caller(shell_env_t const &live, manifest const &m) {
+  std::string const *const by{ env_get(live, kEnvRunInstalled) };
+  if (!by || by->size() <= kRunMarkerDigest + 1) { return false; }
+  std::string const mine{ run_installed_marker(m) };
+  std::error_code ec;
+  return by->compare(0, kRunMarkerDigest + 1, mine, 0, kRunMarkerDigest + 1) == 0 &&
+         std::filesystem::equivalent(util_path_from_utf8(by->substr(kRunMarkerDigest + 1)),
+                                     m.manifest_path,
+                                     ec);
+}
+
 // Install the provider's closure, then plan the tool from that same engine: one graph.
 // Host packages only, as install and activate resolve. Under a phase, that phase's roots.
+// INSTALL_ON_RUN puts all of `envy install` first, outside a phase or a run that did it.
 exec_request plan_run(cmd_product::cfg const &cfg,
                       std::optional<std::filesystem::path> const &cli_cache_root) {
   shell_env_t live{ shell_getenv() };
@@ -300,6 +344,13 @@ exec_request plan_run(cmd_product::cfg const &cfg,
                                       false,
                                       cfg.project_dir,
                                       cmd_load::MUTATE) };
+  bool const install_first{ !at &&
+                            std::ranges::find(m->install_on_run, cfg.product_name) !=
+                                m->install_on_run.end() };
+  // Not while another install of it runs: a phase of that install may be our caller.
+  bool const installed{ install_first &&
+                        (installed_by_caller(live, *m) ||
+                         install_project(install_cfg_of(cfg), *m, *c, true)) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
   auto plan{ [&] {
@@ -322,6 +373,7 @@ exec_request plan_run(cmd_product::cfg const &cfg,
   for (auto const &arg : cfg.args) {  // main's argv is the native encoding
     plan.argv.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
   }
+  if (installed) { env_put(plan.to, kEnvRunInstalled, run_installed_marker(*m)); }
   return { .argv = std::move(plan.argv),
            .from = std::move(plan.live),
            .to = std::move(plan.to) };

@@ -139,7 +139,18 @@ void env_var_unset(char const *name) {
   ::unsetenv(name);
 }
 
-file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended) {
+file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended)
+    : impl_{ acquire(path, true, on_contended) } {}
+
+file_lock file_lock::try_acquire(std::filesystem::path const &path) {
+  file_lock lock;
+  lock.impl_ = acquire(path, false, {});
+  return lock;
+}
+
+std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
+                                                    bool wait,
+                                                    contended_cb_t const &on_contended) {
   // Canonicalize path to ensure different representations of same path use same mutex
   std::string const canonical_key{
     std::filesystem::absolute(path).lexically_normal().string()
@@ -153,7 +164,9 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     if (!mutex_ptr) { mutex_ptr = std::make_unique<std::mutex>(); }
     return *mutex_ptr;  // never erased, so the reference outlives the map lock
   }() };
-  std::unique_lock<std::mutex> path_lock{ path_mutex };
+  std::unique_lock<std::mutex> path_lock{ path_mutex, std::defer_lock };
+  if (!wait && !path_lock.try_lock()) { return nullptr; }
+  if (wait) { path_lock.lock(); }
 
   int fd{ -1 };
   for (;;) {
@@ -175,7 +188,12 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     // open-ended — the only kind worth announcing. The mutex above serializes threads of
     // this run, which the engine already keys apart, so it stays silent.
     if (::fcntl(fd, F_SETLK, &fl) == -1) {
-      if ((errno == EAGAIN || errno == EACCES) && on_contended) { on_contended(); }
+      bool const held{ errno == EAGAIN || errno == EACCES };
+      if (held && !wait) {
+        ::close(fd);
+        return nullptr;
+      }
+      if (held && on_contended) { on_contended(); }
 
       // The kernel's deadlock check treats each process as one owner, so two envys can
       // hit EDEADLK on a cycle no thread is in. No waiter here holds a lock: retry.
@@ -203,10 +221,9 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     ::close(fd);
   }
 
-  impl_ = std::make_unique<impl>();
-  impl_->fd = fd;
-  impl_->path_mutex = path_lock.release();  // Transfer ownership, mutex stays locked
-  impl_->lock_path = path;
+  return std::make_unique<impl>(impl{ .fd = fd,
+                                      .path_mutex = path_lock.release(),  // stays locked
+                                      .lock_path = path });
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {

@@ -281,14 +281,18 @@ struct argv_builder {
   }
 };
 
-bool same_program(std::string_view a, std::string_view b) {
+// Whether `program` names `supplier`'s own bin-dir file, which runs the product again:
+// on Windows its shim answers to 'python' and 'python.exe' alike, in any case.
+bool names_own_file(std::string_view program, std::string_view supplier) {
 #ifdef _WIN32
-  auto const lower{ [](char c) {
-    return (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
-  } };
-  return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
+  constexpr std::string_view kExe{ ".exe" };
+  if (program.size() == supplier.size() + kExe.size() &&
+      util_iequals_ascii(program.substr(supplier.size()), kExe)) {
+    program.remove_suffix(kExe.size());
+  }
+  return util_iequals_ascii(program, supplier);
 #else
-  return a == b;
+  return program == supplier;
 #endif
 }
 
@@ -545,7 +549,7 @@ std::optional<std::string> product_util_find_program(
     anchored += kSep;
     at = end + 1;
   }
-  bool const own{ bin_dir && same_program(program, supplier) };
+  bool const own{ bin_dir && names_own_file(program, supplier) };
   auto const found{ shell_find_executable(util_path_from_utf8(program).string(),
                                           anchored,
                                           own ? bin_dir : nullptr) };

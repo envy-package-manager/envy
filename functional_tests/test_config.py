@@ -18,7 +18,11 @@ import unittest
 from pathlib import Path
 
 def rmtree(path: Path) -> None:
-    """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine."""
+    """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine.
+
+    Windows on ARM64 keeps an x64 image -- a product shim -- mapped for a moment after it
+    exits, as its emulator caches the translation; deleting it is denied until then.
+    """
 
     def retry_writable(fn, failed, _exc):
         for p in (os.path.dirname(failed), failed):
@@ -26,10 +30,17 @@ def rmtree(path: Path) -> None:
                 os.chmod(p, stat.S_IRWXU)
             except OSError:
                 pass
-        try:
-            fn(failed)
-        except FileNotFoundError:
-            pass
+        delays = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2) if sys.platform == "win32" else ()
+        for delay in (*delays, None):
+            try:
+                fn(failed)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
 
     if os.path.lexists(path):
         shutil.rmtree(path, onexc=retry_writable)
@@ -388,6 +399,12 @@ def sanitizer() -> str:
 def get_envy_executable() -> Path:
     """Path to the built envy: the shipped artifact, instrumented on a sanitizer build."""
     return _get_executable("envy", "envy binary")
+
+
+def product_shim() -> Path:
+    """The Windows product shim the built envy embeds: x64 MSVC builds it, any other
+    toolchain copies src/resources/product_shim.exe, both beside envy."""
+    return get_envy_executable().parent / "product_shim.exe"
 
 
 def get_test_env() -> dict[str, str]:

@@ -778,15 +778,31 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
                             "'" });
     }
 
-    if (script && key_str.size() > 4 &&
-        util_iequals_ascii(std::string_view{ key_str }.substr(key_str.size() - 4),
-                           ".bat")) {
-      throw_runtime_error({ "PRODUCTS key '",
-                            key_str,
-                            "' ends in '.bat', the bin-dir name of another product's "
-                            "Windows script, in spec '",
-                            id,
-                            "'" });
+    // tool.exe is tool's Windows shim; tool.bat its script before the shim, which install
+    // prunes. A POSIX script so named would be taken for either.
+    for (std::string_view const ext : { ".exe", ".bat" }) {
+      if (script && key_str.size() > 4 &&
+          util_iequals_ascii(std::string_view{ key_str }.substr(key_str.size() - 4),
+                             ext)) {
+        throw_runtime_error({ "PRODUCTS key '",
+                              key_str,
+                              "' ends in '",
+                              ext,
+                              "', the bin-dir name of another product's Windows file, in "
+                              "spec '",
+                              id,
+                              "'" });
+      }
+    }
+    // A script's key is its file name in the bin dir: no path out of it, no name Windows
+    // folds into another ('tool.' is 'tool'), and not the launcher's.
+    if (char const *const why{
+            !script                                  ? nullptr
+            : key_str.find('/') != std::string::npos ? "names a path"
+            : key_str.ends_with('.')                 ? "ends in '.', which Windows drops"
+            : util_iequals_ascii(key_str, "envy")    ? "is the launcher's name"
+                                                     : nullptr }) {
+      throw_runtime_error({ "PRODUCTS key '", key_str, "' ", why, " in spec '", id, "'" });
     }
     if (script && key_str.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
       throw_runtime_error({ "PRODUCTS key '",

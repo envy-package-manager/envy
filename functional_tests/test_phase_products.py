@@ -504,7 +504,7 @@ class TestPhaseProducts(EnvyTestCase):
         c = self.consumer('BUILD = "rec out.json a b"\n')
         m = self.manifest(("local.c@v1", c), deploy=True)
         self.assertEqual(["a", "b"], self.read(m, "out.json"))
-        self.assertTrue((self.work / "envy-bin" / ("rec.bat" if WINDOWS else "rec")).exists())
+        self.assertTrue((self.work / "envy-bin" / ("rec.exe" if WINDOWS else "rec")).exists())
 
     def test_product_run_stamps_the_scripts_its_phases_run(self):
         c = self.consumer('BUILD = "rec out.json r"\n'
@@ -630,8 +630,8 @@ class TestPhaseProducts(EnvyTestCase):
         after = self.pkg_dir(m, "local.c@v1") / "after.txt"
         self.assertEqual("after", after.read_text().strip())
 
-    @unittest.skipIf(WINDOWS, "CreateProcess skips PATHEXT: no .bat (docs/products.md)")
     def test_a_python_script_runs_a_bare_product(self):
+        """CreateProcess skips PATHEXT but tries .exe: Windows' shim is found bare too."""
         build = self.work / "build.py"
         build.write_text("import subprocess, sys\n"
                          "subprocess.run(['rec', sys.argv[1], 'py'], check=True)\n")

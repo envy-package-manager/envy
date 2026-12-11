@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Tests for stamp_product_shim.py: the stamp line, and when a build may embed which shim."""
+
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # the build runs this from the source tree
+sys.path.insert(0, str(Path(__file__).parent))
+import stamp_product_shim as sps  # noqa: E402
+
+SCRIPT = Path(__file__).parent / "stamp_product_shim.py"
+SOURCE = b"int shim_main(void) { return 0; }\n"
+LFANEW = 0x80  # past a DOS stub, where a Rich header would sit
+OPT = LFANEW + 4 + 20
+CODE = 0x200  # one section, from here to the end
+
+
+def linked(size: int = 512 + CODE, code: bytes = b"\xc3") -> bytes:
+    """A PE32+ image as link.exe leaves it: a timestamp, its own linker version."""
+    img = bytearray(size)
+    img[:2] = b"MZ"
+    struct.pack_into("<I", img, 0x3C, LFANEW)
+    img[LFANEW:LFANEW + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIH", img, LFANEW + 4, 0x8664, 1, 0x5EED5EED, 0, 0, 240)
+    struct.pack_into("<HBB", img, OPT, 0x20B, 14, 44)
+    struct.pack_into("<8sIIII", img, OPT + 240, b".text", 0, 0x1000, size - CODE, CODE)
+    img[CODE:CODE + len(code)] = code
+    return bytes(img)
+
+
+class StampLineTest(unittest.TestCase):
+    def test_the_line_names_schema_and_source_and_fills_the_dos_slot(self):
+        slot = sps.stamp_slot("8", SOURCE)
+        self.assertEqual(0x3C - 2, len(slot))
+        line = slot.rstrip(b"\0")
+        self.assertRegex(line, rb'^\n# envy-managed schema "8" source "[0-9a-f]{12}"\n$')
+
+    def test_the_digest_is_of_the_text_not_its_newlines(self):
+        crlf = SOURCE.replace(b"\n", b"\r\n")
+        self.assertEqual(sps.stamp_slot("8", SOURCE), sps.stamp_slot("8", crlf))
+        self.assertNotEqual(sps.stamp_slot("8", SOURCE), sps.stamp_slot("9", SOURCE))
+        self.assertNotEqual(sps.stamp_slot("8", SOURCE), sps.stamp_slot("8", SOURCE + b"//\n"))
+
+    def test_stamping_pins_what_a_rebuild_would_change(self):
+        out = sps.stamp(linked(), sps.stamp_slot("8", SOURCE))
+        self.assertEqual(sps.stamp_slot("8", SOURCE), out[2:0x3C])
+        self.assertEqual(0, struct.unpack_from("<I", out, LFANEW + 8)[0])
+        self.assertEqual(bytes((14, 0)), out[OPT + 2:OPT + 4])
+        self.assertEqual(linked()[0x3C:LFANEW + 8], out[0x3C:LFANEW + 8])
+
+    def test_a_link_that_leaves_build_metadata_is_refused(self):
+        slot = sps.stamp_slot("8", SOURCE)
+        rich = bytearray(linked())
+        rich[0x60:0x64] = b"Rich"
+        debug = bytearray(linked())
+        struct.pack_into("<II", debug, OPT + 112 + 6 * 8, 0x1000, 28)
+        pe32 = bytearray(linked())
+        struct.pack_into("<H", pe32, OPT, 0x10B)
+        cut = linked()[:-1]
+        for image, why in ((rich, "Rich"), (debug, "debug"), (pe32, "PE32+"),
+                           (cut, "cut short")):
+            with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
+                sps.stamp(bytes(image), slot)
+
+
+class ModesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.source = self.tmp / "product_shim.c"
+        self.source.write_bytes(SOURCE)
+        self.committed = self.tmp / "committed.exe"
+        self.built = self.tmp / "built.exe"
+        self.out = self.tmp / "out.exe"
+
+    def run_mode(self, mode: str, *paths: Path, schema: str = "8"):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), mode, *map(str, paths), "--schema", schema,
+             "--source", str(self.source), "--committed", str(self.committed)],
+            capture_output=True, text=True)
+
+    def stamp(self, image: bytes, **kw):
+        link = self.tmp / "linked.exe"
+        link.write_bytes(image)
+        return self.run_mode("stamp", link, self.built, self.out, **kw)
+
+    def commit(self, image: bytes, schema: str = "8", source: bytes = SOURCE):
+        self.committed.write_bytes(sps.stamp(image, sps.stamp_slot(schema, source)))
+
+    def test_another_msvcs_bytes_pass_and_the_committed_copy_is_embedded(self):
+        self.commit(linked(code=b"\x90\xc3"))
+        r = self.stamp(linked(code=b"\xc3"))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(self.committed.read_bytes(), self.out.read_bytes())
+        self.assertNotEqual(self.committed.read_bytes(), self.built.read_bytes())
+        self.assertEqual(self.committed.read_bytes()[:0x3C], self.built.read_bytes()[:0x3C])
+
+    def test_a_smaller_build_passes(self):
+        self.commit(linked(1024 + CODE))
+        self.assertEqual(0, self.stamp(linked(512 + CODE)).returncode)
+
+    def test_growth_fails_but_leaves_the_build_to_copy(self):
+        self.commit(linked(512 + CODE))
+        r = self.stamp(linked(1024 + CODE))
+        self.assertEqual(1, r.returncode)
+        self.assertIn(f"{1024 + CODE} bytes, more than the committed copy's {512 + CODE}",
+                      r.stderr)
+        self.assertIn(f"copy {self.built} over {self.committed}", r.stderr)
+        self.assertEqual(1024 + CODE, self.built.stat().st_size)
+        self.assertFalse(self.out.exists())
+
+    def test_a_committed_copy_of_another_source_or_schema_fails(self):
+        for schema, source in (("8", SOURCE + b"//\n"), ("7", SOURCE)):
+            with self.subTest(schema=schema):
+                self.commit(linked(), schema, source)
+                r = self.stamp(linked())
+                self.assertEqual(1, r.returncode)
+                self.assertIn("is not the shim of product_shim.c", r.stderr)
+                self.assertIn(f"Update it: copy {self.built}", r.stderr)
+
+    def test_check_passes_only_the_current_committed_copy_through(self):
+        self.commit(linked())
+        r = self.run_mode("check", self.out)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(self.committed.read_bytes(), self.out.read_bytes())
+
+        self.out.unlink()
+        r = self.run_mode("check", self.out, schema="9")
+        self.assertEqual(1, r.returncode)
+        self.assertIn("Build envy with x64 MSVC", r.stderr)
+        self.assertFalse(self.out.exists())
+
+        self.commit(linked())
+        self.committed.write_bytes(self.committed.read_bytes()[:-0x100])  # cut short
+        r = self.run_mode("check", self.out)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("product_shim.built.exe", r.stderr)
+
+        self.committed.unlink()
+        self.assertEqual(1, self.run_mode("check", self.out).returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()

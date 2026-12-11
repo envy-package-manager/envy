@@ -123,7 +123,7 @@ class TestProductPlatforms(EnvyTestCase):
                 family
                 for family, script in (
                     ("posix", bin_dir / product),
-                    ("windows", bin_dir / f"{product}.bat"),
+                    ("windows", bin_dir / f"{product}.exe"),
                 )
                 if script.exists()
             }

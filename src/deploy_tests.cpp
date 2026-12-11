@@ -1,10 +1,15 @@
 #include "deploy.h"
 
+#include "bootstrap.h"
 #include "doctest.h"
 #include "embedded_init_resources.h"
+#include "embedded_shim.h"
 #include "platform.h"
+#include "product_shim.h"
 #include "util.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -32,8 +37,8 @@ std::string embedded_posix_template() {
   return envy::util_unpack_resource(envy::embedded::kProductScriptPosix);
 }
 
-std::string embedded_windows_template() {
-  return envy::util_unpack_resource(envy::embedded::kProductScriptWindows);
+std::string embedded_windows_shim() {
+  return envy::util_unpack_resource(envy::embedded::kProductShim);
 }
 
 }  // namespace
@@ -66,15 +71,61 @@ TEST_CASE("deploy: embedded POSIX template has version baked at build time") {
   CHECK(tmpl.find("@@PRODUCT_NAME@@") != std::string_view::npos);
 }
 
-TEST_CASE("deploy: embedded Windows template has version baked at build time") {
-  std::string const tmpl{ embedded_windows_template() };
-  std::string const expected_marker{ "schema \"" +
-                                     std::to_string(envy::kProductScriptVersion) + "\"" };
-  CHECK(tmpl.find(expected_marker) != std::string_view::npos);
-  CHECK(tmpl.find("@@ENVY_PRODUCT_SCRIPT_VERSION@@") == std::string_view::npos);
-  CHECK(tmpl.find("@@ENVY_VERSION@@") == std::string_view::npos);
-  CHECK(tmpl.find("envy-managed") != std::string_view::npos);
-  CHECK(tmpl.find("@@PRODUCT_NAME@@") != std::string_view::npos);
+TEST_CASE("deploy: the Windows shim is a PE image carrying the marker in its DOS header") {
+  std::string const shim{ embedded_windows_shim() };
+  REQUIRE(shim.size() > 0x40);
+  CHECK(shim.starts_with("MZ"));
+  CHECK(envy::bootstrap_head_is_envy_managed(shim));
+  // The stamp line: schema, then a digest of product_shim.c's text (12 hex), NUL-padded.
+  std::string const head{ "\n# envy-managed schema \"" +
+                          std::to_string(envy::kProductShimVersion) + "\" source \"" };
+  REQUIRE(shim.compare(2, head.size(), head) == 0);
+  std::string_view const digest{ std::string_view{ shim }.substr(2 + head.size(), 12) };
+  CHECK(std::ranges::all_of(digest, [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+  }));
+  CHECK(shim.compare(2 + head.size() + 12, 2, "\"\n") == 0);
+  CHECK(shim.find_first_not_of('\0', 2 + head.size() + 14) == 0x3C);
+
+  auto const u32{ [&](size_t at) {
+    std::uint32_t v{ 0 };
+    for (size_t i{ 4 }; i-- > 0;) {
+      v = (v << 8) | static_cast<unsigned char>(shim[at + i]);
+    }
+    return v;
+  } };
+  size_t const pe{ u32(0x3C) };  // e_lfanew, past the marker line
+  REQUIRE(pe + 8 < shim.size());
+  CHECK(shim.compare(pe, 4, std::string_view{ "PE\0\0", 4 }) == 0);
+  CHECK(u32(pe + 8) == 0);  // COFF TimeDateStamp: every build the same bytes
+}
+
+TEST_CASE("deploy: a shim with the current stamp is current, whatever MSVC built it") {
+  std::string const shim{ embedded_windows_shim() };
+  REQUIRE(shim.size() > 0x40);
+  CHECK(envy::deploy_shim_current(shim, shim));
+
+  std::string other_build{ shim };  // same source and schema, different code bytes
+  other_build[0x40] = static_cast<char>(~other_build[0x40]);
+  other_build += "padding";
+  CHECK(envy::deploy_shim_current(other_build, shim));
+
+  std::string older{ shim };  // another source or schema
+  older[0x30] = older[0x30] == 'a' ? 'b' : 'a';
+  CHECK_FALSE(envy::deploy_shim_current(older, shim));
+  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x3B), shim));  // truncated
+  // Its stamp intact, its body cut short: a checkout or copy that stopped partway.
+  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, shim.size() - 0x100), shim));
+  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x40), shim));
+  CHECK_FALSE(envy::deploy_shim_current("", shim));
+  CHECK_FALSE(envy::deploy_shim_current("#!/bin/sh\n# envy-managed schema \"8\"\n", shim));
+}
+
+TEST_CASE("deploy: every Windows product is the same shim; its file name is the product") {
+  std::string const foo{ envy::deploy_stamp_product_script("foo",
+                                                           envy::platform_id::WINDOWS) };
+  CHECK(foo == envy::deploy_stamp_product_script("bar", envy::platform_id::WINDOWS));
+  CHECK(foo == embedded_windows_shim());
 }
 
 TEST_CASE("deploy: stamp_product_script substitutes product name on POSIX") {
@@ -86,36 +137,7 @@ TEST_CASE("deploy: stamp_product_script substitutes product name on POSIX") {
   CHECK(stamped.find("schema \"") != std::string::npos);
 }
 
-TEST_CASE("deploy: stamp_product_script substitutes product name on Windows") {
-  std::string const stamped{
-    envy::deploy_stamp_product_script("foo", envy::platform_id::WINDOWS)
-  };
-  CHECK(stamped.find("foo") != std::string::npos);
-  CHECK(stamped.find("@@PRODUCT_NAME@@") == std::string::npos);
-  CHECK(stamped.find("envy-managed") != std::string::npos);
-  CHECK(stamped.find("schema \"") != std::string::npos);
-}
-
-TEST_CASE("deploy: stamps LF for both targets; the policy is what makes .bat CRLF") {
-  // The stamper stays template-focused: util_write_script applies the newline policy, so
-  // it is the single point a future script writer cannot bypass. What the writer produces
-  // for a .bat is checked end to end in functional_tests -- here, only the composition.
-  std::string win{ envy::deploy_stamp_product_script("foo", envy::platform_id::WINDOWS) };
-  CHECK(win.find('\n') != std::string::npos);
-  CHECK(win.find('\r') == std::string::npos);
-
-  envy::util_apply_script_eol(win, envy::platform_id::WINDOWS);
-  for (size_t i{ 0 }; i < win.size(); ++i) {
-    if (win[i] == '\n') {
-      CHECK(i > 0);
-      CHECK(win[i - 1] == '\r');
-    }
-    if (win[i] == '\r') {
-      CHECK(i + 1 < win.size());
-      CHECK(win[i + 1] == '\n');
-    }
-  }
-
+TEST_CASE("deploy: the POSIX script stamps LF; the write applies the newline policy") {
   std::string posix{ envy::deploy_stamp_product_script("foo", envy::platform_id::POSIX) };
   CHECK(posix.find('\n') != std::string::npos);
   envy::util_apply_script_eol(posix, envy::platform_id::POSIX);
@@ -149,7 +171,7 @@ TEST_CASE("deploy: stamp_product_script differs by platform") {
                                                            envy::platform_id::WINDOWS) };
   CHECK(posix != win);
   CHECK(posix.find("#!/usr/bin/env bash") != std::string::npos);
-  CHECK(win.find("@echo off") != std::string::npos);
+  CHECK(win.starts_with("MZ"));
 }
 
 TEST_CASE("deploy: product scripts hand the tool to `envy product --run`") {
@@ -161,11 +183,18 @@ TEST_CASE("deploy: product scripts hand the tool to `envy product --run`") {
         std::string::npos);  // sourced: one bash per call
   CHECK(posix.find("export") == std::string::npos);
 
+  // The shim starts envy.bat with its name and command line in the environment
+  // (product_shim.h): UTF-16, as the shim's literals are.
   std::string const win{ envy::deploy_stamp_product_script("foo",
                                                            envy::platform_id::WINDOWS) };
-  CHECK(win.find("\n\"%~dp0envy.bat\" product --run \"foo\" -- %*") != std::string::npos);
-  CHECK(win.find("call ") == std::string::npos);  // call doubles carets in arguments
-  CHECK(win.find("set \"") == std::string::npos);
+  auto const wide{ [](std::string_view s) {
+    std::string w;
+    for (char c : s) { w += { c, '\0' }; }
+    return w;
+  } };
+  CHECK(win.find(wide(envy::kEnvShim)) != std::string::npos);
+  CHECK(win.find(wide(envy::kEnvShimCmdline)) != std::string::npos);
+  CHECK(win.find(wide("envy.bat")) != std::string::npos);
 }
 
 TEST_CASE("deploy: verify_bin_dir accepts a bin dir under its own manifest") {

@@ -28,8 +28,9 @@ OTHER = "posix" if HOST == "windows" else "windows"
 
 
 def scripts(flavor: str, *stems: str) -> list[str]:
-    """`stems` as `flavor`'s file names: 'tool', or 'tool.bat' for windows."""
-    return [s + ".bat" if flavor == "windows" else s for s in stems]
+    """`stems` as `flavor`'s file names: 'tool', or on windows 'tool.exe' ('envy.bat')."""
+    return [s + (".bat" if s == "envy" else ".exe") if flavor == "windows" else s
+            for s in stems]
 
 
 # Test archive contents
@@ -497,17 +498,10 @@ class TestInstallProductScripts(EnvyTestCase):
         )
         return manifest_path
 
-    def run_install(
-        self,
-        manifest: Path,
-        strict: bool = False,
-        platforms: Optional[str] = None,
-    ):
+    def run_install(self, manifest: Path, platforms: Optional[str] = None):
         if platforms:
             test_config.set_manifest_platforms(manifest, platforms)
         cmd = [str(self.envy), "--cache-root", str(self.cache_root), "install"]
-        if strict:
-            cmd.append("--strict")
         cmd.extend(["--manifest", str(manifest)])
         return test_config.run(
             cmd, cwd=self.project_root, capture_output=True, text=True
@@ -539,13 +533,13 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue(bin_dir.exists())
 
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
         self.assertTrue(script_path.exists())
 
-        content = script_path.read_text()
-        self.assertIn("envy-managed", content)
-        self.assertIn("product", content)
+        content = script_path.read_bytes()
+        self.assertIn(b"envy-managed", content)
+        self.assertIn(b"product", content)
 
     def test_install_product_scripts_use_their_target_newlines(self):
         """A deployed product script's newlines follow its target, not the host."""
@@ -561,11 +555,11 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         self.assertTargetNewlines(bin_dir / script_name)
 
     def test_install_platform_all_scripts_use_their_target_newlines(self):
-        """Every deployed script agrees: `.bat` is CRLF, POSIX shims are LF.
+        """Every deployed script agrees: `.bat` is CRLF, POSIX shims are LF, the shim bytes.
 
         The bootstrap writer and the product-shim writer used to disagree, so a project
         whose `.gitattributes` says `*.bat eol=crlf` got its shims rewritten LF on the
@@ -584,7 +578,7 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        for name in ("tool", "tool.bat", "envy", "envy.bat"):
+        for name in ("tool", "tool.exe", "envy", "envy.bat"):
             path = bin_dir / name
             self.assertTrue(path.exists(), f"{name} missing")
             self.assertTargetNewlines(path)
@@ -607,12 +601,12 @@ PACKAGES = {{
         bin_dir.mkdir(parents=True, exist_ok=True)
 
         (bin_dir / "tool").write_bytes(b"# envy-managed OLD\r\nold content\r\n")
-        (bin_dir / "tool.bat").write_bytes(b"rem envy-managed OLD\nold content\n")
+        (bin_dir / "tool.exe").write_bytes(b"MZ\n# envy-managed OLD\nold content\n")
 
         result = self.run_install(manifest=manifest, platforms="all")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        for name in ("tool", "tool.bat"):
+        for name in ("tool", "tool.exe"):
             path = bin_dir / name
             self.assertTargetNewlines(path)
             self.assertIn(b"envy-managed", path.read_bytes())
@@ -631,7 +625,7 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
 
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
         script_path.write_text("# envy-managed OLD_VERSION\nold content\n")
 
@@ -639,12 +633,12 @@ PACKAGES = {{
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        content = script_path.read_text()
-        self.assertNotIn("OLD_VERSION", content)
-        self.assertIn("envy-managed", content)
+        content = script_path.read_bytes()
+        self.assertNotIn(b"OLD_VERSION", content)
+        self.assertIn(b"envy-managed", content)
 
-    def test_install_skips_non_envy_file_conflict(self):
-        """Install silently skips user-owned (non-envy-managed) product scripts."""
+    def test_install_owns_its_product_script_paths(self):
+        """The bin dir is envy's: a file a user left at a product's script path is replaced."""
         product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
 
         manifest = self.create_manifest(f"""
@@ -656,37 +650,14 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
 
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
-        user_content = "#!/bin/bash\necho 'user script'\n"
-        script_path.write_text(user_content)
+        script_path.write_bytes(b"#!/bin/bash\necho 'user script'\n")
 
         result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        self.assertEqual(script_path.read_text(), user_content)
-
-    def test_install_strict_errors_on_non_envy_file_conflict(self):
-        """Install --strict errors if non-envy-managed file conflicts with product name."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""")
-
-        bin_dir = self.test_dir / "envy-bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-        script_path.write_text("#!/bin/bash\necho 'user script'\n")
-
-        result = self.run_install(manifest=manifest, strict=True)
-
-        self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
-        self.assertIn("not envy-managed", result.stderr.lower())
+        self.assertIn(b"envy-managed", script_path.read_bytes())
 
     def test_install_removes_obsolete_scripts(self):
         """Install removes obsolete envy-managed scripts."""
@@ -701,7 +672,7 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
 
-        obsolete_name = "old_tool.bat" if sys.platform == "win32" else "old_tool"
+        obsolete_name = "old_tool.exe" if sys.platform == "win32" else "old_tool"
         obsolete_path = bin_dir / obsolete_name
         obsolete_path.write_text("# envy-managed v1.0.0\nold content\n")
 
@@ -764,7 +735,7 @@ PACKAGES = {{
         )
         result = self.run_sync_only(manifest=manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         self.assertTrue((bin_dir / script_name).exists())
 
     def test_install_timestamp_preserved_when_content_unchanged(self):
@@ -781,7 +752,7 @@ PACKAGES = {{
         self.assertEqual(result1.returncode, 0, f"stderr: {result1.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
 
         # Set mtime to a known past date to reliably detect rewrites
@@ -808,9 +779,9 @@ PACKAGES = {{
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        content = (bin_dir / script_name).read_text()
-        self.assertIn("envy-managed schema \"", content)
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
+        content = (bin_dir / script_name).read_bytes()
+        self.assertIn(b"envy-managed schema \"", content)
 
     def _write_legacy_stamped_script(self, script_path):
         """Plant a script in the pre-change `# envy-managed <release-version>` format."""
@@ -832,7 +803,7 @@ PACKAGES = {{
 
         bin_dir = self.test_dir / "envy-bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
 
         self._write_legacy_stamped_script(script_path)
@@ -849,40 +820,10 @@ PACKAGES = {{
             "Legacy-format script should have been rewritten, but timestamp is unchanged",
         )
 
-        new_content = script_path.read_text()
-        self.assertIn("envy-managed schema \"", new_content)
-        self.assertNotIn("1.2.3", new_content)
-        self.assertNotIn("legacy", new_content)
-
-    def test_install_strict_accepts_legacy_envy_managed_stamp(self):
-        """Strict mode must treat legacy `# envy-managed <release-version>` as envy-owned, not as a user-owned conflict, and migrate it."""
-        product_path = self.write_spec("product_provider", SPEC_PRODUCT_PROVIDER)
-
-        manifest = self.create_manifest(f"""
-PACKAGES = {{
-    {{ spec = "local.product_provider@v1", source = "{product_path}" }},
-}}
-""")
-
-        bin_dir = self.test_dir / "envy-bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
-        script_path = bin_dir / script_name
-
-        self._write_legacy_stamped_script(script_path)
-
-        result = self.run_install(manifest=manifest, strict=True)
-
-        self.assertEqual(
-            result.returncode, 0,
-            f"Strict install rejected a legacy envy-managed stamp as a conflict; stderr: {result.stderr}",
-        )
-        self.assertNotIn("not envy-managed", result.stderr.lower())
-
-        migrated = script_path.read_text()
-        self.assertIn("envy-managed schema \"", migrated)
-        self.assertNotIn("1.2.3", migrated)
-        self.assertNotIn("legacy", migrated)
+        new_content = script_path.read_bytes()
+        self.assertIn(b"envy-managed schema \"", new_content)
+        self.assertNotIn(b"1.2.3", new_content)
+        self.assertNotIn(b"legacy", new_content)
 
     def test_install_legacy_migration_settles_into_idempotence(self):
         """After a legacy-stamp script is migrated, the next install is a no-op (mtime unchanged)."""
@@ -896,15 +837,15 @@ PACKAGES = {{
 
         bin_dir = self.test_dir / "envy-bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
 
         self._write_legacy_stamped_script(script_path)
 
         result1 = self.run_install(manifest=manifest)
         self.assertEqual(result1.returncode, 0, f"stderr: {result1.stderr}")
-        migrated = script_path.read_text()
-        self.assertIn("envy-managed schema \"", migrated)
+        migrated = script_path.read_bytes()
+        self.assertIn(b"envy-managed schema \"", migrated)
 
         jan_1_2000 = time.mktime((2000, 1, 1, 0, 0, 0, 0, 0, 0))
         os.utime(script_path, (jan_1_2000, jan_1_2000))
@@ -917,7 +858,7 @@ PACKAGES = {{
             mtime_after, jan_1_2000,
             "Post-migration install should be a no-op, but the script was rewritten",
         )
-        self.assertEqual(script_path.read_text(), migrated)
+        self.assertEqual(script_path.read_bytes(), migrated)
 
     def test_install_rewrites_script_with_mismatched_schema_version(self):
         """A stamped script whose schema version drifts gets re-stamped on next install."""
@@ -935,19 +876,19 @@ PACKAGES = {{
         self.assertEqual(result1.returncode, 0, f"stderr: {result1.stderr}")
 
         bin_dir = self.test_dir / "envy-bin"
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         script_path = bin_dir / script_name
 
-        canonical = script_path.read_text()
-        self.assertIn("envy-managed schema \"", canonical)
+        canonical = script_path.read_bytes()
+        self.assertIn(b"envy-managed schema \"", canonical)
 
         mutated = re.sub(
-            r'schema "\d+"',
-            'schema "999"',
+            rb'schema "\d+"',
+            b'schema "999"',
             canonical,
         )
         self.assertNotEqual(canonical, mutated, "Failed to mutate version stamp")
-        script_path.write_text(mutated)
+        script_path.write_bytes(mutated)
 
         jan_1_2000 = time.mktime((2000, 1, 1, 0, 0, 0, 0, 0, 0))
         os.utime(script_path, (jan_1_2000, jan_1_2000))
@@ -961,9 +902,9 @@ PACKAGES = {{
             "Script with mismatched schema version should have been rewritten",
         )
 
-        restored = script_path.read_text()
+        restored = script_path.read_bytes()
         self.assertEqual(restored, canonical)
-        self.assertNotIn('schema "999"', restored)
+        self.assertNotIn(b'schema "999"', restored)
 
     def test_product_script_execution_and_arg_forwarding(self):
         """Product scripts execute correctly and forward arguments."""
@@ -1018,7 +959,7 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
 
         # Test 1: Execute product script without arguments
-        script_name = "echotool.bat" if sys.platform == "win32" else "echotool"
+        script_name = "echotool.exe" if sys.platform == "win32" else "echotool"
         script_path = bin_dir / script_name
         self.assertTrue(
             script_path.exists(), f"Product script not created: {script_path}"
@@ -1099,7 +1040,7 @@ PACKAGES = {{
 
         bin_dir = self.test_dir / "envy-bin"
 
-        script_name = "failtool.bat" if sys.platform == "win32" else "failtool"
+        script_name = "failtool.exe" if sys.platform == "win32" else "failtool"
         script_path = bin_dir / script_name
         self.assertTrue(
             script_path.exists(), f"Product script not created: {script_path}"
@@ -1137,13 +1078,13 @@ PACKAGES = {{
         self.assertTrue(bin_dir.exists())
 
         # Tool script should exist
-        tool_script = "tool.bat" if sys.platform == "win32" else "tool"
+        tool_script = "tool.exe" if sys.platform == "win32" else "tool"
         self.assertTrue(
             (bin_dir / tool_script).exists(), "tool script should be created"
         )
 
         # Library script should NOT exist
-        library_script = "library.bat" if sys.platform == "win32" else "library"
+        library_script = "library.exe" if sys.platform == "win32" else "library"
         self.assertFalse(
             (bin_dir / library_script).exists(),
             "library script should NOT be created (script=false)",
@@ -1182,14 +1123,14 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue((bin_dir / "tool").exists(), "POSIX product script missing")
         self.assertTrue(
-            (bin_dir / "tool.bat").exists(), "Windows product script missing"
+            (bin_dir / "tool.exe").exists(), "Windows product script missing"
         )
         self.assertTrue((bin_dir / "envy").exists(), "POSIX bootstrap missing")
         self.assertTrue((bin_dir / "envy.bat").exists(), "Windows bootstrap missing")
 
         # Both should be envy-managed
         self.assertIn("envy-managed", (bin_dir / "tool").read_text())
-        self.assertIn("envy-managed", (bin_dir / "tool.bat").read_text())
+        self.assertIn(b"envy-managed", (bin_dir / "tool.exe").read_bytes())
         self.assertIn("envy-managed", (bin_dir / "envy").read_text())
         self.assertIn("envy-managed", (bin_dir / "envy.bat").read_text())
 
@@ -1210,7 +1151,7 @@ PACKAGES = {{
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue(os.access(bin_dir / "tool", os.X_OK))
         self.assertTrue(os.access(bin_dir / "envy", os.X_OK))
-        self.assertFalse(os.access(bin_dir / "tool.bat", os.X_OK))
+        self.assertFalse(os.access(bin_dir / "tool.exe", os.X_OK))
         self.assertFalse(os.access(bin_dir / "envy.bat", os.X_OK))
 
     def test_install_platform_all_cleanup_removes_obsolete_for_both(self):
@@ -1405,7 +1346,7 @@ PACKAGES = {{
             "POSIX script for linux-only product should exist",
         )
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "Windows script for linux-only product should NOT exist",
         )
 
@@ -1415,7 +1356,7 @@ PACKAGES = {{
             "POSIX script for unconstrained product should exist",
         )
         self.assertTrue(
-            (bin_dir / "cross.bat").exists(),
+            (bin_dir / "cross.exe").exists(),
             "Windows script for unconstrained product should exist",
         )
 
@@ -1445,13 +1386,13 @@ PACKAGES = {{
             "POSIX script for linux-only product should exist after install with platforms all",
         )
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "Windows script for linux-only product should NOT exist",
         )
 
         # Cross-platform product should still get both
         self.assertTrue((bin_dir / "cross").exists())
-        self.assertTrue((bin_dir / "cross.bat").exists())
+        self.assertTrue((bin_dir / "cross.exe").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS-specific test")
     def test_sync_only_platform_all_darwin_only_creates_posix_not_bat(self):
@@ -1474,7 +1415,7 @@ PACKAGES = {{
             "POSIX script for darwin-only product should exist",
         )
         self.assertFalse(
-            (bin_dir / "brewtool.bat").exists(),
+            (bin_dir / "brewtool.exe").exists(),
             "Windows script for darwin-only product should NOT exist",
         )
 
@@ -1513,7 +1454,7 @@ PACKAGES = {{
 
         # The linux-only product keeps its POSIX script and never gets a .bat.
         self.assertTrue((bin_dir / "aptutil").exists())
-        self.assertFalse((bin_dir / "aptutil.bat").exists())
+        self.assertFalse((bin_dir / "aptutil.exe").exists())
 
     def test_empty_platforms_matches_all(self):
         """Package without platforms field gets scripts on all requested platforms."""
@@ -1530,7 +1471,7 @@ PACKAGES = {{
 
         bin_dir = self.test_dir / "envy-bin"
         self.assertTrue((bin_dir / "cross").exists())
-        self.assertTrue((bin_dir / "cross.bat").exists())
+        self.assertTrue((bin_dir / "cross.exe").exists())
 
     def test_spec_platforms_intersects_with_manifest_platforms(self):
         """Spec PLATFORMS intersected with manifest platforms narrows constraint."""
@@ -1557,7 +1498,7 @@ PACKAGES = {{
             "POSIX script for linux-only product should exist",
         )
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "Windows script for linux-only product should NOT exist",
         )
 
@@ -1582,7 +1523,7 @@ PACKAGES = {{
             "POSIX script should exist (spec PLATFORMS includes linux)",
         )
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "Windows script should NOT exist (spec PLATFORMS is linux-only)",
         )
 
@@ -1607,7 +1548,7 @@ PACKAGES = {{
             "No POSIX script when intersection is empty",
         )
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "No Windows script when intersection is empty",
         )
 
@@ -1658,7 +1599,7 @@ PACKAGES = {{
             "POSIX script for darwin-only package should exist",
         )
         self.assertFalse(
-            (bin_dir / "darwindep.bat").exists(),
+            (bin_dir / "darwindep.exe").exists(),
             "Windows script for darwin-only package should NOT exist",
         )
 
@@ -1668,7 +1609,7 @@ PACKAGES = {{
             "POSIX script for unconstrained dependency should exist",
         )
         self.assertTrue(
-            (bin_dir / "cross.bat").exists(),
+            (bin_dir / "cross.exe").exists(),
             "Windows script for unconstrained dependency should exist",
         )
 
@@ -1709,7 +1650,7 @@ PACKAGES = {{
             "POSIX script for cross-platform product should exist after install",
         )
         self.assertTrue(
-            (bin_dir / "cross.bat").exists(),
+            (bin_dir / "cross.exe").exists(),
             "Windows script for cross-platform product should exist after install",
         )
 
@@ -1735,7 +1676,7 @@ PACKAGES = {{
         )
         # linux does not map to windows — no .bat
         self.assertFalse(
-            (bin_dir / "aptutil.bat").exists(),
+            (bin_dir / "aptutil.exe").exists(),
             "Windows script for linux-only product should NOT exist",
         )
 
@@ -1793,7 +1734,7 @@ PACKAGES = {{
         result = self.run_install(self.product_manifest("true"))
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         self.assertTrue((self.test_dir / "envy-bin" / script_name).exists())
 
     def test_install_without_deploy_leaves_the_bin_dir_alone(self):
@@ -1810,7 +1751,7 @@ PACKAGES = {{
         result = self.run_install(self.product_manifest("true"), "--sync-only")
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        script_name = "tool.bat" if sys.platform == "win32" else "tool"
+        script_name = "tool.exe" if sys.platform == "win32" else "tool"
         self.assertTrue((self.test_dir / "envy-bin" / script_name).exists())
 
     def test_sync_only_without_deploy_stamps_launchers_and_warns(self):
@@ -2235,7 +2176,7 @@ class TestDeclaredPlatforms(EnvyTestCase):
     def test_narrowing_all_to_the_host_removes_the_other_oss_scripts(self):
         """Narrowing all to one OS deletes envy's other-OS scripts on the next --sync-only."""
         self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
-        self.assertEqual(["envy", "envy.bat", "tool", "tool.bat"], self.listing())
+        self.assertEqual(["envy", "envy.bat", "tool", "tool.exe"], self.listing())
 
         run = self.sync_only(self.manifest(HOST))
         self.assertEqual(0, run.returncode, run.stderr)
@@ -2439,15 +2380,16 @@ class TestDeclaredPlatforms(EnvyTestCase):
 
     def test_a_differently_cased_bat_is_still_a_windows_script(self):
         """On a case-insensitive filesystem an unchanged 'envy.BAT' keeps its case; the
-        sweep must not read it, or 'TOOL.BAT', as a POSIX file."""
+        sweep must not read it, or 'TOOL.EXE', as a POSIX file. The shim takes its
+        product's spelling: it names the product by its stored name."""
         self.assertEqual(0, self.sync_only(self.manifest("all")).returncode)
         if not (self.bin / "ENVY.BAT").exists():
             self.skipTest("case-sensitive filesystem")
         (self.bin / "envy.bat").rename(self.bin / "envy.BAT")
-        (self.bin / "tool.bat").rename(self.bin / "TOOL.BAT")
+        (self.bin / "tool.exe").rename(self.bin / "TOOL.EXE")
         run = self.sync_only(self.manifest("all"))  # read as POSIX, the prune takes them
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual(["TOOL.BAT", "envy", "envy.BAT", "tool"], self.listing())
+        self.assertEqual(["envy", "envy.BAT", "tool", "tool.exe"], self.listing())
 
     def test_deployment_off_sync_only_resolves_nothing(self):
         """Launchers and .luarc.json need no product, so an unresolvable spec can't block

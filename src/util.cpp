@@ -679,11 +679,9 @@ void util_apply_script_eol(std::string &script, platform_id plat) {
   }
 }
 
-script_write util_write_script(std::filesystem::path const &path,
-                               std::string content,
-                               platform_id plat) {
-  util_apply_script_eol(content, plat);
-
+script_write util_write_if_changed(std::filesystem::path const &path,
+                                   std::string_view content,
+                                   util_file_mode mode) {
   auto const existing{ util_read_file_or_empty(path) };
   // Same bytes, no owner +x: a POSIX script committed from Windows. Mode bits, not
   // access(2), which a deny ACL or noexec mount fails on every run.
@@ -693,17 +691,23 @@ script_write util_write_script(std::filesystem::path const &path,
     auto const perms{ fs::status(path, ec).permissions() };
     return !ec && (perms & fs::perms::owner_exec) != fs::perms::none;
   } };
-  if (existing == content && (plat == platform_id::WINDOWS || has_exec_bit())) {
+  if (existing == content && (mode != util_file_mode::EXECUTABLE || has_exec_bit())) {
     return script_write::UNCHANGED;
   }
+  util_write_file(path, content, mode);
+  return existing.empty() ? script_write::CREATED : script_write::UPDATED;
+}
 
+script_write util_write_script(std::filesystem::path const &path,
+                               std::string content,
+                               platform_id plat) {
+  util_apply_script_eol(content, plat);
   // A WINDOWS-target script is data on a POSIX host -- cross-deploying one and then
   // marking it executable only invites the shell to try to run a batch file.
-  util_write_file(
+  return util_write_if_changed(
       path,
       content,
       plat == platform_id::WINDOWS ? util_file_mode::DEFAULT : util_file_mode::EXECUTABLE);
-  return existing.empty() ? script_write::CREATED : script_write::UPDATED;
 }
 
 scoped_path_cleanup::scoped_path_cleanup(std::filesystem::path path)
