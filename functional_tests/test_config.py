@@ -176,20 +176,26 @@ def is_pwsh_runtime_crash(result: subprocess.CompletedProcess) -> bool:
 def run_pwsh(cmd, retries: int = 3, delay: float = 0.5, **kwargs):
     """Run a pwsh command, retrying .NET-runtime crashes.
 
+    Each launch gets its own XDG_CACHE_HOME, where pwsh keeps its JIT startup profile.
+    Concurrent launches sharing that file corrupt it, and every later launch then aborts
+    with "The given assembly name was invalid" (PowerShell#26528); the suite's parallel
+    pwsh tests did exactly that to the runner's ~/.cache/powershell, and to a developer's.
+
     See is_pwsh_runtime_crash; genuine failures are returned as-is. When every
     attempt hits the runtime-crash signature, pwsh itself is broken on this
-    runner (observed on some GitHub linux-x64 images where CoreCLR aborts at
-    startup for every invocation) — that is environmental, not the behavior under
-    test, so the test is skipped rather than failed. A real hook failure exits
-    cleanly with the wrong output (never a managed-runtime abort), so it is never
-    skipped here.
+    runner — that is environmental, not the behavior under test, so the test is
+    skipped rather than failed. A real hook failure exits cleanly with the wrong
+    output (never a managed-runtime abort), so it is never skipped here.
 
     The retry line reports the exit status, not just stderr: the SIGSEGV mode
     prints nothing, so a stderr-only message logged a blank reason.
     """
+    base = kwargs.pop("env", None)
     last = ""
     for attempt in range(retries):
-        result = run(cmd, **kwargs)
+        with tempfile.TemporaryDirectory(prefix="pwsh-cache-") as cache:
+            env = {**(os.environ if base is None else base), "XDG_CACHE_HOME": cache}
+            result = run(cmd, env=env, **kwargs)
         if not is_pwsh_runtime_crash(result):
             return result
         detail = (result.stderr or "").strip()[:120]
