@@ -9,9 +9,12 @@ CoreCLR crash on demand is not possible — so it is pinned here instead.
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 from . import test_config
 
@@ -130,6 +133,31 @@ class TestPwshCrashRetry(unittest.TestCase):
         )
         self.assertEqual(1, result.returncode)
         self.assertIn("real failure", result.stderr)
+
+
+class TestPwshCacheIsolation(unittest.TestCase):
+    """Concurrent pwsh launches sharing one JIT startup profile corrupt it, and every later
+    launch aborts (PowerShell#26528); run_pwsh gives each launch its own XDG_CACHE_HOME."""
+
+    REPORT = ("import json, os, sys; json.dump([os.environ.get(k, '') for k in "
+              "('XDG_CACHE_HOME', 'ENVY_PROBE')], sys.stdout)")
+
+    def _launch(self, **kwargs) -> tuple[Path, str]:
+        result = test_config.run_pwsh([sys.executable, "-c", self.REPORT],
+                                      capture_output=True, text=True, **kwargs)
+        cache, probe = json.loads(result.stdout)
+        return Path(cache), probe
+
+    def test_each_launch_gets_its_own_cache_home(self) -> None:
+        shared = test_config.RUN_TEMP_ROOT / "shared-cache"
+        env = {**os.environ, "XDG_CACHE_HOME": str(shared), "ENVY_PROBE": "kept"}
+        (given, probe), (inherited, _) = self._launch(env=env), self._launch()
+        self.assertEqual("kept", probe)  # the rest of the caller's env still arrives
+        self.assertNotEqual(given, inherited)
+        for cache in (given, inherited):
+            self.assertNotEqual(shared, cache)
+            self.assertTrue(cache.is_relative_to(test_config.RUN_TEMP_ROOT), cache)
+            self.assertFalse(cache.exists())  # removed with the launch
 
 
 if __name__ == "__main__":
