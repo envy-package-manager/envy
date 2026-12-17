@@ -399,4 +399,20 @@ TEST_CASE("file_holders: names this process while it holds the file") {
 
 #endif  // _WIN32
 
+TEST_CASE(
+    "throw_symlink_unavailable: names the package, the link, the cause and the fix") {
+  auto const message{ [](std::string_view package) {
+    try {
+      platform::throw_symlink_unavailable(package, "bin/cc -> clang");
+    } catch (platform::symlink_unavailable const &e) { return std::string{ e.what() }; }
+    return std::string{};
+  } };
+
+  auto const named{ message("arm.gcc@v2") };
+  CHECK(named.starts_with("arm.gcc@v2: cannot create symbolic link bin/cc -> clang: "));
+  CHECK(named.find("Developer Mode") != std::string::npos);
+  CHECK(named.find("elevated") != std::string::npos);
+  CHECK(message("").starts_with("cannot create symbolic link bin/cc -> clang: "));
+}
+
 }  // namespace envy

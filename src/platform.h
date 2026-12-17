@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -173,6 +174,28 @@ std::vector<file_holder> file_holders(std::filesystem::path const &path);
 // (FILE_ATTRIBUTE_NOT_CONTENT_INDEXED).  Children inherit the attribute.
 // POSIX: no-op.
 void mark_not_indexed(std::filesystem::path const &dir);
+
+// A payload holds a symlink this process cannot create. envy never writes a stub or drops
+// the entry in its place -- the tree would differ by machine -- and no fallback does
+// better on the same host, so a depot import rethrows this rather than fetching.
+class symlink_unavailable : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+// False when this process cannot create symbolic links: on Windows, one neither elevated
+// nor under Developer Mode. Probed once, with a dangling link in the temp dir; any other
+// probe failure says true, leaving the real creation to report. ENVY_TEST_NO_SYMLINKS
+// answers false on every platform, so tests reach the refusal on any host.
+bool symlinks_available();
+
+// Throws symlink_unavailable naming `package` (empty: none) and the link `entry`, saying
+// why and how to fix it.
+[[noreturn]] void throw_symlink_unavailable(std::string_view package,
+                                            std::string_view entry);
+
+// symlinks_available()'s per-OS probe; not called directly.
+bool symlink_probe();
 
 [[noreturn]] void terminate_process();
 

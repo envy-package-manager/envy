@@ -7,7 +7,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdlib>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -139,6 +141,22 @@ std::vector<dir_size> dir_sizes(std::vector<std::filesystem::path> const &roots,
                                 unsigned threads,
                                 dir_scan_progress progress) {
   return scan_pool{ roots, threads, progress }.results();
+}
+
+bool symlinks_available() {
+  static bool const available{ !std::getenv("ENVY_TEST_NO_SYMLINKS") && symlink_probe() };
+  return available;
+}
+
+void throw_symlink_unavailable(std::string_view package, std::string_view entry) {
+  std::string msg{ package };
+  if (!msg.empty()) { msg += ": "; }
+  msg.append("cannot create symbolic link ").append(entry);
+  msg +=
+      ": this Windows account may not create symbolic links. envy keeps a payload's "
+      "symlinks as symlinks, so turn on Developer Mode (Settings > System > For "
+      "developers) or run envy from an elevated prompt, then run it again.";
+  throw symlink_unavailable{ msg };
 }
 
 }  // namespace envy::platform

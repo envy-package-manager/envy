@@ -179,6 +179,24 @@ std::filesystem::path create_unique_temp_file(std::string_view prefix) {
   return p;
 }
 
+bool symlink_probe() {
+  // A dangling link needs the same right as any other and no target. The flag is the one
+  // libarchive and libgit2 pass: under Developer Mode it is the whole right.
+  std::error_code ec;
+  auto const dir{ std::filesystem::temp_directory_path(ec) };
+  if (ec) { return true; }
+  auto const link{ dir /
+                   ("envy-symlink-probe-" + std::to_string(::GetCurrentProcessId())) };
+  ::DeleteFileW(link.c_str());
+  if (::CreateSymbolicLinkW(link.c_str(),
+                            L"envy-symlink-probe-target",
+                            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+    ::DeleteFileW(link.c_str());
+    return true;
+  }
+  return ::GetLastError() != ERROR_PRIVILEGE_NOT_HELD;
+}
+
 std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
   static std::atomic<uint64_t> counter{ 0 };
   DWORD const pid{ ::GetCurrentProcessId() };

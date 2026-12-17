@@ -7,6 +7,7 @@
 #include "package_depot.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
+#include "platform.h"
 #include "sha256.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -42,6 +43,7 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   // mistake for its own: the install phase once marked a truncated pkg/ complete.
   fs::path const staging{ lock.work_dir() / "import" };
   scoped_path_cleanup const cleanup{ staging };
+  tui::log_ctx_scope const log_ctx{ identity };  // `envy import <archive>` sets none
 
   try {
     tui_actions::extract_tracked(archive, staging, {}, section, identity, name);
@@ -103,7 +105,8 @@ void run_import_phase(pkg *p, engine &eng) {
 
   tui::debug("import: depot hit — importing %s", location->url.c_str());
 
-  // Every failure below falls through to the fetch phase, which builds from source.
+  // Every failure below but a refused symlink falls through to the fetch phase, which
+  // builds from source.
   auto const imported{ [&]() -> std::optional<depot_import> {
     scoped_path_cleanup download{ fs::path{} };  // gone once imported, or not
     try {
@@ -172,6 +175,8 @@ void run_import_phase(pkg *p, engine &eng) {
                                   p->tui_section,
                                   p->cfg->identity,
                                   {});
+    } catch (platform::symlink_unavailable const &) {
+      throw;  // a source build makes the same links: no fallback does better
     } catch (std::exception const &e) {
       ENVY_TRACE(depot_check,
                  p->cfg->identity,

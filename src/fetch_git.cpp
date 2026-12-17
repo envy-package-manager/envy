@@ -2,6 +2,7 @@
 
 #include "glob.h"
 #include "libgit2_util.h"
+#include "platform.h"
 #include "trace.h"
 #include "tui.h"
 #include "util.h"
@@ -130,10 +131,18 @@ repo_ptr init_repo(std::filesystem::path const &gitdir,
     throw_git_error({ "fetch_git: cannot create ", gitdir, ": " });
   }
   repo_ptr repo{ raw, git_repository_free };
+  config_ptr const cfg{ repo_config(repo.get()) };
 
+  // A link checks out as a link, whatever the host's git config says: libgit2 writes
+  // core.symlinks=false on Windows unless it opts in, and checks the link out as a file
+  // holding its target -- a tree that differs by machine. A host without the right is
+  // refused before checkout (git_tree::checkout).
+  if (git_config_set_bool(cfg.get(), "core.symlinks", 1)) {
+    throw_git_error({ "fetch_git: cannot configure ", gitdir, ": " });
+  }
 #ifdef _WIN32
   // Submodule trees nest deep under a cache root; MAX_PATH is no limit git keeps either.
-  if (git_config_set_bool(repo_config(repo.get()).get(), "core.longpaths", 1)) {
+  if (git_config_set_bool(cfg.get(), "core.longpaths", 1)) {
     throw_git_error({ "fetch_git: cannot configure ", gitdir, ": " });
   }
 #endif
@@ -333,7 +342,7 @@ class git_tree : unmovable {
         trace_spec_,
         job.url);
 
-    checkout(job, sha, prog);
+    checkout(job, sha, trace_spec_, prog);
     progress_.finished(prog);
 
     ENVY_TRACE(git_fetch,
@@ -370,8 +379,32 @@ class git_tree : unmovable {
     if (git_remote_fetch(remote, &arr, &opts, nullptr)) { fail("fetch from"); }
   }
 
+  // The first link `commit`'s tree holds, as a path from its root; empty if none.
+  static std::string first_link(git_object *commit) {
+    git_object *raw{ nullptr };
+    if (git_object_peel(&raw, commit, GIT_OBJECT_TREE)) {
+      throw_git_error({ "fetch_git: cannot read the tree of a commit: " });
+    }
+    object_ptr const tree{ raw, git_object_free };
+    std::string link;
+    int const rc{ git_tree_walk(
+        reinterpret_cast<::git_tree const *>(tree.get()),
+        GIT_TREEWALK_PRE,
+        [](char const *root, git_tree_entry const *e, void *payload) noexcept -> int {
+          if (git_tree_entry_filemode(e) != GIT_FILEMODE_LINK) { return 0; }
+          static_cast<std::string *>(payload)->append(root).append(git_tree_entry_name(e));
+          return GIT_EUSER;
+        },
+        &link) };
+    if (rc < 0 && rc != GIT_EUSER) {
+      throw_git_error({ "fetch_git: cannot walk the tree of a commit: " });
+    }
+    return link;
+  }
+
   static void checkout(git_job const &job,
                        std::string const &sha,
+                       std::string const &trace_spec,
                        git_progress::repo *prog) {
     git_oid oid;
     git_object *raw{ nullptr };
@@ -381,6 +414,16 @@ class git_tree : unmovable {
                         { "fetch_git: ", job.url, " has no commit ", sha });
     }
     object_ptr const commit{ raw, git_object_free };
+
+    // core.symlinks is pinned (init_repo), so a host that cannot make links would fail
+    // partway with a message naming neither cause nor fix; refuse before writing any.
+    if (!platform::symlinks_available()) {
+      if (auto const link{ first_link(commit.get()) }; !link.empty()) {
+        platform::throw_symlink_unavailable(
+            trace_spec,
+            job.path.empty() ? link : job.path + "/" + link);
+      }
+    }
 
     git_checkout_options const opts{ [&] {
       git_checkout_options o;

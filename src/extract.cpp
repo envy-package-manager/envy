@@ -1,6 +1,7 @@
 #include "extract.h"
 
 #include "glob.h"
+#include "platform.h"
 #include "trace.h"
 #include "tui.h"
 #include "tui_actions.h"
@@ -427,6 +428,14 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
                                            : glob_canonical_path(entry_path) };
     if (!selectors.empty() && !selectors.selects(canonical_entry, selector_matched)) {
       continue;  // Not selected: leave it compressed, never touch the disk.
+    }
+
+    // Asked before libarchive tries, whose own failure names neither cause nor fix.
+    if (archive_entry_filetype(entry) == AE_IFLNK && !platform::symlinks_available()) {
+      char const *target{ archive_entry_symlink(entry) };
+      platform::throw_symlink_unavailable(
+          tui::log_ctx(),
+          std::string{ entry_path } + " -> " + (target ? target : ""));
     }
 
     std::filesystem::path const full_path{ destination / entry_path };
