@@ -362,8 +362,8 @@ STAGE = function(fetch_dir, stage_dir, tmp_dir, options)
   if envy.PLATFORM == "windows" then
     envy.run([[
       Set-Content -Path inherited_path.txt -Value ("PATH=" + $env:Path)
-      $echoPath = (Get-Command echo.exe).Source
-      Set-Content -Path which_echo.txt -Value $echoPath
+      $wherePath = (Get-Command where.exe).Source  # System32: on every PATH
+      Set-Content -Path which_where.txt -Value $wherePath
       if ($env:Path -and $env:Path.Length -gt 0) {{
         Set-Content -Path path_verification.txt -Value "PATH inherited"
       }} else {{
