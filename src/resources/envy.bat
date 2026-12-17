@@ -187,8 +187,9 @@ if "!ENVY_VERSION!"=="" (
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
-set "ENVY_LATEST_TMP=!TEMP!\envy-latest-%RANDOM%%RANDOM%.txt"
 set "ENVY_GOT="
+call :private_dir ENVY_LATEST_DIR || goto :latest_cleanup
+set "ENVY_LATEST_TMP=!ENVY_LATEST_DIR!\latest.txt"
 if defined ENVY_MIRROR_IS_S3 (
     call aws s3 cp --only-show-errors "!ENVY_MIRROR!/latest" "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1"
 ) else (
@@ -203,7 +204,7 @@ for /f "tokens=1" %%v in ("!ENVY_RAW_VERSION!") do set "ENVY_VERSION=%%v"
 set "ENVY_VERSION_SRC=!ENVY_MIRROR!/latest"
 call :check_version
 :latest_cleanup
-del "!ENVY_LATEST_TMP!" 2>nul
+if defined ENVY_LATEST_DIR rmdir /s /q "!ENVY_LATEST_DIR!" 2>nul
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM GitHub serves no `latest` object, so fall back to its redirect. Skipped for s3://
@@ -212,16 +213,17 @@ if defined ENVY_MIRROR_IS_S3 goto :version_fallback
 
 REM Parse the tag from the end of the redirect chain, not hop 1 (a repo rename inserts a
 REM hop ending in `latest`). To a file behind &&: --fail writes -w output on an HTTP error.
-set "ENVY_EFF_TMP=!TEMP!\envy-effective-%RANDOM%%RANDOM%.txt"
 set "ENVY_EFFECTIVE="
 set "ENVY_TAG="
 set "ENVY_GOT="
+call :private_dir ENVY_EFF_DIR || goto :effective_cleanup
+set "ENVY_EFF_TMP=!ENVY_EFF_DIR!\effective.txt"
 if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL -o nul -w "%%{url_effective}" --connect-timeout 5 --max-time 15 "!ENVY_LATEST_URL!" >"!ENVY_EFF_TMP!" 2>nul && set "ENVY_GOT=1")
 REM goto, not `if defined ... set /p`: cmd redirects whether or not the `if` body runs.
 if not defined ENVY_GOT goto :effective_cleanup
 set /p ENVY_EFFECTIVE=<"!ENVY_EFF_TMP!"
 :effective_cleanup
-del "!ENVY_EFF_TMP!" 2>nul
+if defined ENVY_EFF_DIR rmdir /s /q "!ENVY_EFF_DIR!" 2>nul
 if defined ENVY_EFFECTIVE set "ENVY_EFFECTIVE=!ENVY_EFFECTIVE:/=\!"
 if defined ENVY_EFFECTIVE for %%a in ("!ENVY_EFFECTIVE!") do set "ENVY_TAG=%%~nxa"
 if defined ENVY_TAG set "ENVY_VERSION=!ENVY_TAG!"
@@ -277,15 +279,7 @@ set "ENVY_ARCHIVE=envy-windows-!ENVY_ARCH!.zip"
 set "ENVY_URL=!ENVY_MIRROR!/v!ENVY_VERSION!/!ENVY_ARCHIVE!"
 REM Escape single quotes for PowerShell.
 set "ENVY_SAFE_URL=!ENVY_URL:'=''!"
-REM Atomic mkdir: %RANDOM% collides across concurrent bootstraps, mkdir does not.
-set /a ENVY_TEMP_TRIES=0
-:mktemp
-set "ENVY_TEMP_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
-mkdir "!ENVY_TEMP_DIR!" 2>nul && goto :gottemp
-set /a ENVY_TEMP_TRIES+=1
-if !ENVY_TEMP_TRIES! LSS 10 goto :mktemp
-echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1
-:gottemp
+call :private_dir ENVY_TEMP_DIR || (echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1)
 set "ENVY_TEMP_ZIP=!ENVY_TEMP_DIR!.zip"
 
 REM Download: prefer System32's curl.exe (policy-resistant), fall back to PowerShell.
@@ -398,6 +392,22 @@ rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
 REM Antivirus may still hold the exe that just ran; one retry after a second.
 if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
 goto :run
+
+REM :private_dir -- a new directory under TEMP, this launch's alone, into the variable %1;
+REM errorlevel 1 if TEMP refuses one. mkdir is the claim. Every cmd started in one second
+REM draws the same %RANDOM% sequence, so the Nth launcher of a busy second meets N-1 taken
+REM names: each costs a retry, never the launch. Only a name nobody holds counts as failing.
+REM Reached only by `call`.
+:private_dir
+set "%~1="
+set /a ENVY_DIR_TRIES=0
+:private_dir_next
+set "ENVY_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
+mkdir "!ENVY_DIR!" 2>nul && (set "%~1=!ENVY_DIR!" & exit /b 0)
+if exist "!ENVY_DIR!" goto :private_dir_next
+set /a ENVY_DIR_TRIES+=1
+if !ENVY_DIR_TRIES! LSS 3 goto :private_dir_next
+exit /b 1
 
 REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
 REM accepts a directory or a zero-length file. Reached only by `call`.

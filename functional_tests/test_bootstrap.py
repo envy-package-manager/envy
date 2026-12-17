@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -862,6 +863,81 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 self.assertEqual(tmp.resolve(), running.parent.parent)
                 self.assertEqual([running.parent.name], [p.name for p in tmp.iterdir()])
                 self.assertEqual([running.name], [p.name for p in running.parent.iterdir()])
+
+    @staticmethod
+    def _cmd_random(seed: int, count: int) -> list[int]:
+        """cmd's %RANDOM% draws: MSVC rand() seeded with the second cmd started."""
+        state, draws = seed & 0xFFFFFFFF, []
+        for _ in range(count):
+            state = (state * 214013 + 2531011) & 0xFFFFFFFF
+            draws.append((state >> 16) & 0x7FFF)
+        return draws
+
+    @unittest.skipUnless(sys.platform == "win32", "cmd's %RANDOM%")
+    def test_launchers_started_together_never_share_a_temp_name(self) -> None:
+        """Every cmd started in one second draws the same %RANDOM% sequence.
+
+        So the Nth launcher of a busy second -- parallel CI jobs, a build fanning out --
+        finds N-1 of its names taken. Taking every name the next seconds' launchers could
+        draw stands in for that crowd: an unpinned cold launch, which resolves a version
+        through both lookups and then downloads, must step past them all and touch none.
+        """
+        # The premise: were cmd to draw otherwise, the names below would guard nothing.
+        before = int(time.time())
+        drawn = subprocess.run(
+            ["cmd.exe", "/d", "/c", "echo %RANDOM% %RANDOM%"],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        self.assertIn(
+            [int(d) for d in drawn],
+            [self._cmd_random(s, 2) for s in range(before, int(time.time()) + 1)],
+            "cmd's %RANDOM% is no longer rand() seeded with its start second",
+        )
+
+        version = test_config.get_envy_version()
+        github = RedirectChainServer(
+            [
+                "/envy-package-manager/envy/releases/latest",
+                f"/envy-package-manager/envy/releases/tag/v{version}",
+            ]
+        )
+        github.start()
+        self.addCleanup(github.stop)
+        bootstrap = self._setup_test_project(
+            "missing_version.lua", fallback_version="9.9.9", latest_url=github.entry_url
+        )
+        tmp, env = self._scratch_tmp()
+
+        # Directories and files alike: a launcher writing a temp file it never claimed
+        # clobbers, then deletes, a neighbor's.
+        taken: dict[Path, bytes | None] = {}
+        first = int(time.time())
+        last = first + 20
+        for seed in range(first, last):
+            draws = self._cmd_random(seed, 40)
+            for a, b in zip(draws, draws[1:]):  # every offset: earlier draws shift pairs
+                taken[tmp / f"envy-{a}{b}"] = None
+                for kind in ("latest", "effective"):
+                    taken[tmp / f"envy-{kind}-{a}{b}.txt"] = b"a neighbor's\n"
+        for path, body in taken.items():
+            if body is None:
+                path.mkdir(exist_ok=True)
+            else:
+                path.write_bytes(body)
+        self.assertLess(int(time.time()), last - 1, "taking names outran their seconds")
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(
+            [f"/v{version}/envy-{_OS_NAME}-{_ARCH}{_EXT}"], self._archive_requests()
+        )
+        for path, body in taken.items():
+            if body is None:
+                self.assertEqual([], list(path.iterdir()), path)
+            else:
+                self.assertEqual(body, path.read_bytes(), path)
+        self.assertEqual(set(taken), set(tmp.iterdir()))
 
     def test_a_cold_bootstrap_repairs_a_truncated_cached_binary(self) -> None:
         """Types beside a binary that cannot run are not an install; the pass replaces it."""
