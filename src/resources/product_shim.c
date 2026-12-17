@@ -11,7 +11,7 @@
 //
 // envy.bat resolves and runs envy as it does for any command, passing `--project <bin>`
 // and nothing else; envy then splits ENVY_SHIM_CMDLINE by the C runtime's rules and runs
-// `product --run` (product_shim.h). No CRT, kernel32 only. CMakeLists.txt builds it, and
+// `bin <name>` (product_shim.h). No CRT, kernel32 only. CMakeLists.txt builds it, and
 // cmake/scripts/stamp_product_shim.py writes the envy-managed line into its DOS header.
 
 #define WIN32_LEAN_AND_MEAN
