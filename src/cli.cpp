@@ -103,6 +103,7 @@ cli_args cli_parse(int argc, char **argv) {
   // Help lists subcommands in registration order, so register them by name; the split
   // keeps 'state' in place. cli_tests enforces the order.
   register_cmds.operator()<cmd_activate,
+                           cmd_bin,
                            cmd_cache,
                            cmd_deactivate,
                            cmd_export,

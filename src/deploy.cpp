@@ -478,6 +478,28 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   }
 }
 
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+                                             manifest const &m) {
+  // Everywhere: off its platforms a command's entry runs nothing, rather than not exist
+  // for a hook or build script that calls it on every OS.
+  for (auto const &c : m.commands) {
+    auto const same{ std::ranges::find(products, c.name, &product_info::product_name) };
+    if (same == products.end()) {
+      products.push_back({ .product_name = c.name,
+                           .value = std::string{},
+                           .provider_canonical = {},
+                           .type = pkg_type::USER_MANAGED,
+                           .pkg_path = {},
+                           .script = true,
+                           .platforms = {} });
+    } else {
+      same->script = true;
+      same->platforms.clear();
+    }
+  }
+  return products;
+}
+
 bool deploy_active(envy_meta const &meta) {
   return meta.deploy.value_or(false) && meta.platforms &&
          util_parse_platforms(*meta.platforms) &&
@@ -488,7 +510,7 @@ void deploy_refresh(engine const &eng) {
   manifest const *const m{ eng.get_manifest() };
   if (!m || !deploy_active(m->meta)) { return; }
   fs::path const bin_dir{ m->manifest_path.parent_path() / *m->meta.bin };
-  auto const products{ eng.collect_all_products() };
+  auto const products{ deploy_bin_entries(eng.collect_all_products(), *m) };
   struct script {
     fs::path file;
     std::string product;  // empty: the launcher

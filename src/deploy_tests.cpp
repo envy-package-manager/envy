@@ -174,12 +174,12 @@ TEST_CASE("deploy: stamp_product_script differs by platform") {
   CHECK(win.starts_with("MZ"));
 }
 
-TEST_CASE("deploy: product scripts hand the tool to `envy product --run`") {
+TEST_CASE("deploy: bin-dir scripts hand their name to `envy bin`") {
   // The wrapper sets nothing itself: PATH, ENVY_PROJECT_ROOT and the project's ENV all
   // come from envy, so a caller inside another project's activation gets this one's.
   std::string const posix{ envy::deploy_stamp_product_script("foo",
                                                              envy::platform_id::POSIX) };
-  CHECK(posix.find("\n. \"$ENVY_SCRIPT_DIR/envy\" product --run \"foo\" -- \"$@\"") !=
+  CHECK(posix.find("\n. \"$ENVY_SCRIPT_DIR/envy\" bin \"foo\" -- \"$@\"") !=
         std::string::npos);  // sourced: one bash per call
   CHECK(posix.find("export") == std::string::npos);
 

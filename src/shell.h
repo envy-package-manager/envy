@@ -92,6 +92,26 @@ void shell_append_quoted_pwsh(std::string &out, std::string_view v);
 // `!`, and `%`/`^` behind `call`. Line breaks are refused outside POSIX.
 std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice shell);
 
+// How a COMMANDS string runs: `script` in `shell` as a program named `name`, `args` the
+// shell's own ("$@", $args, a custom shell's trailing argv). PowerShell reads script and
+// args from `env`, so no command line re-parses them; cmd is refused, since it would. A
+// custom file shell's script lands once under `script_dir`, named by its content.
+struct shell_command {
+  std::vector<std::string> argv;  // UTF-8, as shell_exec reads it
+  shell_env_t env;                // set in the command's env
+};
+shell_command shell_command_for(resolved_shell const &shell,
+                                std::string_view script,
+                                std::string_view name,
+                                std::vector<std::string> const &args,
+                                std::filesystem::path const &script_dir);
+
+// shell_command_for's built-in shells, per platform: those it cannot run throw.
+shell_command shell_builtin_command(shell_choice shell,
+                                    std::string_view script,
+                                    std::string_view name,
+                                    std::vector<std::string> const &args);
+
 // Validate custom shell configuration (checks executable exists and is accessible)
 void shell_validate_custom(custom_shell const &cfg);
 

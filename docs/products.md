@@ -68,7 +68,7 @@ PRODUCTS = {
   will run), past the bin-dir wrapper of the product that supplied it — so user-managed
   products take arguments too, and a PowerShell alias (`curl`) never shadows the program. A literal
   relative program is refused in a cache-managed spec (join it to a function's `pkg_dir`);
-  a user-managed relative value anchors at the project root under `--run`.
+  a user-managed relative value anchors at the project root under `envy bin`.
 
 ## In phase strings
 
@@ -184,10 +184,11 @@ bundle bump moves no entry.
 
 `envy product <name>` resolves the graph, extends the provider's closure to completion,
 and prints the rendered value to stdout — a command quoted for the platform's shell, for
-`eval`/`Invoke-Expression`, its program resolved as `--run` resolves it; scripts wanting
-an argv read `--json`, or run it with `--run`. A cache hit logs at DEBUG, so `$(envy product x)`
-stays quiet; a lazy install still reports. `--run` executes the product instead, in the
-project's activation — what deployed scripts call (see `docs/commands.md`). With no argument it lists every product:
+`eval`/`Invoke-Expression`, its program resolved as `envy bin` resolves it; scripts wanting
+an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs at DEBUG, so
+`$(envy product x)` stays quiet; a lazy install still reports. It never reads `COMMANDS`:
+naming the product asks for it. Running is `envy bin`'s, what deployed scripts call (see
+`docs/commands.md`). With no argument it lists every product:
 aligned `name  value  provider (user-managed)` rows on stderr (a command as declared; a function's result, or `(function)` off its platforms), or
 with `--json` a `{ name: resolved_value }` object on stdout, a command as its argv array
 (`null` where its `platforms` exclude the host, since nothing validated what it names) —

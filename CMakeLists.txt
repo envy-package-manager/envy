@@ -352,6 +352,7 @@ set(ENVY_BASE_SOURCES
     src/cli_parse.cpp
     src/cmd.cpp
     src/cmds/cmd_activate.cpp
+    src/cmds/cmd_bin.cpp
     src/cmds/cmd_cache.cpp
     src/cmds/cmd_deactivate.cpp
     src/cmds/cmd_export.cpp
@@ -397,6 +398,7 @@ set(ENVY_BASE_SOURCES
     src/lua_ctx/lua_envy_toml.cpp
     src/lua_ctx/lua_phase_context.cpp
     src/product_expand.cpp
+    src/product_run.cpp
     src/product_shim.cpp
     src/product_util.cpp
     src/reexec.cpp

@@ -54,7 +54,7 @@ class TestUtf8Paths(EnvyTestCase):
         self.assertEqual((pkg / "lua.txt").read_text(encoding="utf-8"), "helper")
         self.assertEqual((pkg / "envy.txt").read_text(encoding="utf-8"), "envy")
 
-        r = self.run_envy("product", "--manifest", m, "--run", "show")
+        r = self.run_envy("bin", "--manifest", m, "show")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "envy")
 

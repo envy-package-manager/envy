@@ -57,7 +57,7 @@ TEST_CASE("product_shim_split: UTF-8 passes through whole") {
         argv_t{ "t", "h\xc3\xa9llo w\xc3\xb6rld", "\xe2\x82\xac" });
 }
 
-TEST_CASE("product_shim_argv: envy.bat's bare --project becomes `product --run`") {
+TEST_CASE("product_shim_argv: envy.bat's bare --project becomes `bin <name>`") {
   auto const out{ envy::product_shim_argv({ "envy.exe", "--project", R"(C:\p\bin\.)" },
                                           "gn",
                                           { "gen", "", "out dir" }) };
@@ -65,8 +65,7 @@ TEST_CASE("product_shim_argv: envy.bat's bare --project becomes `product --run`"
   CHECK(*out == argv_t{ "envy.exe",
                         "--project",
                         R"(C:\p\bin\.)",
-                        "product",
-                        "--run",
+                        "bin",
                         "gn",
                         "--",
                         "gen",

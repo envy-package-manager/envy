@@ -7,6 +7,7 @@
 #include "luarc.h"
 #include "manifest.h"
 #include "pkg_state.h"
+#include "product_util.h"
 #include "tui.h"
 #include "util.h"
 
@@ -17,6 +18,8 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 namespace envy {
@@ -55,17 +58,37 @@ void cmd_install::execute() {
 
 namespace {
 
-// INSTALL_ON_RUN names products of the whole graph, on any platform: a Windows-only tool
-// lists from macOS too. A name nothing provides would install on no run of it.
-void check_install_on_run(manifest const &m, std::vector<product_info> const &products) {
-  for (auto const &name : m.install_on_run) {
-    if (std::ranges::none_of(products, [&](product_info const &p) {
-          return p.product_name == name;
-        })) {
-      throw_runtime_error({ m.manifest_path,
-                            ": INSTALL_ON_RUN names '",
-                            name,
-                            "', which no package provides" });
+// COMMANDS name products of the whole graph, on any platform: a Windows-only tool's
+// command is declared from macOS too. A name nothing provides would fail every run; a
+// function's names wait for the run that calls it.
+void check_commands(manifest const &m, std::vector<product_info> const &products) {
+  auto const provided{ [&](std::string const &name) {
+    return std::ranges::any_of(products, [&](product_info const &p) {
+      return p.product_name == name;
+    });
+  } };
+  for (auto const &c : m.commands) {
+    std::string const what{ util_path_to_utf8(m.manifest_path) + ": COMMANDS[\"" + c.name +
+                            "\"]" };
+    if (std::holds_alternative<project_command::product>(c.run) && !provided(c.name)) {
+      throw_runtime_error({ what, " has no run, and no package provides '", c.name, "'" });
+    }
+    std::vector<std::string> texts;
+    envy::visit(match{ [](project_command::product) {},
+                       [&](std::vector<std::string> const &argv) {
+                         texts.insert(texts.end(), argv.begin(), argv.end());
+                       },
+                       [](project_command::function) {},
+                       [&](std::string const &script) { texts.push_back(script); } },
+                c.run);
+    for (auto const &[_, value] : c.env) { texts.push_back(value); }
+    for (auto const &text : texts) {
+      for (auto const &h : product_util_placeholders(text)) {
+        if (!h.escape() && !provided(h.name)) {
+          throw_runtime_error(
+              { what, " runs '{{", h.name, "}}', which no package provides" });
+        }
+      }
     }
   }
 }
@@ -93,7 +116,7 @@ bool install_project(cmd_install::cfg const &cfg,
   fs::path const bin_dir{ manifest_dir / *m.meta.bin };  // manifest::load requires it
   bool const deploy{ m.meta.deploy.value_or(false) };
   bool const stamp{ cfg.sync_only || deploy };
-  bool const check_runs{ cfg.queries.empty() && !m.install_on_run.empty() };
+  bool const check_runs{ cfg.queries.empty() && !m.commands.empty() };
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
   auto const platforms{ stamp ? deploy_platforms(m.meta) : std::vector<platform_id>{} };
@@ -105,7 +128,7 @@ bool install_project(cmd_install::cfg const &cfg,
 
   auto const targets{ engine_resolve_targets(m.packages, cfg.queries, "install") };
   if (targets.empty() && !stamp) {  // an empty manifest's bin dir still stamps
-    if (check_runs) { check_install_on_run(m, {}); }
+    if (check_runs) { check_commands(m, {}); }
     return true;
   }
 
@@ -118,7 +141,7 @@ bool install_project(cmd_install::cfg const &cfg,
   bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
   auto const finalize{ [&](bool prune) {
     deploy_finalize(bin_dir,
-                    eng.collect_all_products(),
+                    deploy_bin_entries(eng.collect_all_products(), m),
                     platforms,
                     m.manifest_path,
                     m.meta,
@@ -130,7 +153,7 @@ bool install_project(cmd_install::cfg const &cfg,
     if ((deploy || check_runs) && !targets.empty()) {
       eng.resolve_graph(targets);  // installs nothing
     }
-    if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
+    if (check_runs) { check_commands(m, eng.collect_all_products()); }
     finalize(whole);
     return true;
   }
@@ -160,7 +183,7 @@ bool install_project(cmd_install::cfg const &cfg,
 
   if ((stamp || check_runs) && !other.empty()) { eng.resolve_graph(other); }
   if (stamp && !other.empty()) { finalize(whole); }
-  if (check_runs) { check_install_on_run(m, eng.collect_all_products()); }
+  if (check_runs) { check_commands(m, eng.collect_all_products()); }
   return true;
 }
 

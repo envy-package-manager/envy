@@ -461,7 +461,7 @@ std::vector<std::string> phase_argv(pkg *consumer,
                                &program) };
   if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
 
-  // Resolve as `--run` does: past aliases, builtins and the product's own wrapper.
+  // Resolve as `envy bin` does: past aliases, builtins and the product's own wrapper.
   std::filesystem::path const bin{ product_bin_dir(consumer) };
   if (auto found{ product_util_find_program(argv.front(),
                                             program,
@@ -473,23 +473,59 @@ std::vector<std::string> phase_argv(pkg *consumer,
   return argv;
 }
 
+// argv for COMMANDS text's `{{name}}`: installed payloads; a bare program found on the
+// command's PATH, past its bin-dir wrapper; unfound, it stays bare.
+std::vector<std::string> project_argv(pkg *provider,
+                                      std::string const &name,
+                                      product_expand_cfg const &cfg) {
+  std::string program;
+  auto argv{ product_util_run_argv(provider, name, cfg.state_root, &program) };
+  if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
+  std::string const *const path{ env_get(cfg.env, "PATH") };
+  if (auto found{ product_util_find_program(
+          argv.front(),
+          program,
+          path ? *path : std::string{},
+          cfg.cwd,
+          cfg.project_bin.empty() ? nullptr : &cfg.project_bin) }) {
+    argv.front() = std::move(*found);
+  }
+  return argv;
+}
+
 // Renders one placeholder; with `render` false, only checks it.
 std::string expand_one(std::string_view text,
                        product_placeholder const &h,
                        product_expand_cfg const &cfg,
                        dialect d,
                        bool render) {
-  if (!cfg.p) {
+  if (!cfg.p && !cfg.project) {
     throw_runtime_error({ cfg.what,
                           ": '{{",
                           h.name,
                           "}}' names a product, but no package's phase runs this" });
   }
   std::string const hint{ "; for the braces themselves write '{{{{" + h.name + "}}}}'" };
-  product_grant const grant{
-    product_authorize(cfg.p, cfg.phase, h.name, cfg.what, render, hint)
-  };
+  product_grant const grant{ [&] {
+    if (cfg.p) {
+      return product_authorize(cfg.p, cfg.phase, h.name, cfg.what, render, hint);
+    }
+    pkg *const provider{ cfg.project(h.name) };
+    if (!provider) {
+      throw_runtime_error({ cfg.what,
+                            ": '{{",
+                            h.name,
+                            "}}' names a product no package on this host provides",
+                            hint });
+    }
+    return product_grant{ .provider = provider };
+  }() };
   pkg *const q{ grant.provider };
+  auto const trace{ [&](bool allowed, std::string const &detail) {
+    if (render && cfg.p) {
+      product_trace(cfg.p, h.name, cfg.phase, grant, allowed, detail);
+    }
+  } };
   try {
     if (product_util_is_command(q, h.name)) {
       if (d == dialect::CUSTOM) {
@@ -522,6 +558,7 @@ std::string expand_one(std::string_view text,
       shell_choice const shell{ std::get<shell_choice>(cfg.shell) };  // not custom here
       std::string line{ [&] {
         try {
+          if (!cfg.p) { return shell_quote_argv(project_argv(q, h.name, cfg), shell); }
           return shell_quote_argv(
               phase_argv(
                   cfg.p,
@@ -546,7 +583,7 @@ std::string expand_one(std::string_view text,
           (at == 0 || text[at - 1] != '&')) {
         line.erase(0, 2);  // the author's `& {{yarn}}` already calls it
       }
-      product_trace(cfg.p, h.name, cfg.phase, grant, true, line);
+      trace(true, line);
       return line;
     }
 
@@ -577,10 +614,10 @@ std::string expand_one(std::string_view text,
                             h.name,
                             "}}' so the script resumes after it" });
     }
-    if (render) { product_trace(cfg.p, h.name, cfg.phase, grant, true, value); }
+    trace(true, value);
     return value;
   } catch (std::exception const &e) {
-    if (render) { product_trace(cfg.p, h.name, cfg.phase, grant, false, e.what()); }
+    trace(false, e.what());
     throw;
   }
 }
@@ -726,7 +763,7 @@ std::optional<std::vector<std::string>> product_phase_argv(
     std::filesystem::path const &cwd) {
   pkg *const provider{ [&]() -> pkg * {
     try {
-      return product_authorize(p, phase, name, "product --run", false).provider;
+      return product_authorize(p, phase, name, "bin", false).provider;
     } catch (std::exception const &) { return nullptr; }  // not this phase's to run
   }() };
   if (!provider) { return std::nullopt; }

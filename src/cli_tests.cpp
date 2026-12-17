@@ -3720,62 +3720,58 @@ TEST_CASE("cli_parse: --project reaches only the commands that anchor on a proje
   }
 }
 
-TEST_CASE("cli_parse: cmd_product --run") {
-  SUBCASE("the wrapper's form: name, '--', then the tool's arguments verbatim") {
-    auto const cfg{ accepts<envy::cmd_product::cfg>(
-        { "envy", "product", "--run", "go", "--", "build", "--flag", "--", "", "a b" }) };
-    CHECK(cfg.run);
-    CHECK(cfg.product_name == "go");
+TEST_CASE("cli_parse: cmd_bin") {
+  SUBCASE("the bin entry's form: name, '--', then the tool's arguments verbatim") {
+    auto const cfg{ accepts<envy::cmd_bin::cfg>(
+        { "envy", "bin", "go", "--", "build", "--flag", "--", "", "a b" }) };
+    CHECK(cfg.name == "go");
     CHECK(cfg.args == std::vector<std::string>{ "build", "--flag", "--", "", "a b" });
+    CHECK_FALSE(cfg.product);
+    CHECK_FALSE(cfg.command);
+    CHECK_FALSE(cfg.manifest_path.has_value());
   }
 
-  SUBCASE("no arguments") {
-    auto const cfg{ accepts<envy::cmd_product::cfg>(
-        { "envy", "product", "--run", "go" }) };
-    CHECK(cfg.run);
-    CHECK(cfg.product_name == "go");
-    CHECK(cfg.args.empty());
+  SUBCASE("no arguments, or an empty '--'") {
+    CHECK(accepts<envy::cmd_bin::cfg>({ "envy", "bin", "go" }).args.empty());
+    CHECK(accepts<envy::cmd_bin::cfg>({ "envy", "bin", "go", "--" }).args.empty());
   }
 
-  SUBCASE("an empty '--'") {
-    auto const cfg{ accepts<envy::cmd_product::cfg>(
-        { "envy", "product", "--run", "go", "--" }) };
-    CHECK(cfg.args.empty());
+  SUBCASE("--product or --command says which, not both") {
+    CHECK(accepts<envy::cmd_bin::cfg>({ "envy", "bin", "--product", "go" }).product);
+    CHECK(accepts<envy::cmd_bin::cfg>({ "envy", "bin", "--command", "go" }).command);
+    rejects({ "envy", "bin", "--product", "--command", "go" });
+    rejects({ "envy", "bin", "--command", "go", "--product" });
   }
 
-  SUBCASE("the launcher's --project anchors it") {
-    auto const cfg{ accepts<envy::cmd_product::cfg>(
-        { "envy", "--project", ".", "product", "--run", "go", "--", "x" }) };
+  SUBCASE("the launcher's --project anchors it; --manifest names one") {
+    auto const cfg{ accepts<envy::cmd_bin::cfg>(
+        { "envy", "--project", ".", "bin", "go", "--", "x" }) };
     REQUIRE(cfg.project_dir.has_value());
     CHECK(cfg.args == std::vector<std::string>{ "x" });
+    CHECK(*accepts<envy::cmd_bin::cfg>({ "envy", "bin", "go", "--manifest=/m/envy.lua" })
+               .manifest_path == std::filesystem::path{ "/m/envy.lua" });
   }
 
-  SUBCASE("absent by default") {
-    CHECK_FALSE(accepts<envy::cmd_product::cfg>({ "envy", "product", "go" }).run);
+  SUBCASE("a name is required") {
+    rejects({ "envy", "bin" });
+    rejects({ "envy", "bin", "--product" });
   }
-
-  SUBCASE("a name is required") { rejects({ "envy", "product", "--run" }); }
 
   SUBCASE("'--' ahead of the name still fills the name first") {
-    auto const cfg{ accepts<envy::cmd_product::cfg>(
-        { "envy", "product", "--run", "--", "go", "x" }) };
-    CHECK(cfg.product_name == "go");
+    auto const cfg{ accepts<envy::cmd_bin::cfg>({ "envy", "bin", "--", "go", "x" }) };
+    CHECK(cfg.name == "go");
     CHECK(cfg.args == std::vector<std::string>{ "x" });
-  }
-
-  SUBCASE("it excludes --json") {
-    rejects({ "envy", "product", "--run", "go", "--json" });
-    rejects({ "envy", "product", "--json", "--run", "go" });
-  }
-
-  SUBCASE("arguments without --run are refused") {
-    rejects({ "envy", "product", "go", "x" });
-    rejects({ "envy", "product", "go", "--", "x" });
   }
 
   SUBCASE("an option after the name needs '--'") {
-    rejects({ "envy", "product", "--run", "go", "--flag" });
+    rejects({ "envy", "bin", "go", "--flag" });
   }
+}
+
+TEST_CASE("cli_parse: cmd_product only queries") {
+  rejects({ "envy", "product", "--run", "go" });  // running is `envy bin --product`
+  rejects({ "envy", "product", "go", "x" });
+  rejects({ "envy", "product", "go", "--", "x" });
 }
 
 TEST_CASE("cli_parse: cmd_activate") {

@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cwchar>
 #include <filesystem>
 #include <memory>
@@ -767,7 +768,76 @@ std::wstring ascii_lower(std::wstring s) {
   return s;
 }
 
+std::wstring system_dir() {
+  std::wstring dir(MAX_PATH, L'\0');
+  UINT const n{ ::GetSystemDirectoryW(dir.data(), MAX_PATH) };
+  dir.resize(n);
+  return dir;
+}
+
+// Reads the script and args a COMMANDS string's run left in its env, drops both, and runs
+// the script as a scriptblock: splatting hands `$args` each argument verbatim, `-x` and
+// `--` included. The args are base64 behind a leading "a", so the value is never empty --
+// Windows deletes a variable set to nothing.
+constexpr char kPwshCommandBootstrap[]{
+  "$a=@($env:ENVY_COMMAND_ARGS.Split(':') | Select-Object -Skip 1 | ForEach-Object { "
+  "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); "
+  "$s=[scriptblock]::Create($env:ENVY_COMMAND_SCRIPT); "
+  "Remove-Item Env:ENVY_COMMAND_SCRIPT, Env:ENVY_COMMAND_ARGS; & $s @a"
+};
+
 }  // namespace
+
+shell_command shell_builtin_command(shell_choice shell,
+                                    std::string_view script,
+                                    std::string_view /*name*/,
+                                    std::vector<std::string> const &args) {
+  if (shell == shell_choice::cmd) {
+    throw_runtime_error(
+        { "a COMMANDS string cannot run in cmd, which re-parses its "
+          "arguments; set DEFAULT_SHELL to ENVY_SHELL.POWERSHELL or a "
+          "custom shell" });
+  }
+  if (shell != shell_choice::powershell) {
+    throw_runtime_error({ "a COMMANDS string's shell, ",
+                          shell == shell_choice::bash ? "bash" : "sh",
+                          ", runs only on POSIX" });
+  }
+
+  constexpr char kDigits[]{
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  };
+  auto const byte{ [](std::string const &s, size_t i) -> std::uint32_t {
+    return i < s.size() ? static_cast<unsigned char>(s[i]) : 0u;
+  } };
+  std::string encoded{ "a" };
+  for (auto const &arg : args) {
+    encoded.push_back(':');
+    for (size_t i{ 0 }; i < arg.size(); i += 3) {
+      std::uint32_t const n{ byte(arg, i) << 16 | byte(arg, i + 1) << 8 |
+                             byte(arg, i + 2) };
+      encoded.push_back(kDigits[n >> 18 & 63]);
+      encoded.push_back(kDigits[n >> 12 & 63]);
+      encoded.push_back(i + 1 < arg.size() ? kDigits[n >> 6 & 63] : '=');
+      encoded.push_back(i + 2 < arg.size() ? kDigits[n & 63] : '=');
+    }
+  }
+
+  shell_env_t env;
+  env["ENVY_COMMAND_SCRIPT"] =
+      wstring_to_utf8(build_powershell_script_contents(script, true));
+  env["ENVY_COMMAND_ARGS"] = std::move(encoded);
+  return { .argv = { wstring_to_utf8(system_dir() +
+                                     L"\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                     "-NoLogo",
+                     "-NoProfile",
+                     "-NonInteractive",
+                     "-ExecutionPolicy",
+                     "Bypass",
+                     "-Command",
+                     kPwshCommandBootstrap },
+           .env = std::move(env) };
+}
 
 int shell_exec(std::vector<std::string> const &argv) {
   if (argv.empty()) { throw std::invalid_argument("shell_exec: empty argv"); }
@@ -790,12 +860,8 @@ int shell_exec(std::vector<std::string> const &argv) {
   // lets an argument's & or | split it. Starting cmd.exe here quotes for cmd's rules.
   std::wstring const ext{ ascii_lower(program.extension().wstring()) };
   bool const batch{ ext == L".bat" || ext == L".cmd" };
-  std::wstring const cmd_exe{ [] {
-    std::wstring dir(MAX_PATH, L'\0');
-    UINT const n{ ::GetSystemDirectoryW(dir.data(), MAX_PATH) };
-    dir.resize(n);
-    return dir + L"\\cmd.exe";  // not %ComSpec%: a replacement shell quotes differently
-  }() };
+  // Not %ComSpec%: a replacement shell quotes differently.
+  std::wstring const cmd_exe{ system_dir() + L"\\cmd.exe" };
   auto const quote{ [batch](std::wstring_view a) {
     return batch ? quote_arg_cmd(a) : quote_arg(a);
   } };

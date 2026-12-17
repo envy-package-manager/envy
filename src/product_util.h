@@ -52,6 +52,11 @@ struct product_placeholder {
 // Whether `c` is allowed in a product key.
 bool product_util_key_char(char c);
 
+// Why `name` cannot be a bin-dir file -- a scripted product's key, a COMMANDS name -- or
+// nullopt: no path out of the dir, no name Windows folds into another ('tool.' is
+// 'tool'), not another name's Windows file, the launcher's, or envy's temp files'.
+std::optional<std::string> product_util_bin_name_error(std::string_view name);
+
 // Finds `{{ }}` in `text`: braces pair by depth within a line; `{{{{a}}}}` escapes
 // `{{a}}`; an odd brace run's first `{` is text. Throws on unterminated, empty or invalid
 // names.
@@ -97,6 +102,24 @@ std::vector<std::string> product_util_argv(pkg *provider,
                                            product_render const &render,
                                            std::string *program = nullptr);
 
+// A COMMANDS argv: `elements` rendered as a command's are, each `{{name}}` the package
+// `owner` names (null: none), splicing a product that fills a whole element. `what`
+// prefixes errors; `program`, if given, receives the product that rendered argv[0], or
+// nothing when the command spells it.
+std::vector<std::string> product_util_render_elements(
+    std::vector<std::string> const &elements,
+    function_ref<pkg *(std::string const &name)> owner,
+    product_render const &render,
+    std::string_view what,
+    std::string *program = nullptr);
+
+// One element's text with every `{{name}}` a path product's value: a COMMANDS `env` value,
+// or an element that does not splice.
+std::string product_util_render_text(std::string const &text,
+                                     function_ref<pkg *(std::string const &name)> owner,
+                                     product_render const &render,
+                                     std::string_view what);
+
 // What product_util_argv checks, without expanding: each command walks once, however often
 // spliced. `validated` carries the sound ones across calls; functions see predicted paths.
 void product_util_validate(pkg *provider,
@@ -105,7 +128,7 @@ void product_util_validate(pkg *provider,
                            std::unordered_set<std::string> &validated);
 
 // product_util_argv over installed paths, as UTF-8: the encoding of every Lua string, of
-// envy.run's script, and of what `--run` hands shell_exec.
+// envy.run's script, and of what `envy bin` hands shell_exec.
 std::vector<std::string> product_util_run_argv(pkg *provider,
                                                std::string const &name,
                                                std::filesystem::path const &state_root,

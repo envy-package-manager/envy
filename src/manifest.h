@@ -83,6 +83,34 @@ struct manifest_discovery {
   std::vector<unsigned char> content;
 };
 
+// One COMMANDS entry (docs/project-commands.md): what a bin-dir name runs instead of, or
+// besides, a product.
+struct project_command {
+  struct product {};   // no `run`: the product of the same name
+  struct function {};  // called per run; read back from COMMANDS then
+  using run_t = std::variant<product,
+                             std::vector<std::string>,  // argv, placeholders intact
+                             function,
+                             std::string>;  // a script in the manifest's shell
+  struct install_all {};
+  using install_t = std::variant<std::monostate,  // the closure of what it names
+                                 install_all,     // all of `envy install`
+                                 std::vector<std::string>>;  // `install <query...>`
+
+  std::string name;
+  run_t run;
+  install_t install;
+  std::vector<std::pair<std::string, std::string>> env;  // by name; `{{x}}` intact
+  std::optional<std::string> cwd;                        // relative: the project root
+  std::vector<std::string> platforms;                    // empty: every one
+};
+
+// The PACKAGES entry `query` names -- a name, a partial identity or a whole one -- on any
+// platform. Throws "<what>: query 'q' not found in manifest", or ambiguous, naming each.
+pkg_cfg const *manifest_match_query(std::vector<pkg_cfg *> const &packages,
+                                    std::string const &query,
+                                    std::string_view what);
+
 struct manifest : unmovable {
   // PACKAGE_DEPOTS entry: plain URI, or FETCH function with optional package
   // DEPENDS (identities resolved against this manifest's PACKAGES).
@@ -109,8 +137,15 @@ struct manifest : unmovable {
   // that needs it and does not find it is an error naming that entry.
   std::optional<std::string> vendor_root;
 
-  // INSTALL_ON_RUN: products whose `--run` (a bin dir's script) runs `envy install` first.
-  std::vector<std::string> install_on_run;
+  // COMMANDS, by name: the root's only -- a subproject's is inert until the root takes it.
+  std::vector<project_command> commands;
+
+  project_command const *find_command(std::string_view name) const;
+
+  // Calls COMMANDS[name]'s run function with `args` under the manifest Lua lock: the argv
+  // it returns, placeholders intact, held to a list's rules.
+  std::vector<std::string> call_command_fn(std::string const &name,
+                                           std::vector<std::string> const &args) const;
 
   // Resolved and collision-free, or throws. Covers every host-matching PACKAGES entry,
   // not a command's targets, so two installs cannot each pass while colliding.

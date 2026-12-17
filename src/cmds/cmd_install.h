@@ -35,7 +35,7 @@ class cmd_install : public cmd {
 };
 
 // `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command
-// itself, and what `product --run` does first for a product INSTALL_ON_RUN lists. One
+// itself, and what `envy bin` does first for a command whose `install` asks. One
 // install of a manifest runs at a time. `for_run` is that pass: it never waits, returning
 // false while another install of `m` runs -- one whose phase may be this run's caller --
 // and a no-op stays off the tool's stderr and the project's shells.

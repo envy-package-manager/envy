@@ -376,7 +376,7 @@ class TestPhaseProducts(EnvyTestCase):
         self.consumer("BUILD = \"docker ps --format '{{.ID}}'\"\n"
                       'PRODUCTS = { cc = { command = { "{{rec}}" } } }\n')
         out = self.work / "ran.json"
-        r = self.run_envy("product", "--manifest", m, "--run", "cc", "--", out, "z",
+        r = self.run_envy("bin", "--manifest", m, "cc", "--", out, "z",
                           timeout=TIMEOUT)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(["z"], json.loads(out.read_text(encoding="utf-8")))
@@ -499,6 +499,19 @@ class TestPhaseProducts(EnvyTestCase):
         m = self.manifest(("local.c@v1", c), deploy=True)
         self.assertEqual(["a", "b"], self.recorded(m))
 
+    def test_a_phase_runs_the_product_a_command_overrides(self):
+        """COMMANDS is the project's: a phase's bare `rec` is still the product."""
+        c = self.consumer('BUILD = "rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True,
+                          header='COMMANDS = { rec = { "{{py}}", "-c", "raise SystemExit(9)" } }\n')
+        self.assertEqual(["a", "b"], self.recorded(m))
+
+    def test_a_phase_asking_for_a_command_fails(self):
+        c = self.consumer('BUILD = "envy bin --command rec out.json"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True,
+                          header='COMMANDS = { rec = { "{{py}}", "-c", "pass" } }\n')
+        self.fails(m, "a phase runs products, never COMMANDS")
+
     def test_package_stamps_the_scripts_its_phases_run(self):
         """No install ever ran: `package` stamps the bin dir before c's BUILD needs `rec`."""
         c = self.consumer('BUILD = "rec out.json a b"\n')
@@ -510,7 +523,7 @@ class TestPhaseProducts(EnvyTestCase):
         c = self.consumer('BUILD = "rec out.json r"\n'
                           'PRODUCTS = { show = { command = { "{{py}}", "-c", "print(42)" } } }\n')
         m = self.manifest(("local.c@v1", c), deploy=True)
-        r = self.run_envy("product", "--run", "show", "--manifest", m, timeout=TIMEOUT)
+        r = self.run_envy("bin", "show", "--manifest", m, timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("42", r.stdout.strip())
         self.assertEqual(["r"], self.read(m, "out.json"))
@@ -768,7 +781,7 @@ class TestPhaseProducts(EnvyTestCase):
         )
         other = test_config.write_spec_manifest(self.make_temp_dir("other"),
                                                 [("local.oth@v1", oth)])
-        c = self.consumer(f'BUILD = "envy product --run oz --manifest {other.as_posix()} '
+        c = self.consumer(f'BUILD = "envy bin oz --manifest {other.as_posix()} '
                           f'-- {self.rec_py.as_posix()} out.json m"\n')
         m = self.manifest(("local.c@v1", c), deploy=True)
         self.assertEqual(["m"], self.recorded(m))

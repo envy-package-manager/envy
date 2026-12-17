@@ -591,7 +591,8 @@ class TestProductScriptFailures(_AnchorTestBase):
             cwd=self.outside, env=env, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(1, result.returncode)
-        self.assertIn("'tool' has no provider", result.stderr)
+        self.assertIn("'tool' is neither a command nor a product on this host",
+                      result.stderr)
         self.assertNotIn("exec:", result.stderr)
 
 

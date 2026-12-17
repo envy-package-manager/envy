@@ -2,7 +2,7 @@
 
 `yarn = { command = { "{{node}}", "{{yarn.cjs}}" } }` runs a script through another
 product's interpreter. Every `{{name}}` is a product of the provider or its dependency
-closure, rendered at each use -- `envy product --run`, `{{name}}` in phase text, `envy
+closure, rendered at each use -- `envy bin`, `{{name}}` in phase text, `envy
 product` -- so nothing lands in the payload. These pin that.
 """
 
@@ -154,13 +154,13 @@ class TestProductCommand(EnvyTestCase):
 
     def test_run_renders_command_and_appends_args(self):
         m = self.standard()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool", "--",
                                   "a", "b c"))
         self.assert_tool_argv(m, argv, ["--fixed", "a", "b c"])
 
     def test_run_splices_a_whole_element_command(self):
         m = self.standard()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "wrapped", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "wrapped", "--",
                                   "z"))
         self.assert_tool_argv(m, argv, ["--fixed", "--extra", "z"])
 
@@ -168,14 +168,14 @@ class TestProductCommand(EnvyTestCase):
         """The interpreter's package named by spec, no `product =`: still the closure."""
         deps = f'{{ spec = "local.py@v1", source = "{self.lua_path(self.py_spec)}" }}'
         m = self.manifest(("local.tool@v1", self.tool_spec(_PRODUCTS, deps)))
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool"))
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool"))
         self.assert_tool_argv(m, argv, ["--fixed"])
 
     def test_run_skips_the_wrapper_of_the_product_that_supplied_the_program(self):
         """`{{python3}}` renders bare; the bin dir's `python3` wrapper is not it."""
         m = self.manifest(("local.um@v1", self.bare_python()))
         self.decoy()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool",
                                   env=self.path_env()))
         self.assertEqual(argv[1:], ["--fixed"])
 
@@ -184,7 +184,7 @@ class TestProductCommand(EnvyTestCase):
         tool = self.tool_spec('{ ["tool.py"] = { value = "lib/tool.py", script = false },\n'
                               '  tool = { command = { "{{py}}", "{{tool.py}}", "caf\u00e9" } } }')
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", tool))
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool", "--",
                                   "na\u00efve"))
         self.assert_tool_argv(m, argv, ["caf\u00e9", "na\u00efve"])
 
@@ -195,7 +195,7 @@ class TestProductCommand(EnvyTestCase):
             f'{{ py = {json.dumps(PY.as_posix())}, '
             'hi = { command = { "{{py}}", "-c", "print(42)" } } }'))
         m = self.manifest(("local.um@v1", um))
-        self.assertEqual(self.ok("product", "--manifest", m, "--run", "hi").strip(), "42")
+        self.assertEqual(self.ok("bin", "--product", "--manifest", m, "hi").strip(), "42")
 
     # -- {{name}} in a phase / envy.product -----------------------------------
 
@@ -436,7 +436,7 @@ class TestProductCommand(EnvyTestCase):
             '           "--opts=" .. type(options) }')))
         predicted = json.loads(self.ok("product", "--manifest", m, "--json"))
         self.assertNotIn("tool.py", predicted)
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "wrapped", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "wrapped", "--",
                                   "z"))
         self.assert_tool_argv(m, argv, [argv[1], "--opts=table", "--extra", "z"])
         self.assertEqual(_real(argv[1].removeprefix("--state=")),
@@ -457,7 +457,7 @@ class TestProductCommand(EnvyTestCase):
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.state_spec()),
                           ("local.consumer@v1", consumer))
         project = self.work / ".envy" / "state" / "local.tool"
-        shell = json.loads(self.ok("product", "--manifest", m, "--run", "state"))
+        shell = json.loads(self.ok("bin", "--product", "--manifest", m, "state"))
         self.assertEqual(_real(shell[0]), _real(shell[1]))
         self.assertEqual(_real(shell[0]), _real(project))
 
@@ -474,7 +474,7 @@ class TestProductCommand(EnvyTestCase):
             '     return { "{{py}}", "-c", "print(\'" .. tostring(pkg_dir) .. "\')" }\n'
             "   end } }"))
         m = self.manifest(("local.um@v1", um))
-        self.assertEqual(self.ok("product", "--manifest", m, "--run", "hi").strip(), "nil")
+        self.assertEqual(self.ok("bin", "--product", "--manifest", m, "hi").strip(), "nil")
 
     def test_command_function_result_is_checked_at_resolution(self):
         """Before any payload phase: what a declared table would fail, and the call."""

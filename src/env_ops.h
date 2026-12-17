@@ -34,11 +34,13 @@ using env_ops = std::vector<env_entry>;  // one package's ENV, sorted by name
 inline constexpr char kEnvStatePrefix[]{ "ENVY_ACTIVATE_" };
 inline constexpr char kEnvStateRoot[]{ "ENVY_ACTIVATE_ROOT" };
 inline constexpr char kEnvStateSchema[]{ "1" };
-// The phase a bin-dir script runs under, for its `product --run` (pkg_env_for_phase).
+// The phase a bin-dir script runs under, for its `envy bin` (pkg_env_for_phase).
 inline constexpr char kEnvPhase[]{ "ENVY_PHASE" };
-// The manifest an enclosing `product --run` installed for INSTALL_ON_RUN: a tool's own
-// call to another listed product of the project runs without installing again.
+// What an enclosing COMMANDS run installed first, and from which manifest bytes: a nested
+// command skips what it covered while the manifest is unchanged.
 inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
+// The COMMANDS names running above, per manifest: such a name runs its product.
+inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 

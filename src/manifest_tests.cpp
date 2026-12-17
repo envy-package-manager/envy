@@ -2627,47 +2627,111 @@ TEST_CASE("envy.subproject refuses a subproject that assigns PROJECT_ROOT") {
   }
 }
 
-TEST_CASE("INSTALL_ON_RUN: absent is empty; a list is kept in order, once per name") {
-  CHECK(load_super("PACKAGES = {}")->install_on_run.empty());
-  CHECK(load_super("PACKAGES = {}\nINSTALL_ON_RUN = {}")->install_on_run.empty());
-  CHECK(load_super(R"(PACKAGES = {}
-                      INSTALL_ON_RUN = { "siso", "gn", "siso" })")
-            ->install_on_run == std::vector<std::string>{ "siso", "gn" });
+TEST_CASE("COMMANDS: absent is empty; each form parses, sorted by name") {
+  CHECK(load_super("PACKAGES = {}")->commands.empty());
+  CHECK(load_super("PACKAGES = {}\nCOMMANDS = {}")->commands.empty());
+  auto const m{ load_super(R"(
+    PACKAGES = { { spec = "local.gn@r1", source = "gn.lua" },
+                 { spec = "local.ninja@r1", source = "ninja.lua" } }
+    COMMANDS = {
+      sh = "{{ninja}} -C out \"$@\"",
+      argv = { "{{gn}}", "--root={{{{x}}}}" },
+      fn = function(args) return { "{{gn}}" } end,
+      gn = { install = { "local.ninja", "ninja", "gn" }, platforms = { "linux" } },
+      env = { run = { "x" }, env = { B = "{{gn}}", A = "1" }, cwd = "sub", install = true },
+      off = { install = false, run = { "y" } },
+    })") };
+  REQUIRE(m->commands.size() == 6);
+  std::vector<std::string> names;
+  for (auto const &c : m->commands) { names.push_back(c.name); }
+  CHECK(names == std::vector<std::string>{ "argv", "env", "fn", "gn", "off", "sh" });
+
+  CHECK(std::get<std::vector<std::string>>(m->find_command("argv")->run) ==
+        std::vector<std::string>{ "{{gn}}", "--root={{{{x}}}}" });
+  CHECK(std::holds_alternative<std::monostate>(m->find_command("argv")->install));
+  CHECK(
+      std::holds_alternative<envy::project_command::function>(m->find_command("fn")->run));
+  CHECK(std::get<std::string>(m->find_command("sh")->run) == "{{ninja}} -C out \"$@\"");
+
+  auto const *gn{ m->find_command("gn") };
+  CHECK(std::holds_alternative<envy::project_command::product>(gn->run));
+  CHECK(std::get<std::vector<std::string>>(gn->install) ==  // deduplicated, in order
+        std::vector<std::string>{ "local.ninja", "ninja", "gn" });
+  CHECK(gn->platforms == std::vector<std::string>{ "linux" });
+
+  auto const *env{ m->find_command("env") };
+  CHECK(std::holds_alternative<envy::project_command::install_all>(env->install));
+  CHECK(env->env == std::vector<std::pair<std::string, std::string>>{ { "A", "1" },
+                                                                      { "B", "{{gn}}" } });
+  CHECK(env->cwd == "sub");
+  CHECK(std::holds_alternative<std::monostate>(m->find_command("off")->install));
+  CHECK(m->find_command("missing") == nullptr);
 }
 
-TEST_CASE("INSTALL_ON_RUN: anything but a list of names is refused") {
-  for (char const *value : { R"("gn")",
-                             R"({ gn = true })",
-                             R"({ "gn", x = 1 })",
-                             R"({ "" })",
-                             R"({ 42 })",
-                             R"({ { "gn" } })" }) {
+TEST_CASE("COMMANDS: a function's result is checked as an argv; args reach it") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = {
+      echo = function(args) return { "{{gn}}", table.unpack(args) } end,
+      bare = { run = function(args) return { "x", #args .. "" } end },
+      bad = function() return { 1 } end,
+      empty = function() return {} end,
+      boom = function() error("nope") end,
+    })") };
+  CHECK(m->call_command_fn("echo", { "a b", "-x" }) ==
+        std::vector<std::string>{ "{{gn}}", "a b", "-x" });
+  CHECK(m->call_command_fn("bare", { "1", "2" }) == std::vector<std::string>{ "x", "2" });
+  CHECK_THROWS_WITH(m->call_command_fn("bad", {}),
+                    doctest::Contains("COMMANDS[\"bad\"].run's result must be a list"));
+  CHECK_THROWS_WITH(m->call_command_fn("empty", {}),
+                    doctest::Contains("must be a non-empty list starting with a program"));
+  CHECK_THROWS_WITH(m->call_command_fn("boom", {}), doctest::Contains("nope"));
+}
+
+TEST_CASE("COMMANDS: malformed entries are refused, naming the entry") {
+  for (auto const &[value, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { R"({ "gn" })", "must map bin-dir names to commands" },
+           { R"("gn")", "must map bin-dir names to commands" },
+           { R"({ ["a/b"] = { "x" } })", "names a path" },
+           { R"({ ["x.exe"] = { "x" } })", "ends in '.exe'" },
+           { R"({ envy = { "x" } })", "the launcher's name" },
+           { R"({ x = {} })", "is empty" },
+           { R"({ x = 42 })", "must be a list, a function or a script" },
+           { R"({ x = "" })", "is an empty script" },
+           { R"({ x = { "" } })", "starting with a program" },
+           { R"({ x = { "a", 1 } })", "must be a list of strings" },
+           { R"({ x = { "{{a" } })", "COMMANDS[\"x\"]" },
+           { R"({ x = { run = { "a" }, shell = "sh" } })", "unknown field 'shell'" },
+           { R"({ x = { "a", run = { "a" } } })", "a list entry beside its fields" },
+           { R"({ x = { install = "gn" } })",
+             "must be true or a list of package queries" },
+           { R"({ x = { install = { "nothing" } } })", "query 'nothing' not found" },
+           { R"({ x = { env = { ["1A"] = "v" } } })", "is not a valid variable name" },
+           { R"({ x = { env = { envy_x = "v" } } })", "reserved for envy" },
+           { R"({ x = { env = { A = 1 } } })", "must map variable names to strings" },
+           { R"({ x = { cwd = "" } })", "must be a directory" },
+           { R"({ x = { platforms = "linux" } })", "must be a list of platforms" },
+       }) {
     CAPTURE(value);
-    CHECK_THROWS_WITH(
-        load_super(std::string{ "PACKAGES = {}\nINSTALL_ON_RUN = " } + value),
-        doctest::Contains("INSTALL_ON_RUN must be a list of product names"));
+    CHECK_THROWS_WITH(load_super(std::string{ "PACKAGES = {}\nCOMMANDS = " } + value),
+                      doctest::Contains(why));
   }
 }
 
-TEST_CASE("INSTALL_ON_RUN: only the root's counts; it takes any part of a sub's") {
-  CHECK(load_super(R"(local s = envy.subproject("install_on_run")
+TEST_CASE("COMMANDS: only the root's counts; it takes any part of a sub's") {
+  CHECK(load_super(R"(local s = envy.subproject("commands")
                       PACKAGES = {})")
-            ->install_on_run.empty());
-  CHECK(load_super(R"(local s = envy.subproject("install_on_run")
-                      INSTALL_ON_RUN = { s.INSTALL_ON_RUN[2] }
-                      PACKAGES = {})")
-            ->install_on_run == std::vector<std::string>{ "siso" });
-  CHECK(load_super(R"(INSTALL_ON_RUN = envy.subproject("install_on_run").INSTALL_ON_RUN
-                      PACKAGES = {})")
-            ->install_on_run == std::vector<std::string>{ "gn", "siso" });
-  // Merged in any order, from any number of subprojects.
-  CHECK(load_super(R"(local a = envy.subproject("install_on_run")
-                      local b = envy.subproject("install_on_run_b")
-                      INSTALL_ON_RUN = envy.extend({ "python" }, b.INSTALL_ON_RUN,
-                                                   a.INSTALL_ON_RUN)
-                      PACKAGES = {})")
-            ->install_on_run ==
-        std::vector<std::string>{ "python", "ninja", "gn", "siso" });
+            ->commands.empty());
+  auto const m{ load_super(R"(local a = envy.subproject("commands")
+                              local b = envy.subproject("commands_b")
+                              COMMANDS = { gn = a.COMMANDS.gn, ninja = b.COMMANDS.ninja }
+                              PACKAGES = {})") };
+  REQUIRE(m->commands.size() == 2);
+  CHECK(std::get<std::vector<std::string>>(m->find_command("gn")->run) ==
+        std::vector<std::string>{ "{{gn}}", "--root=." });
+  CHECK(std::holds_alternative<std::string>(m->find_command("ninja")->run));
+  CHECK(m->find_command("siso") == nullptr);
 }
 
 TEST_CASE("a superproject copying a subproject's globals keeps its own envy") {

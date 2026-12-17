@@ -327,6 +327,30 @@ bool product_util_key_char(char c) {
          c != '%' && c != '\\' && c != '!' && c != '{' && c != '}';
 }
 
+std::optional<std::string> product_util_bin_name_error(std::string_view name) {
+  if (name.empty()) { return "is empty"; }
+  if (!std::ranges::all_of(name, product_util_key_char)) {
+    return "contains shell-unsafe character";
+  }
+  // tool.exe is tool's Windows shim; tool.bat its script before the shim, which install
+  // prunes. A POSIX script so named would be taken for either.
+  for (std::string_view const ext : { ".exe", ".bat" }) {
+    if (name.size() > ext.size() &&
+        util_iequals_ascii(name.substr(name.size() - ext.size()), ext)) {
+      return "ends in '" + std::string{ ext } +
+             "', the bin-dir name of another product's Windows file";
+    }
+  }
+  if (name.find('/') != std::string_view::npos) { return "names a path"; }
+  if (name.ends_with('.')) { return "ends in '.', which Windows drops"; }
+  if (util_iequals_ascii(name, "envy")) { return "is the launcher's name"; }
+  if (name.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
+    return "starts with '" + std::string{ kUtilTempPrefix } +
+           "', reserved for envy's temp files";
+  }
+  return std::nullopt;
+}
+
 std::vector<product_placeholder> product_util_placeholders(std::string_view text) {
   constexpr auto npos{ std::string_view::npos };
   auto const line_of{ [&](std::size_t at) {  // the line holding `at`, for messages
@@ -455,7 +479,7 @@ std::vector<std::string> product_util_parse_command(sol::object const &obj,
   if (out.empty() || out.front().empty()) {
     fail("must be a non-empty list starting with a program");
   }
-  // A literal relative program names nothing every surface agrees on: `--run` anchors it
+  // A literal relative program names nothing every surface agrees on: `bin` anchors it
   // at the project root, a phase at its run dir. A cache-managed spec's own are pkg_dir's.
   std::filesystem::path const program{ out.front() };
   if (!user_managed &&
@@ -480,6 +504,78 @@ std::vector<std::string> product_util_argv(pkg *provider,
                   .out = {},
                   .program = {} };
   b.append(provider, name);
+  if (program) { *program = std::move(b.program); }
+  return std::move(b.out);
+}
+
+std::string product_util_render_text(std::string const &text,
+                                     function_ref<pkg *(std::string const &name)> owner,
+                                     product_render const &render,
+                                     std::string_view what) {
+  std::string out;
+  std::size_t at{ 0 };
+  for (auto const &h : product_util_placeholders(text)) {
+    out.append(text, at, h.begin - at);
+    at = h.end;
+    if (h.escape()) {
+      out += h.literal;
+      continue;
+    }
+    pkg *const q{ owner(h.name) };
+    if (!q) {
+      throw_runtime_error({ what,
+                            " runs '{{",
+                            h.name,
+                            "}}', but no package on this host provides '",
+                            h.name,
+                            "'" });
+    }
+    if (entry_of(q, h.name).is_command()) {
+      throw_runtime_error({ what,
+                            " embeds command product '",
+                            h.name,
+                            "' in '",
+                            text,
+                            "'; a command can only fill a whole element" });
+    }
+    out += path_value(q, h.name, render.pkg_path, utf8_preferred);
+  }
+  out.append(text, at);
+  if (out.find('\0') != std::string::npos) {
+    throw_runtime_error({ what, " renders '", text, "' holding a NUL" });
+  }
+  return out;
+}
+
+std::vector<std::string> product_util_render_elements(
+    std::vector<std::string> const &elements,
+    function_ref<pkg *(std::string const &name)> owner,
+    product_render const &render,
+    std::string_view what,
+    std::string *program) {
+  argv_builder b{ .render = render,
+                  .validated = nullptr,
+                  .stack = {},
+                  .out = {},
+                  .program = {} };
+  for (auto const &element : elements) {
+    auto const holes{ product_util_placeholders(element) };
+    if (holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
+        holes[0].end == element.size()) {
+      pkg *const q{ owner(holes[0].name) };
+      if (!q) {
+        throw_runtime_error({ what,
+                              " runs '",
+                              element,
+                              "', but no package on this host provides '",
+                              holes[0].name,
+                              "'" });
+      }
+      b.append(q, holes[0].name);  // splices a command; a path is one element
+      continue;
+    }
+    b.out.push_back(product_util_render_text(element, owner, render, what));
+  }
   if (program) { *program = std::move(b.program); }
   return std::move(b.out);
 }

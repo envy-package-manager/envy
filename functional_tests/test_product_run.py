@@ -2,7 +2,7 @@
 
 `./bin/go` is how CI, scripts and IDE tasks reach a tool, so it must see the ENV an
 activated shell would give it -- GOTOOLCHAIN, CARGO_HOME -- whoever calls it. The wrapper
-execs `envy product --run`, which installs the provider's closure, activates unless the
+execs `envy bin`, which installs the provider's closure, activates unless the
 caller already is this project's current activation, and runs the tool. People will run
 one project's wrapper from inside another project's activation, nest wrappers, tamper
 with activated variables and hand over stale state; every one of those is a case here.
@@ -690,7 +690,7 @@ class TestWrapperCallForms(_ProductRunBase):
         for argv, cwd in (([links / "abs"], self.tree), (["./rel"], links),
                           ([links / "chain"], self.tree)):
             with self.subTest(argv=argv):
-                r = self.call([*argv, "product", "--run", "tool", "--", "x"], cwd=cwd)
+                r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
 
@@ -788,7 +788,7 @@ class TestWindowsShells(_ProductRunBase):
             "@echo off\r\nsetlocal\r\nset P=kept\r\n"
             f'call "{self.wrapper(self.a)}" x\r\n'
             "echo RC=%ERRORLEVEL% P=%P%\r\n"
-            f'call "{self.launcher(self.a)}" product --run tool -- y\r\n'
+            f'call "{self.launcher(self.a)}" bin tool -- y\r\n'
             "echo RC=%ERRORLEVEL% P=%P%\r\n"
         ).encode("utf-8"))
         r = subprocess.run(["cmd", "/d", "/c", str(parent)], capture_output=True, text=True,
@@ -877,7 +877,7 @@ class TestWrapperExecsOnlyEnvy(_ProductRunBase):
         self.assertIn(pin, manifest.read_text(encoding="utf-8"))
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(pin, ""),
                             encoding="utf-8")
-        seen = self.tool(proj, "arg", env=self.bash_only(env))  # product --run installs it
+        seen = self.tool(proj, "arg", env=self.bash_only(env))  # envy bin installs it
         self.assertEqual(["arg"], seen["argv"])
 
 

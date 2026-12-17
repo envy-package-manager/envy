@@ -5,6 +5,7 @@
 #include "shell.h"
 #include "util.h"
 
+#include <cstddef>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -59,6 +60,13 @@ std::vector<std::string> product_shim_split(std::string_view cmdline) {
   }
 }
 
+namespace {
+
+// Where product_shim_argv puts the name: exe, --project, <bin>, bin, <name>.
+constexpr std::size_t kNameAt{ 4 };
+
+}  // namespace
+
 std::optional<std::vector<std::string>> product_shim_argv(
     std::vector<std::string> const &argv,
     std::string product,
@@ -66,9 +74,8 @@ std::optional<std::vector<std::string>> product_shim_argv(
   if (argv.size() != 3 || argv[1] != "--project" || product.empty()) {
     return std::nullopt;
   }
-  std::vector<std::string> out{ argv[0],   argv[1], argv[2],
-                                "product", "--run", std::move(product),
-                                "--" };
+  std::vector<std::string> out{ argv[0], argv[1], argv[2], "bin", {}, "--" };
+  out[kNameAt] = std::move(product);
   for (auto &a : args) { out.push_back(std::move(a)); }
   return out;
 }
@@ -95,13 +102,14 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   if (!out) { return out; }
 
   // The spelling the file has, not the caller's: NTFS matched `TOOL` to tool.exe.
-  std::string const file{ (*out)[5] + ".exe" };
+  std::string &name{ (*out)[kNameAt] };
+  std::string const file{ name + ".exe" };
   std::error_code ec;
   for (std::filesystem::directory_iterator it{ (*out)[2], ec }, end; !ec && it != end;
        it.increment(ec)) {
     std::string const stored{ it->path().filename().string() };
     if (util_iequals_ascii(stored, file)) {
-      (*out)[5] = stored.substr(0, stored.size() - 4);
+      name = stored.substr(0, stored.size() - 4);
       break;
     }
   }

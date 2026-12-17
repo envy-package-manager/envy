@@ -41,6 +41,8 @@
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
+├── commands/                     # COMMANDS scripts a custom file shell runs
+│   └── {hash16}{ext}             # Named by shell extension + script; written once, kept
 ├── shell/                        # PATH hooks, sourced from the user's profile
 │   └── hook.{bash,zsh,fish,ps1}  # User-wide only -- absent from a project-local tree
 └── locks/

@@ -1,10 +1,10 @@
-"""The Windows product shim, INSTALL_ON_RUN, and who owns a bin dir's names.
+"""The Windows product shim, COMMANDS, and who owns a bin dir's names.
 
-On Windows every product's script is `tools/<name>.exe`, the same native shim: it hands
+On Windows every bin-dir entry is `tools/<name>.exe`, the same native shim: it hands
 `envy.bat` its own name and command line through the environment, and envy splits that
-line itself, so no argument passes through cmd. INSTALL_ON_RUN makes a listed product's
-script run `envy install` first -- once per call chain: a listed product the tool runs
-skips the pass.
+line itself, so no argument passes through cmd. COMMANDS gives a bin-dir name a list, a
+function or a script to run, and what to install first -- once per call chain: a command
+a command runs skips what the outer pass covered.
 """
 
 from __future__ import annotations
@@ -124,11 +124,14 @@ class TestProductShim(_ProductRunBase):
         self.assertIn(f"PROCESSOR_ARCHITECTURE={host}", r.stdout.splitlines())
 
 
-class TestInstallOnRun(_ProductRunBase):
-    """A listed product's script runs all of `envy install` first."""
+class TestCommands(_ProductRunBase):
+    """COMMANDS: bin-dir names that run a list, a function or a script, installing first."""
+
+    NON_HOST = "linux" if WINDOWS else "windows"
 
     def with_bystander(self) -> tuple[Path, Path]:
-        """`tool`, plus a package nothing runs whose INSTALL leaves `flag` behind."""
+        """`tool`, a package nothing runs whose INSTALL leaves `flag` behind, and one that
+        is for another OS."""
         flag = self.tree / "bystander-installed"
         bystander = (
             'IDENTITY = "local.bystander@r1"\nFETCH = function() end\n'
@@ -137,17 +140,24 @@ class TestInstallOnRun(_ProductRunBase):
             "end\n"
         )
         proj = self.project(
-            "ior",
-            {"tool.lua": self.tool_spec("local.tool@r1", "t"), "bystander.lua": bystander},
+            "cmds",
+            {"tool.lua": self.tool_spec("local.tool@r1", "t"), "bystander.lua": bystander,
+             "other.lua": 'IDENTITY = "local.other@r1"\nFETCH = function() end\n'},
             ['{ spec = "local.tool@r1", source = "tool.lua" }',
-             '{ spec = "local.bystander@r1", source = "bystander.lua" }'],
+             '{ spec = "local.bystander@r1", source = "bystander.lua" }',
+             f'{{ spec = "local.other@r1", source = "other.lua", '
+             f'platforms = {{ "{self.NON_HOST}" }} }}'],
         )
         return proj, flag
 
-    @staticmethod
-    def list_products(proj: Path, names: str) -> None:
+    def commands(self, proj: Path, body: str, sync: bool = True) -> None:
+        """Append `COMMANDS = { body }`; sync stamps the bin entries of new names."""
         with open(proj / "envy.lua", "a", encoding="utf-8") as f:
-            f.write(f"\nINSTALL_ON_RUN = {{ {names} }}\n")
+            f.write(f"\nCOMMANDS = {{ {body} }}\n")
+        if sync:
+            r = self.run_envy("install", "--sync-only", "--manifest", proj / "envy.lua",
+                              env=self.env)
+            self.assertEqual(0, r.returncode, r.stderr)
 
     def flag_pair(self, flag: Path, check_runs: str = "") -> str:
         """A user-managed package whose pair wants `flag`, which its INSTALL writes: a whole
@@ -175,34 +185,223 @@ class TestInstallOnRun(_ProductRunBase):
             ['{ spec = "local.n@r1", source = "n.lua" }',
              '{ spec = "local.flag@r1", source = "flag.lua", setup = { "main" } }'])
 
-    def test_listed_product_installs_the_project_first(self):
-        proj, flag = self.with_bystander()
-        self.tool(proj)  # unlisted: its own closure only
-        self.assertFalse(flag.exists())
+    def marker(self, out: dict) -> dict:
+        return json.loads(out["env"]["ENVY_RUN_INSTALLED"])
 
-        self.list_products(proj, '"tool"')
+    # -- forms ----------------------------------------------------------------
+
+    def test_a_list_runs_with_the_callers_args_after_it(self):
+        proj, flag = self.with_bystander()
+        self.commands(proj, 'tool = { "{{tool}}", "pre" }')
+        out = self.tool(proj, "a", "b c")
+        self.assertEqual(["pre", "a", "b c"], out["argv"])
+        self.assertFalse(flag.exists(), "no install: its products' closures alone")
+        self.assertNotIn("ENVY_RUN_INSTALLED", out["env"])
+
+    def test_a_function_returns_the_argv_the_args_follow(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = function(args) return { "{{tool}}", "n=" .. #args } end')
+        self.assertEqual(["n=2", "a", "b"], self.tool(proj, "a", "b")["argv"])
+
+    def test_a_name_no_product_has_gets_a_bin_entry_until_dropped(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'hello = { "{{tool}}", "hi" }')
+        self.assertEqual(["hi", "x"], self.tool(proj, "x", name="hello")["argv"])
+        (proj / "envy.lua").write_text(
+            (proj / "envy.lua").read_text(encoding="utf-8").replace("COMMANDS", "_X"),
+            encoding="utf-8")
+        self.install(proj)
+        self.assertFalse(self.wrapper(proj, "hello").exists())
+        self.assertTrue(self.wrapper(proj, "tool").exists())
+
+    def test_env_and_cwd(self):
+        proj, _ = self.with_bystander()
+        (proj / "sub").mkdir()
+        self.commands(proj, 'tool = { run = { "{{tool}}" }, cwd = "sub",\n'
+                            '  env = { PROBE_PLAIN = "v", PROBE_WHERE = "{{tool}}" } }')
+        out = self.tool(proj, cwd=self.tree)
+        self.assertEqual("v", out["env"]["PROBE_PLAIN"])
+        self.assertTrue(Path(out["env"]["PROBE_WHERE"]).is_file(), out["env"]["PROBE_WHERE"])
+        self.assertTrue(os.path.samefile(proj / "sub", out["cwd"]))
+
+    def test_a_command_for_another_platform_runs_nothing(self):
+        # Not the product either: a `clang-format` skipped on Windows stays skipped. Every
+        # host gets the entry, so a hook calling it everywhere finds it.
+        proj, flag = self.with_bystander()
+        self.commands(proj, f'tool = {{ run = {{ "{{{{tool}}}}", "cmd" }}, install = true, '
+                            f'platforms = {{ "{self.NON_HOST}" }} }},\n'
+                            f'fmt = {{ run = {{ "{{{{tool}}}}", "fmt" }}, '
+                            f'platforms = {{ "{self.NON_HOST}" }} }}')
+        for name in ("tool", "fmt"):
+            with self.subTest(name=name):
+                r = self.call([self.wrapper(proj, name), "a"])
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual("", r.stdout)
+        self.assertFalse(flag.exists(), "a command that runs nothing installs nothing")
+
+    @unittest.skipIf(WINDOWS, "POSIX's shells")
+    def test_a_script_gets_the_args_as_the_shells_own(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = [["{{tool}}" pre "$@"]]')
+        args = [a for a in TRICKY] + ["-x", "--", "$HOME", "a\nb"]
+        self.assertEqual(["pre", *args], self.tool(proj, *args)["argv"])
+
+    @unittest.skipUnless(WINDOWS, "PowerShell, Windows' default shell")
+    def test_a_powershell_script_gets_the_args_verbatim(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, "tool = [[\n"
+                            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
+                            "[Console]::Out.Write((ConvertTo-Json -InputObject @($args) "
+                            "-Compress))\n]],\n"
+                            'probe = [[& "{{tool}}" plain]]')
+        args = [*TRICKY, "-x", "--", "-Path", "$env:PATH", "@args", "'q'"]
+        r = self.call([self.wrapper(proj), *args])
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(args, json.loads(r.stdout))
+        self.assertEqual(["plain"], self.tool(proj, name="probe")["argv"])
+
+    def test_a_custom_shell_gets_the_args_after_the_script(self):
+        py = self.lua_path(Path(sys.executable))
+        script = 'tool = [[import json, sys; print(json.dumps(sys.argv[1:]))]]'
+        for shell in (f'{{ inline = {{ "{py}", "-c" }} }}',
+                      f'function() return {{ file = {{ "{py}" }}, ext = ".py" }} end'):
+            with self.subTest(shell=shell):
+                proj, _ = self.with_bystander()
+                with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+                    f.write(f"\nDEFAULT_SHELL = {shell}\n")
+                self.commands(proj, script)
+                r = self.call([self.wrapper(proj), "a", "b c", ""])
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(["a", "b c", ""], json.loads(r.stdout))
+        copies = list((self.cache_root / "commands").glob("*.py"))
+        self.assertEqual(1, len(copies), "the file shell runs one copy, named by content")
+
+    @unittest.skipUnless(WINDOWS, "cmd is Windows'")
+    def test_a_script_in_cmd_is_refused(self):
+        proj, _ = self.with_bystander()
+        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+            f.write("\nDEFAULT_SHELL = ENVY_SHELL.CMD\n")
+        self.commands(proj, 'tool = "echo hi"')
+        r = self.call([self.wrapper(proj)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("cannot run in cmd", r.stderr)
+
+    # -- envy bin: what a bin entry runs, or the one asked for -----------------
+
+    def bin(self, proj: Path, *argv) -> subprocess.CompletedProcess:
+        return self.run_envy("bin", "--manifest", proj / "envy.lua", *argv, env=self.env)
+
+    def test_bin_runs_the_command_unless_told_which(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = { "{{tool}}", "cmd" }')
+        for flags, argv in (((), ["cmd", "a"]), (("--command",), ["cmd", "a"]),
+                            (("--product",), ["a"])):
+            with self.subTest(flags=flags):
+                r = self.bin(proj, *flags, "tool", "--", "a")
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(argv, json.loads(r.stdout)["argv"])
+        self.assertEqual(["cmd", "a"], self.tool(proj, "a")["argv"])  # = `envy bin tool`
+
+    def test_bin_command_needs_a_command(self):
+        proj, _ = self.with_bystander()
+        r = self.bin(proj, "--command", "tool")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("COMMANDS has no 'tool'", r.stderr)
+
+    def test_bin_names_neither(self):
+        proj, _ = self.with_bystander()
+        r = self.bin(proj, "nope")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("'nope' is neither a command nor a product on this host", r.stderr)
+        r = self.bin(proj, "--product", "nope")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("no package on this host provides 'nope'", r.stderr)
+
+    def test_bin_command_inside_itself_is_an_error(self):
+        # Unqualified, the inner call runs the product; asked for the command, it would
+        # loop, so it fails instead.
+        call = self.tree / "call.py"
+        call.write_text("import subprocess, sys\n"
+                        "sys.exit(subprocess.run(sys.argv[1:]).returncode)\n", encoding="utf-8")
+        proj, _ = self.with_bystander()
+        py = self.lua_path(Path(sys.executable))
+        self.commands(proj, f'tool = {{ "{py}", "{self.lua_path(call)}", '
+                            f'"{self.lua_path(self.launcher(proj))}", "bin", "--command", "tool" }}')
+        r = self.call([self.wrapper(proj)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("COMMANDS[\"tool\"] already runs above this call", r.stderr)
+
+    # -- install --------------------------------------------------------------
+
+    def test_install_true_installs_the_project_first(self):
+        proj, flag = self.with_bystander()
+        self.commands(proj, "tool = { install = true }")
         out = self.tool(proj, "a")
         self.assertEqual(["a"], out["argv"])
-        self.assertTrue(flag.exists(), "INSTALL_ON_RUN ran no install")
-        digest, _, manifest = out["env"]["ENVY_RUN_INSTALLED"].partition(" ")
-        self.assertRegex(digest, "^[0-9a-f]{16}$")
-        self.assertTrue(os.path.samefile(proj / "envy.lua", manifest))
+        self.assertTrue(flag.exists(), "install = true ran no install")
+        marker = self.marker(out)
+        self.assertRegex(marker["digest"], "^[0-9a-f]{16}$")
+        self.assertTrue(os.path.samefile(proj / "envy.lua", marker["manifest"]))
+        self.assertIs(True, marker["installed"])
 
-    def test_unprovided_name_fails_install_and_the_run(self):
+    def test_install_queries_skip_packages_for_other_platforms(self):
+        proj, flag = self.with_bystander()
+        self.commands(proj, 'tool = { install = { "bystander", "local.other" } }')
+        out = self.tool(proj)
+        self.assertTrue(flag.exists())
+        self.assertEqual(["bystander"], self.marker(out)["installed"])
+
+    def test_install_queries_all_for_other_platforms_run_no_pass(self):
         proj, _ = self.with_bystander()
-        self.list_products(proj, '"tool", "nope"')
+        self.commands(proj, 'tool = { install = { "other" } }')
+        self.assertNotIn("ENVY_RUN_INSTALLED", self.tool(proj)["env"])
+
+    def test_an_install_query_matching_nothing_fails_everywhere(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = { install = { "nope" } }', sync=False)
         for r in (self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env),
                   self.call([self.wrapper(proj)])):
             self.assertNotEqual(0, r.returncode)
-            self.assertIn("INSTALL_ON_RUN names 'nope', which no package provides",
-                          r.stderr)
+            self.assertIn("query 'nope' not found in manifest", r.stderr)
 
-    def test_listed_product_a_listed_tool_runs_skips_the_install(self):
+    def test_unprovided_names_fail_install_and_the_run(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = { "{{nope}}" }', sync=False)
+        r = self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+        r = self.call([self.wrapper(proj)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("no package on this host provides 'nope'", r.stderr)
+
+        proj2 = self.project("bare", {"t.lua": self.tool_spec("local.t@r1", "t")},
+                             ['{ spec = "local.t@r1", source = "t.lua" }'])
+        self.commands(proj2, "nope = { install = true }", sync=False)
+        r = self.run_envy("install", "--manifest", proj2 / "envy.lua", env=self.env)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("has no run, and no package provides 'nope'", r.stderr)
+
+    # -- nesting --------------------------------------------------------------
+
+    def test_a_running_name_runs_its_product(self):
+        call = self.tree / "call.py"
+        call.write_text("import subprocess, sys\n"
+                        "sys.exit(subprocess.run(sys.argv[1:]).returncode)\n", encoding="utf-8")
+        proj, _ = self.with_bystander()
+        py = self.lua_path(Path(sys.executable))
+        self.commands(proj, f'tool = {{ "{py}", "{self.lua_path(call)}", '
+                            f'"{self.lua_path(self.wrapper(proj))}" }}')
+        out = self.tool(proj, "a")
+        self.assertEqual(["a"], out["argv"])
+        running = json.loads(out["env"]["ENVY_RUN_COMMANDS"])
+        self.assertEqual([["tool"]], list(running.values()))
+
+    def test_a_command_a_command_runs_skips_the_install(self):
         # The outer run installs; its tool deletes the flag only an install restores. The
         # inner run must skip that pass, as the same call run alone does not.
         flag = self.tree / "flag"
         proj = self.nest_project(flag)
-        self.list_products(proj, '"tool", "outer"')
+        self.commands(proj, "tool = { install = true }, outer = { install = true }")
 
         r = self.call([self.wrapper(proj, "outer"), flag, self.wrapper(proj, "tool")])
         self.assertEqual(0, r.returncode, r.stderr)
@@ -215,11 +414,11 @@ class TestInstallOnRun(_ProductRunBase):
         self.assertTrue(flag.exists(), "a run alone installed nothing")
 
     def test_a_manifest_edited_since_the_callers_run_installs_again(self):
-        # A shell or IDE a listed tool started outlives the run: its marker names the
-        # manifest as it was, so an edit since (a pull) installs again.
+        # A shell or IDE a command started outlives the run: its marker names the manifest
+        # as it was, so an edit since (a pull) installs again.
         flag = self.tree / "flag"
         proj = self.nest_project(flag)
-        self.list_products(proj, '"tool"')
+        self.commands(proj, "tool = { install = true }")
         marker = self.tool(proj)["env"]["ENVY_RUN_INSTALLED"]
 
         flag.unlink()
@@ -231,10 +430,10 @@ class TestInstallOnRun(_ProductRunBase):
         self.tool(proj, env={**self.env, "ENVY_RUN_INSTALLED": marker})
         self.assertTrue(flag.exists(), "a stale marker skipped the install")
 
-    def test_a_listed_product_an_install_runs_does_not_install_again(self):
-        # A SETUP pair runs host-side, outside any payload phase: a listed product it runs
-        # finds this manifest's install under way -- its caller's -- and installs only its
-        # own closure. Waiting would deadlock on the pair's lock; installing, recurse.
+    def test_a_command_an_install_runs_does_not_install_again(self):
+        # A SETUP pair runs host-side, outside any payload phase: a command it runs finds
+        # this manifest's install under way -- its caller's -- and installs only its own
+        # closure. Waiting would deadlock on the pair's lock; installing, recurse.
         flag = self.tree / "flag"
         runs = self.tree / "runs"
         wrapper = self.wrapper(self.tree / "nest", "tool")
@@ -242,7 +441,7 @@ class TestInstallOnRun(_ProductRunBase):
         check_runs = (f'local n = io.open("{self.lua_path(runs)}", "a") n:write("x") n:close() '
                       f"envy.run([[{cmd}]], {{ check = false, quiet = true }}) ")
         proj = self.nest_project(flag, check_runs)
-        self.list_products(proj, '"tool"')
+        self.commands(proj, "tool = { install = true }")
 
         r = self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env,
                           timeout=90)
@@ -253,7 +452,7 @@ class TestInstallOnRun(_ProductRunBase):
     @unittest.skipUnless(WINDOWS, "Windows refuses to replace a running image")
     def test_a_running_stale_shim_is_replaced(self):
         # A new envy restamps every shim; one still running (an IDE's language server, or
-        # the listed run's own) moves aside, and a later install sweeps it.
+        # the installing command's own) moves aside, and a later install sweeps it.
         hold = self.tree / "hold.py"
         hold.write_text(_HOLD_PY, encoding="utf-8")
         products = (f'{{ tool = {{ command = {{ "{self.lua_path(Path(sys.executable))}", '
@@ -291,9 +490,9 @@ class TestInstallOnRun(_ProductRunBase):
             self.assertEqual(0, r.returncode, r.stderr)
             self.assertEqual(shim, exe.read_bytes())
 
-        held(install_replaces_it)  # an unlisted tool: an install beside it
-        self.list_products(proj, '"tool"')
-        held(lambda: self.assertEqual(shim, exe.read_bytes()))  # the listed run's own
+        held(install_replaces_it)  # a plain product: an install beside it
+        self.commands(proj, "tool = { install = true }", sync=False)
+        held(lambda: self.assertEqual(shim, exe.read_bytes()))  # the command's own
 
         r = self.run_envy(*install, env=self.env)
         self.assertEqual(0, r.returncode, r.stderr)
@@ -382,7 +581,7 @@ class TestBinDirNames(EnvyTestCase):
         self.assertTrue((self.bin / "tool.exe").exists())
 
     def test_envy_owns_its_names_and_leaves_the_rest(self):
-        # INSTALL_ON_RUN, not a hand-written tool.cmd, puts work before a tool: envy's
+        # COMMANDS, not a hand-written tool.cmd, puts work before a tool: envy's
         # tool.exe and tool replace what held their paths; tool.cmd is not envy's to touch.
         self.bin.mkdir()
         for name in ("tool.exe", "tool", "tool.cmd"):

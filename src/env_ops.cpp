@@ -319,6 +319,7 @@ shell_env_t const &env_pristine() {
     shell_env_t env{ env_restore(shell_getenv()) };
     env_erase(env, kEnvPhase);
     env_erase(env, kEnvRunInstalled);
+    env_erase(env, kEnvRunCommands);
     return env;
   }() };
   return pristine;

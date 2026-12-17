@@ -2,12 +2,15 @@
 
 #include "bundle.h"
 #include "engine.h"
+#include "env_ops.h"
 #include "envy_release.h"
 #include "lua_ctx/lua_envy_loadenv_bundle.h"
 #include "lua_ctx/lua_envy_subproject.h"
 #include "lua_envy.h"
 #include "lua_shell.h"
+#include "pkg_key.h"
 #include "platform.h"
+#include "product_util.h"
 #include "shell.h"
 #include "sol_util.h"
 #include "trace.h"
@@ -16,6 +19,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 
@@ -360,36 +364,201 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   return cfg;
 }
 
-// The optional INSTALL_ON_RUN global: a list of product names, deduplicated in order --
-// lists merged from subprojects may share one. Which package provides each, install
-// checks.
-std::vector<std::string> parse_install_on_run(sol::object const &obj,
-                                              std::filesystem::path const &manifest_path) {
-  std::vector<std::string> names;
-  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return names; }
-  auto const fail{ [&] {
-    throw_runtime_error({ manifest_path,
-                          ": INSTALL_ON_RUN must be a list of product names, e.g. "
-                          "INSTALL_ON_RUN = { \"gn\", \"siso\" }" });
-  } };
-  if (obj.get_type() != sol::type::table) { fail(); }
+// A table holding a sequence of strings and nothing else; nullopt for anything more.
+std::optional<std::vector<std::string>> string_sequence(sol::object const &obj) {
+  if (obj.get_type() != sol::type::table) { return std::nullopt; }
   sol::table const t{ obj.as<sol::table>() };
-  size_t const n{ t.size() };
   size_t entries{ 0 };
-  for (auto const &kv : t) {
-    (void)kv;
+  for (auto const &[k, v] : t) {
+    if (k.get_type() != sol::type::number || v.get_type() != sol::type::string) {
+      return std::nullopt;
+    }
     ++entries;
   }
-  if (entries != n) { fail(); }  // a key past the sequence: `{ gn = true }`
-  for (size_t i{ 1 }; i <= n; ++i) {
-    sol::object const v{ t[i] };
-    if (v.get_type() != sol::type::string || v.as<std::string>().empty()) { fail(); }
-    if (std::string name{ v.as<std::string>() };
-        std::ranges::find(names, name) == names.end()) {
-      names.push_back(std::move(name));
+  if (entries != t.size()) { return std::nullopt; }  // holes, or keys past them
+  std::vector<std::string> out;
+  for (size_t i{ 1 }; i <= entries; ++i) { out.push_back(t.get<std::string>(i)); }
+  return out;
+}
+
+// A sequence of non-empty strings, or throws "<what> <why>".
+std::vector<std::string> string_list_of(sol::object const &obj,
+                                        std::string const &what,
+                                        std::string_view why) {
+  auto list{ string_sequence(obj) };
+  if (!list || std::ranges::any_of(*list, &std::string::empty)) {
+    throw_runtime_error({ what, " ", why });
+  }
+  return std::move(*list);
+}
+
+// A COMMANDS argv: a list of strings starting with a program, placeholders parsed.
+std::vector<std::string> command_argv_of(sol::object const &obj, std::string const &what) {
+  auto argv{ string_sequence(obj) };
+  if (!argv) { throw_runtime_error({ what, " must be a list of strings" }); }
+  if (argv->empty() || argv->front().empty()) {
+    throw_runtime_error({ what, " must be a non-empty list starting with a program" });
+  }
+  for (auto const &e : *argv) {
+    try {
+      product_util_placeholders(e);
+    } catch (std::exception const &ex) { throw_runtime_error({ what, " ", ex.what() }); }
+  }
+  return std::move(*argv);
+}
+
+project_command::run_t command_run_of(sol::object const &obj, std::string const &what) {
+  switch (obj.get_type()) {
+    case sol::type::string: {
+      std::string script{ obj.as<std::string>() };
+      if (script.empty()) { throw_runtime_error({ what, " is an empty script" }); }
+      try {
+        product_util_placeholders(script);
+      } catch (std::exception const &e) { throw_runtime_error({ what, " ", e.what() }); }
+      return script;
+    }
+    case sol::type::function: return project_command::function{};
+    case sol::type::table: return command_argv_of(obj, what);
+    default: throw_runtime_error({ what, " must be a list, a function or a script" });
+  }
+}
+
+project_command::install_t command_install_of(sol::object const &obj,
+                                              std::string const &what,
+                                              std::vector<pkg_cfg *> const &packages) {
+  if (obj.get_type() == sol::type::lua_nil) { return std::monostate{}; }
+  if (obj.get_type() == sol::type::boolean) {
+    return obj.as<bool>() ? project_command::install_t{ project_command::install_all{} }
+                          : project_command::install_t{};
+  }
+  std::vector<std::string> queries;
+  for (auto &q : string_list_of(obj, what, "must be true or a list of package queries")) {
+    manifest_match_query(packages, q, what);  // a typo fails on every host
+    if (std::ranges::find(queries, q) == queries.end()) {
+      queries.push_back(std::move(q));
     }
   }
-  return names;
+  return queries.empty() ? project_command::install_t{}
+                         : project_command::install_t{ std::move(queries) };
+}
+
+std::vector<std::pair<std::string, std::string>> command_env_of(sol::object const &obj,
+                                                                std::string const &what) {
+  if (obj.get_type() != sol::type::table) {
+    throw_runtime_error({ what, " must map variable names to strings" });
+  }
+  std::vector<std::pair<std::string, std::string>> env;
+  for (auto const &[k, v] : obj.as<sol::table>()) {
+    if (k.get_type() != sol::type::string || v.get_type() != sol::type::string) {
+      throw_runtime_error({ what, " must map variable names to strings" });
+    }
+    std::string name{ k.as<std::string>() };
+    std::string value{ v.as<std::string>() };
+    if (!env_name_valid(name)) {
+      throw_runtime_error(
+          { what, ".", name, " is not a valid variable name ([A-Za-z_][A-Za-z0-9_]*)" });
+    }
+    if (util_iequals_ascii(std::string_view{ name }.substr(0, 5), "ENVY_")) {
+      throw_runtime_error(
+          { what, ".", name, ": names starting with ENVY_ are reserved for envy" });
+    }
+    try {
+      product_util_placeholders(value);
+    } catch (std::exception const &e) {
+      throw_runtime_error({ what, ".", name, " ", e.what() });
+    }
+    env.emplace_back(std::move(name), std::move(value));
+  }
+  util_sort(env);
+  return env;
+}
+
+// One COMMANDS value: a bare script, list or function is `{ run = ... }`.
+project_command command_of(std::string name,
+                           sol::object const &obj,
+                           std::string const &what,
+                           std::vector<pkg_cfg *> const &packages) {
+  project_command c{ .name = std::move(name),
+                     .run = project_command::product{},
+                     .install = {},
+                     .env = {},
+                     .cwd = std::nullopt,
+                     .platforms = {} };
+  bool fields{ false };
+  bool empty{ true };
+  if (obj.get_type() == sol::type::table) {
+    for (auto const &[k, _] : obj.as<sol::table>()) {
+      empty = false;
+      fields = fields || k.get_type() == sol::type::string;
+    }
+  }
+  if (!fields) {
+    if (obj.get_type() == sol::type::table && empty) {
+      throw_runtime_error({ what, " is empty; give it a run, an install or both" });
+    }
+    c.run = command_run_of(obj, what);
+    return c;
+  }
+
+  constexpr std::string_view kFields[]{ "cwd", "env", "install", "platforms", "run" };
+  for (auto const &[k, v] : obj.as<sol::table>()) {
+    if (k.get_type() != sol::type::string ||
+        std::ranges::find(kFields, k.as<std::string_view>()) == std::end(kFields)) {
+      throw_runtime_error({ what,
+                            " has ",
+                            k.get_type() == sol::type::string
+                                ? "unknown field '" + k.as<std::string>() + "'"
+                                : std::string{ "a list entry beside its fields" },
+                            "; fields are cwd, env, install, platforms and run" });
+    }
+    std::string const field{ k.as<std::string>() };
+    std::string const at{ what + "." + field };
+    if (field == "run") {
+      c.run = command_run_of(v, at);
+    } else if (field == "install") {
+      c.install = command_install_of(v, at, packages);
+    } else if (field == "env") {
+      c.env = command_env_of(v, at);
+    } else if (field == "cwd") {
+      if (v.get_type() != sol::type::string || v.as<std::string>().empty()) {
+        throw_runtime_error({ at, " must be a directory" });
+      }
+      c.cwd = v.as<std::string>();
+    } else {
+      c.platforms = string_list_of(v, at, "must be a list of platforms");
+    }
+  }
+  return c;
+}
+
+// The optional COMMANDS global: bin-dir name -> command. Which package provides what each
+// names, install checks; an install query that matches nothing fails here, on any host.
+std::vector<project_command> parse_commands(sol::object const &obj,
+                                            std::filesystem::path const &manifest_path,
+                                            std::vector<pkg_cfg *> const &packages) {
+  std::vector<project_command> out;
+  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return out; }
+  std::string const where{ util_path_to_utf8(manifest_path) + ": COMMANDS" };
+  if (obj.get_type() != sol::type::table) {
+    throw_runtime_error({ where,
+                          " must map bin-dir names to commands, e.g. "
+                          "COMMANDS = { fmt = \"{{clang-format}} -i src/*.c\" }" });
+  }
+  for (auto const &[k, v] : obj.as<sol::table>()) {
+    if (k.get_type() != sol::type::string) {
+      throw_runtime_error({ where, " must map bin-dir names to commands, not list them" });
+    }
+    std::string name{ k.as<std::string>() };
+    std::string const what{ where + "[\"" + name + "\"]" };
+    if (auto const why{ product_util_bin_name_error(name) }) {
+      throw_runtime_error({ what, ": the name ", *why });
+    }
+    out.push_back(command_of(std::move(name), v, what, packages));
+  }
+  util_sort(out, [](project_command const &a, project_command const &b) {
+    return a.name < b.name;
+  });
+  return out;
 }
 
 // Parse the optional PACKAGE_DEPOTS global: list of URI strings and/or
@@ -859,8 +1028,71 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
     m->vendor_root = vendor_root_obj.as<std::string>();
   }
 
-  m->install_on_run = parse_install_on_run((*m->lua_)["INSTALL_ON_RUN"], manifest_path);
+  m->commands = parse_commands((*m->lua_)["COMMANDS"], manifest_path, m->packages);
   return m;
+}
+
+pkg_cfg const *manifest_match_query(std::vector<pkg_cfg *> const &packages,
+                                    std::string const &query,
+                                    std::string_view what) {
+  // Distinct packages, not entries: envy.subproject can splice two declarations of one
+  // key, which ensure_pkg treats as one package. Sorted so the message is reproducible.
+  std::map<std::string, pkg_cfg const *> matches;
+  for (auto const *pkg : packages) {
+    if (pkg_key const key{ *pkg }; key.matches(query)) {
+      matches.try_emplace(key.canonical(), pkg);
+    }
+  }
+  if (matches.empty()) {
+    throw_runtime_error({ what, ": query '", query, "' not found in manifest" });
+  }
+  // First-wins would pick whichever entry the manifest happened to list first; make the
+  // author say which one.
+  if (matches.size() > 1) {
+    std::string names;
+    for (auto const &[canonical, _] : matches) {
+      names += (names.empty() ? "" : ", ") + canonical;
+    }
+    throw_runtime_error({ what, ": query '", query, "' is ambiguous: ", names });
+  }
+  return matches.begin()->second;
+}
+
+project_command const *manifest::find_command(std::string_view name) const {
+  auto const it{ std::ranges::lower_bound(
+      commands,
+      name,
+      [](std::string_view a, std::string_view b) { return a < b; },
+      &project_command::name) };
+  return it != commands.end() && it->name == name ? &*it : nullptr;
+}
+
+std::vector<std::string> manifest::call_command_fn(
+    std::string const &name,
+    std::vector<std::string> const &args) const {
+  std::lock_guard const lock(lua_mutex_);
+  std::string const what{ "COMMANDS[\"" + name + "\"]" };
+  if (!lua_) { throw_runtime_error({ what, ": manifest Lua state unavailable" }); }
+
+  sol::state_view lua{ *lua_ };
+  sol::protected_function const fn{ [&]() -> sol::protected_function {
+    if (sol::object const commands_obj{ lua["COMMANDS"] }; commands_obj.is<sol::table>()) {
+      sol::object const entry{ commands_obj.as<sol::table>()[name] };
+      sol::object const run{ entry.is<sol::table>() ? entry.as<sol::table>()["run"]
+                                                    : entry };
+      if (run.is<sol::protected_function>()) { return run.as<sol::protected_function>(); }
+    }
+    throw_runtime_error({ what, ": its run function is gone from COMMANDS" });
+  }() };
+
+  sol::table args_table{ lua.create_table(static_cast<int>(args.size()), 0) };
+  for (size_t i{ 0 }; i < args.size(); ++i) { args_table[i + 1] = args[i]; }
+  sol::protected_function_result result{ fn(args_table) };
+  if (!result.valid()) {
+    sol::error err = result;
+    throw_runtime_error({ what, ".run failed: ", err.what() });
+  }
+  return command_argv_of(result.get<sol::object>(), what + ".run's result");
 }
 
 std::unique_ptr<manifest> manifest::load(char const *script,

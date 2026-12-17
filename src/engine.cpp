@@ -1147,6 +1147,19 @@ bool engine::default_shell_known(pkg const *p) const {
   return !default_shell_decl_.is_function || builtin_shell_only(p);
 }
 
+resolved_shell engine::project_shell() {
+  if (!default_shell_decl_.is_function) {
+    return shell_resolve_default(&default_shell_decl_.value);
+  }
+  ensure_default_shell_task_started();
+  core_.wait_global(
+      [this] { return default_shell_state_.load() != task_state::NOT_READY; });
+  if (default_shell_state_ == task_state::FAILED) {
+    throw_runtime_error({ default_shell_error_ });
+  }
+  return shell_resolve_default(&default_shell_);
+}
+
 resolved_shell engine::default_shell(pkg *p) {
   if (!default_shell_decl_.is_function) {
     return shell_resolve_default(&default_shell_decl_.value);
@@ -1381,32 +1394,7 @@ std::vector<pkg_cfg const *> engine_resolve_targets(
 
   std::vector<pkg_cfg const *> targets;
   for (auto const &query : queries) {
-    // Distinct packages, not entries: envy.subproject can splice two declarations of one
-    // key, which ensure_pkg treats as one package. Sorted so the message is reproducible.
-    std::map<std::string, pkg_cfg const *> matches;
-    for (auto const *pkg : packages) {
-      if (pkg_key const key{ *pkg }; key.matches(query)) {
-        matches.try_emplace(key.canonical(), pkg);
-      }
-    }
-
-    if (matches.empty()) {
-      throw_runtime_error({ cmd_name, ": query '", query, "' not found in manifest" });
-    }
-
-    // First-wins would pick whichever entry the manifest happened to list first;
-    // make the author say which one.
-    if (matches.size() > 1) {
-      std::ostringstream oss;
-      oss << cmd_name << ": query '" << query << "' is ambiguous: ";
-      for (auto it{ matches.begin() }; it != matches.end(); ++it) {
-        if (it != matches.begin()) { oss << ", "; }
-        oss << it->first;
-      }
-      throw_runtime_error({ oss.str() });
-    }
-
-    pkg_cfg const *const target{ matches.begin()->second };
+    pkg_cfg const *const target{ manifest_match_query(packages, query, cmd_name) };
     if (!util_platform_matches(target->platforms,
                                platform::os_name(),
                                platform::arch_name())) {

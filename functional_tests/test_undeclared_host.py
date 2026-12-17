@@ -43,7 +43,7 @@ class TestUndeclaredHost(EnvyTestCase):
             ("install", "--sync-only"),
             ("package", "local.t@v1"),
             ("product", "t"),
-            ("product", "--run", "t"),
+            ("bin", "t"),
             ("export", "-o", str(self.empty)),
             ("vendor", "--all"),
             ("import", "--dir", str(self.empty)),

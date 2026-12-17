@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cmds/cmd_activate.h"
+#include "cmds/cmd_bin.h"
 #include "cmds/cmd_cache.h"
 #include "cmds/cmd_deactivate.h"
 #include "cmds/cmd_export.h"
@@ -34,6 +35,7 @@ namespace envy {
 struct cli_args {
   using cmd_cfg_t = std::variant<cmd_package::cfg,
                                  cmd_activate::cfg,
+                                 cmd_bin::cfg,
                                  cmd_cache::cfg,
                                  cmd_deactivate::cfg,
                                  cmd_export::cfg,

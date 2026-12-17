@@ -116,6 +116,10 @@ class engine : unmovable {
   // failure to every caller.
   resolved_shell default_shell(pkg *p);
 
+  // The shell for the project's own text (COMMANDS strings): DEFAULT_SHELL as a package
+  // outside every bootstrap closure gets it, its function evaluated as default_shell does.
+  resolved_shell project_shell();
+
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
 

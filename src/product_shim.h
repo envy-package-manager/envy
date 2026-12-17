@@ -19,8 +19,8 @@ inline constexpr char kEnvShimCwd[]{ "ENVY_SHIM_CWD" };          // the caller's
 // literal '"'. UTF-8 in and out: no delimiter is a byte of a multibyte character.
 std::vector<std::string> product_shim_split(std::string_view cmdline);
 
-// What `argv` stands for when the shim started envy: [exe, --project, <bin>, product,
-// --run, <product>, --, <args>...]. nullopt unless `argv` is exactly envy.bat's
+// What `argv` stands for when the shim started envy: [exe, --project, <bin>, bin,
+// <name>, --, <args>...]. nullopt unless `argv` is exactly envy.bat's
 // [exe, --project, <bin>]: its own `cache --self-deploy` pass inherits the variables too.
 std::optional<std::vector<std::string>> product_shim_argv(
     std::vector<std::string> const &argv,

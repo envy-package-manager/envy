@@ -317,8 +317,8 @@ shell_env_t activation_for_tool(engine const &eng,
                                 manifest const &m,
                                 activation_anchor const &anchor,
                                 shell_env_t const &live,
-                                pkg *strict) {
-  auto const closure{ walk_graph({ strict }) };
+                                std::vector<pkg *> const &strict) {
+  auto const closure{ walk_graph(strict) };
   std::unordered_set<pkg *> const in_closure{ closure.begin(), closure.end() };
 
   // This project's activation already: keep the caller's env, edits included, adding only

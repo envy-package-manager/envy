@@ -14,10 +14,11 @@ namespace envy {
 class engine;
 struct product_info;
 
-// 8 is a native shim on Windows (src/resources/product_shim.c); 7 sources the launcher; 6
-// finds it without a subshell; 5 is one `envy product --run` line owning PATH,
-// ENVY_PROJECT_ROOT and activation; 4 strict bash; 3 prefixed ENVY_.
-inline constexpr int kProductScriptVersion = 8;
+// 9 is `envy bin <name>`, a command or product; 8 is a native shim on Windows
+// (src/resources/product_shim.c); 7 sources the launcher; 6 finds it without a subshell;
+// 5 is one `envy product --run` line owning PATH, ENVY_PROJECT_ROOT and activation; 4
+// strict bash; 3 prefixed ENVY_.
+inline constexpr int kProductScriptVersion = 9;
 
 // The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
 // script's bump leaves Windows bin dirs alone. Bump it to restamp shims of one source.
@@ -51,6 +52,11 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
 // bytes. Another MSVC's build of that source differs past them; rewriting it would only
 // trade bytes between hosts that embed different builds.
 bool deploy_shim_current(std::string_view on_disk, std::string_view shim);
+
+// What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
+// platform -- the product's file where one shares its name.
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+                                             manifest const &m);
 
 // install's bin-dir step: stamp declared launchers, product scripts per '@envy deploy';
 // then delete envy's own for undeclared OSs and, with `prune`, scripts no product names.
