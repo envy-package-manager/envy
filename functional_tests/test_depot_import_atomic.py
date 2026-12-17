@@ -1,0 +1,155 @@
+"""A depot import lands whole or not at all; install completes only what this run wrote.
+
+An archive that failed partway once left a truncated pkg/ behind, the fallback build ran,
+and the install phase marked the leftover complete: the cache kept 155 of a package's 623
+files. Imports now extract to work/import/ and rename into place only once whole, and
+install trusts a populated pkg/ only when a phase of this run could have written it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+import tarfile
+import unittest
+from pathlib import Path
+
+from . import test_config
+from .env import EnvyTestCase
+from .test_config import parse_export_line
+
+IDENTITY = "local.depot_atomic@v1"
+
+
+def _tar_add(tar: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name=name)
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _source_archive(path: Path) -> str:
+    """root/file1.txt as a .tar.gz; returns its sha256."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        _tar_add(tar, "root/file1.txt", b"from source\n")
+    path.write_bytes(buf.getvalue())
+    return hashlib.sha256(buf.getvalue()).hexdigest()
+
+
+def _truncated_depot_archive(path: Path) -> str:
+    """A pkg/ archive whose second entry stops 1 MiB short; returns its sha256.
+
+    Plain tar under a .tar.zst name: extraction sniffs the format, and the sha256 still
+    matches, so the import gets as far as writing the first file before it fails.
+    """
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        _tar_add(tar, "pkg/partial-marker.txt", b"from the depot\n")
+        _tar_add(tar, "pkg/zz-truncated.bin", b"x" * (1 << 20))
+    data = buf.getvalue()[: 64 * 1024]
+    path.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+class TestDepotImportAtomic(EnvyTestCase):
+    def setUp(self):
+        super().setUp()
+        source = self.work / "source.tar.gz"
+        sha = _source_archive(source)
+        spec = self.write_spec(
+            "atomic.lua",
+            f'IDENTITY = "{IDENTITY}"\n'
+            "EXPORTABLE = true\n"
+            f'FETCH = {{ source = "{self.lua_path(source)}", sha256 = "{sha}" }}\n'
+            "STAGE = { strip = 1 }\n"
+            "BUILD = function(install_dir, stage_dir)\n"
+            '  envy.write(stage_dir .. "built.txt", "built\\n")\n'
+            "end\n",
+        )
+        self.manifest = test_config.write_spec_manifest(self.work, [(IDENTITY, spec)])
+
+    def depot_archive_name(self) -> str:
+        """The archive name a depot would serve this package under: built, exported, and
+        then dropped from the cache, so the next install starts from nothing."""
+        run = self.install(self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip().splitlines()[0])
+        test_config.rmtree(self.cache_root / "packages")
+        return archive.name
+
+    def pkg_listing(self) -> list[str]:
+        entries = self.pkg_entries(IDENTITY)
+        self.assertEqual(1, len(entries), entries)
+        pkg = entries[0] / "pkg"
+        return sorted(p.relative_to(pkg).as_posix() for p in pkg.rglob("*"))
+
+    def test_truncated_archive_leaves_nothing_and_the_build_lands_whole(self):
+        archive = self.make_temp_dir("depot") / self.depot_archive_name()
+        sha = _truncated_depot_archive(archive)
+        depot = self.work / "depot.txt"
+        depot.write_text(f"{sha}  {archive.as_posix()}\n", encoding="utf-8")
+
+        run = self.run_envy("import", depot, "--manifest", self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+        results = [e.raw["result"] for e in run.events("depot_check", IDENTITY)]
+        self.assertIn("import_failed", results, run.stderr)
+        self.assertTrue(self.pkg_complete(IDENTITY))
+        # The source build's tree, and none of the archive's partial one.
+        self.assertEqual(["built.txt", "file1.txt"], self.pkg_listing())
+        self.assertFalse((self.pkg_entries(IDENTITY)[0] / "work").exists())
+
+    def test_truncated_archive_import_command_leaves_no_entry(self):
+        """`envy import <archive>` has no fallback: it fails, and leaves nothing behind
+        that a later install could take for a package."""
+        archive = self.make_temp_dir("depot") / self.depot_archive_name()
+        _truncated_depot_archive(archive)
+
+        run = self.run_envy("import", archive)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        for entry in self.pkg_entries(IDENTITY):
+            self.assertFalse((entry / "envy-complete").exists())
+            self.assertEqual([], list((entry / "pkg").glob("*")))
+            self.assertFalse((entry / "work").exists())
+
+        run = self.install(self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["built.txt", "file1.txt"], self.pkg_listing())
+
+
+@unittest.skipIf(shutil.which("git") is None, "git binary not available")
+class TestInstallTrustsOnlyItsOwnPkg(EnvyTestCase):
+    def test_a_pkg_no_phase_of_this_run_wrote_is_replaced_not_completed(self):
+        """nanopb's shape: a git FETCH and no STAGE, BUILD or INSTALL, so the clone in
+        work/stage/ is promoted. A pkg/ something else filled must not stand in for it."""
+        repo = self.make_git_repo({"payload.txt": "from git\n"}, label="payload")
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        spec = self.write_spec(
+            "gitpkg.lua",
+            'IDENTITY = "local.gitpkg@v1"\n'
+            "FETCH = function(tmp_dir)\n"
+            '  envy.write(tmp_dir .. "../../pkg/stray.txt", "not this run\'s\\n")\n'
+            f'  return {{ source = "{self.lua_path(repo)}", ref = "{sha}" }}\n'
+            "end\n",
+        )
+        manifest = test_config.write_spec_manifest(self.work, [("local.gitpkg@v1", spec)])
+
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(self.pkg_complete("local.gitpkg@v1"))
+        pkg = self.pkg_entries("local.gitpkg@v1")[0] / "pkg"
+        self.assertFalse((pkg / "stray.txt").exists())
+        self.assertEqual(
+            "from git\n",
+            (pkg / "payload.git" / "payload.txt").read_text(encoding="utf-8").replace(
+                "\r\n", "\n"
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

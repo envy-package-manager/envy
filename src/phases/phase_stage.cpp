@@ -116,6 +116,7 @@ void run_stage_phase(pkg *p, engine &eng) {
   sol::object stage_obj{ lua_view["STAGE"] };
 
   if (!fetch_dir_has_files(lock->fetch_dir())) { return; }
+  p->staged_in_place = stage_dir == lock->install_dir();
 
   if (!stage_obj.valid()) {
     extract_all_archives(lock->fetch_dir(), stage_dir, {}, identity, p->tui_section);

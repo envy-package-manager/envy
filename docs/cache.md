@@ -182,6 +182,10 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 5. **Multi-project sharing**: identical `(identity, options, platform, hash)` reuses the same package directory; no duplication.
 
+6. **Depot import**: hit → lock → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's. Any failure—download, SHA256, a corrupt or truncated archive—deletes `work/import/` and builds from source; nothing partial reaches `pkg/` or `fetch/`. `envy import <archive>` takes the same path and fails instead.
+
+7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—STAGE in place, a BUILD (handed `install_dir`), a string INSTALL. Otherwise the staged tree replaces it, or the entry stays incomplete.
+
 ### SETUP Pair Install
 
 1. **First run with CHECK=false**: pair CHECK returns false (not satisfied) → pair lock acquired, `mark_user_managed()` called → post-lock re-CHECK returns false → pair INSTALL runs against `project_root` and modifies the host (udev rules, brew install, etc.) → lock destructor detects `user_managed_` flag → entire `entry_dir` deleted → lock released.

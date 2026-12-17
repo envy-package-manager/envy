@@ -105,11 +105,14 @@ void run_programmatic_install(sol::protected_function install_func,
   }
 }
 
-bool promote_stage_to_install(cache::scoped_entry_lock *lock) {
+// `pkg_written`: a phase of this run may have written pkg/ itself, so a populated one is
+// the payload. Otherwise anything there predates the run -- a depot import that died
+// partway once left a truncated tree -- and the staged tree replaces it, or nothing does.
+bool promote_stage_to_install(cache::scoped_entry_lock *lock, bool pkg_written) {
   auto const install_dir{ lock->install_dir() };
   auto const stage_dir{ lock->stage_dir() };
 
-  if (directory_has_entries(install_dir)) {
+  if (pkg_written && directory_has_entries(install_dir)) {
     tui::debug("install: install dir already populated — marking complete");
     lock->mark_install_complete();
     return true;
@@ -152,7 +155,11 @@ void run_install_phase(pkg *p, engine &eng) {
   sol::object install_obj{ lua_view["INSTALL"] };
 
   bool const marked_complete{ [&] {
-    if (!install_obj.valid()) { return promote_stage_to_install(lock.get()); }
+    if (!install_obj.valid()) {  // pkg/'s writers: STAGE in place, or BUILD's install_dir
+      return promote_stage_to_install(
+          lock.get(),
+          p->staged_in_place || sol::object{ lua_view["BUILD"] }.valid());
+    }
     if (install_obj.is<std::string>()) {
       run_shell_install(install_obj.as<std::string>(),
                         lock->stage_dir(),
@@ -160,7 +167,8 @@ void run_install_phase(pkg *p, engine &eng) {
                         p,
                         eng.cache_root(),
                         lua_view.lua_state());
-      promote_stage_to_install(lock.get());  // a script that left pkg/ empty (`chmod +x`)
+      // A script that left pkg/ empty (`chmod +x`) promotes stage; one that wrote it, not.
+      promote_stage_to_install(lock.get(), true);
     } else if (install_obj.is<sol::protected_function>()) {
       run_programmatic_install(install_obj.as<sol::protected_function>(),
                                lock->fetch_dir(),
