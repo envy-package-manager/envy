@@ -920,7 +920,7 @@ Side-by-side with source: `src/cache/lock.cpp` + `src/cache/lock_test.cpp`. Doct
 
 ### Functional Tests
 
-Python 3.13+ stdlib only (`unittest`—no third-party deps). Located in `functional_tests/` flat (no subdirs). Parallel execution; each test uses isolated cache directory via `ENVY_TEST_ID` environment variable. Per-test cleanup via fixtures (context managers).
+Python 3.13+ stdlib only (`unittest`—no third-party deps). Windows needs long paths on (`LongPathsEnabled`); the harness exits at startup naming the fix otherwise. Located in `functional_tests/` flat (no subdirs). Parallel execution; each test uses isolated cache directory via `ENVY_TEST_ID` environment variable. Per-test cleanup via fixtures (context managers).
 
 **One binary:** Tests run `out/build/envy`—the shipped artifact, no test-only commands or hooks. A sanitizer build (`./build.sh --sanitizer=asan|ubsan|tsan`) instruments that same `envy` and skips stripping it. Everything drives public commands—`install --manifest` over a generated manifest runs any spec through the engine. Test knobs are environment variables production honors (`ENVY_FETCH_ATTEMPTS`, `ENVY_GIT_TIMEOUT_MS`, `ENVY_TEST_FALLBACK_THROTTLE_MS`, `ENVY_TEST_SELF_VERSION`). What only a C++ test can reach—a throw from inside libc++'s dylib—is unit-tested (`sol_util_tests.cpp`).
 
