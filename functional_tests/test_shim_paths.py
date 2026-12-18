@@ -2,18 +2,26 @@
 
 The shim hands envy its own path, command line and directory through the environment and
 starts `<bin>\\envy.bat` through cmd. A caller may start it by a path cmd would rewrite
-(`%VAR%`) or one cmd can't run (`\\\\?\\UNC\\`); neither may change what runs. POSIX has
-no shim, so there the variables mean nothing.
+(`%VAR%`), by one cmd can't run (`\\\\?\\UNC\\`), or by its 8.3 short name; none of that
+may change what runs. POSIX has no shim, so there the variables mean nothing.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import sys
 import unittest
 from pathlib import Path
 
 from .test_product_run import WINDOWS, _ProductRunBase
+
+
+def _short_path(path: Path) -> Path:
+    """`path` as GetShortPathNameW spells it: 8.3 names wherever the volume made them."""
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    return Path(buf.value) if 0 < n < len(buf) else path
 
 
 class TestShimPaths(_ProductRunBase):
@@ -52,6 +60,16 @@ class TestShimPaths(_ProductRunBase):
         for unc in ("UNC", "unc"):
             with self.subTest(unc=unc):
                 self.runs([f"\\\\?\\{unc}\\{share}"], "x", "y z")
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_a_short_name_runs_the_product_it_stands_for(self):
+        # CreateProcess keeps a caller's 8.3 spelling (LONGTO~1.EXE): the product is the
+        # name the file system stores.
+        proj = self.dumping_project("short", "longtoolname")
+        short = _short_path(self.wrapper(proj, "longtoolname"))
+        if short.name.lower() == "longtoolname.exe":
+            self.skipTest("this volume makes no 8.3 names")
+        self.runs([short], "x", "y z")
 
     @unittest.skipIf(WINDOWS, "POSIX has no shim")
     def test_the_shims_variables_mean_nothing_on_posix(self):

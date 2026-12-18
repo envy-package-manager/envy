@@ -82,6 +82,21 @@ std::optional<std::vector<std::string>> product_shim_argv(
 
 #ifdef _WIN32
 
+namespace {
+
+// The name the file at `path` is stored by. A path keeps its caller's spelling, which the
+// file system matched case-blind (TOOL.EXE: tool.exe) or by 8.3 alias (LONGTO~1.EXE:
+// longtoolname.exe). The path's own name if the lookup fails.
+std::filesystem::path stored_name(std::filesystem::path const &path) {
+  WIN32_FIND_DATAW found{};
+  HANDLE const h{ ::FindFirstFileW(path.c_str(), &found) };
+  if (h == INVALID_HANDLE_VALUE) { return path.filename(); }
+  ::FindClose(h);
+  return found.cFileName;
+}
+
+}  // namespace
+
 std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv) {
   shell_env_t const env{ shell_getenv() };  // UTF-8
   std::string const *const shim{ env_get(env, kEnvShim) };
@@ -99,24 +114,12 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   } };
   for (auto &a : args) { a = native(a); }
   auto out{ product_shim_argv(std::vector<std::string>(argv, argv + argc),
-                              util_path_from_utf8(*shim).stem().string(),
+                              stored_name(util_path_from_utf8(*shim)).stem().string(),
                               std::move(args)) };
   if (!out) { return out; }
 
-  // The spelling the file has, not the caller's: NTFS matched `TOOL` to tool.exe.
-  std::string &name{ (*out)[kNameAt] };
-  std::string const file{ name + ".exe" };
-  std::error_code ec;
-  for (std::filesystem::directory_iterator it{ (*out)[2], ec }, end; !ec && it != end;
-       it.increment(ec)) {
-    std::string const stored{ it->path().filename().string() };
-    if (util_iequals_ascii(stored, file)) {
-      name = stored.substr(0, stored.size() - 4);
-      break;
-    }
-  }
   if (std::string const *const cwd{ env_get(env, kEnvShimCwd) }) {
-    // Gone since: the tool runs where cmd left it, as before the shim.
+    std::error_code ec;  // gone since: the tool runs where cmd left it, as before the shim
     std::filesystem::current_path(util_path_from_utf8(*cwd), ec);
   }
   return out;
