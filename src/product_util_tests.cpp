@@ -250,6 +250,7 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
            { "LPT0", "the Windows device 'LPT0'" },
            { "envy.lua", "which the upward walk takes for a manifest" },
            { "Envy.LUA", "which the upward walk takes for a manifest" },
+           { "bash", "every POSIX bin script starts through PATH" },
        }) {
     CAPTURE(name);
     auto const err{ product_util_bin_name_error(name) };

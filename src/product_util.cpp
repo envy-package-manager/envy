@@ -388,6 +388,12 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name) {
   if (util_iequals_ascii(name, "envy.lua")) {  // replacing it, or ahead of it
     return "is envy.lua, which the upward walk takes for a manifest";
   }
+  // POSIX bin scripts, the launcher and a bash COMMANDS string all start `env bash`, which
+  // the bin dir ahead on PATH would answer with this entry, forever.
+  if (name == "bash") {
+    return "is bash, which every POSIX bin script starts through PATH; declare it with "
+           "script = false and run it as {{bash}}";
+  }
   if (name.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
     return "starts with '" + std::string{ kUtilTempPrefix } +
            "', reserved for envy's temp files";
