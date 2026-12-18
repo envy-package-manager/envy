@@ -88,6 +88,47 @@ void ensure_directory(std::filesystem::path const &path) {
   }
 }
 
+// Each entry's parent directories below `root`, created without passing through a link:
+// create_directories follows one, so `d -> <outside>` then `d/sub/f` would make
+// <outside>/sub before libarchive's own check refused the entry. A directory checked once
+// stays checked until a link lands, which may have replaced it.
+class entry_parents : unmovable {
+ public:
+  explicit entry_parents(std::filesystem::path root) : root_{ std::move(root) } {}
+
+  void create(std::string_view entry);  // archive-relative, as the entry names itself
+  void link_landed() { checked_.clear(); }
+
+ private:
+  std::filesystem::path root_;
+  std::unordered_set<std::string> checked_;  // generic, relative to root_; "" is root_
+};
+
+void entry_parents::create(std::string_view entry) {
+  std::filesystem::path rel{ entry };
+  if (!rel.has_filename()) { rel = rel.parent_path(); }  // a directory's "d/" names d
+  std::filesystem::path const parent{ rel.parent_path() };
+  if (checked_.contains(parent.generic_string())) { return; }
+
+  std::filesystem::path below;
+  for (auto const &part : parent) {
+    below /= part;
+    if (checked_.contains(below.generic_string())) { continue; }
+    std::error_code ec;
+    auto const st{ std::filesystem::symlink_status(root_ / below, ec) };
+    if (std::filesystem::is_symlink(st)) {
+      throw_runtime_error(
+          { "extract: ", entry, " passes through the symlink ", below.generic_string() });
+    }
+    if (!std::filesystem::exists(st)) { break; }  // nothing below it to pass through
+  }
+
+  ensure_directory(root_ / rel);
+  below.clear();
+  checked_.emplace();
+  for (auto const &part : parent) { checked_.insert((below /= part).generic_string()); }
+}
+
 std::optional<std::string> strip_path_components(char const *path, int strip_count) {
   if (!path) { return std::nullopt; }
   if (strip_count <= 0) { return std::string(path); }
@@ -360,6 +401,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   }
 
   archive_entry *entry{ nullptr };
+  entry_parents parents{ destination };
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
   glob_match_flags own_matched;
@@ -439,7 +481,11 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
 
     std::filesystem::path const full_path{ destination / entry_path };
-    ensure_directory(full_path);
+    parents.create(entry_path);
+    // May replace a directory checked before; a hard link may be one to a symlink.
+    if (archive_entry_filetype(entry) == AE_IFLNK || archive_entry_hardlink(entry)) {
+      parents.link_landed();
+    }
 
     {
       std::string const full_path_str{ full_path.string() };

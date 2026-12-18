@@ -175,6 +175,30 @@ class TestStagedArchiveSymlinks(_SymlinkCase):
         self.assertEqual("../real.txt", self.link_text(pkg / "sub" / "link.txt"))
 
 
+@unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+class TestExtractThroughALink(_SymlinkCase):
+    def test_no_directory_is_made_through_the_archives_own_link(self):
+        """create_directories follows a link: `d -> <outside>` then `d/sub/f.txt` once
+        made <outside>/sub before libarchive refused the entry."""
+        outside = self.make_temp_dir("outside")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            link = tarfile.TarInfo("d")
+            link.type = tarfile.SYMTYPE
+            link.linkname = outside.as_posix()
+            tar.addfile(link)
+            info = tarfile.TarInfo("d/sub/f.txt")
+            info.size = 8
+            tar.addfile(info, io.BytesIO(b"escaped\n"))
+        archive = self.work / "evil.tar"
+        archive.write_bytes(buf.getvalue())
+
+        run = self.run_envy("extract", archive, self.work / "dest")
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], list(outside.iterdir()))
+        self.assertIn("d/sub/f.txt passes through the symlink d", run.stderr)
+
+
 @unittest.skipIf(_GIT is None, "git binary not available")
 class TestGitCheckoutSymlinks(_SymlinkCase):
     IDENTITY = "local.git_links@v1"
