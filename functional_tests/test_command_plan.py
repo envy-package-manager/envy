@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-from . import test_product_shim
-from .test_product_run import WINDOWS, _ProductRunBase
+from . import test_config, test_product_shim
+from .test_product_run import PINNED_VERSION, WINDOWS, _ProductRunBase
 
 EXT = '(envy.PLATFORM == "windows" and ".bat" or "")'
 HOST_SHELL = "ENVY_SHELL.POWERSHELL" if WINDOWS else "ENVY_SHELL.BASH"
@@ -242,6 +243,128 @@ class TestCommandChecks(_ProductRunBase):
                           env=self.env)
         self.assertEqual(0, r.returncode, r.stderr)
 
+    # -- what the checks see, and what they leave to a run ---------------------
+
+    def checked(self, name: str, body: str, *install_args: str, tail: str = "",
+                packages: list[str] | None = None, specs: dict[str, str] | None = None,
+                deploy: bool = True) -> subprocess.CompletedProcess:
+        """`envy install <install_args>` over a project declaring `COMMANDS = { body }`;
+        local.um provides the command product cmdp and the path product pathp."""
+        py = self.lua_path(Path(sys.executable))
+        root = self.tree / name
+        root.mkdir(parents=True)
+        specs = {"um.lua": self.user_spec(
+                     "local.um@r1", f'{{ cmdp = {{ command = {{ "{py}", "-V" }} }}, '
+                                    'pathp = "p" }'),
+                 **(specs or {})}
+        for file_name, content in specs.items():
+            (root / file_name).write_text(content, encoding="utf-8")
+        if packages is None:
+            packages = ['{ spec = "local.um@r1", source = "um.lua" }']
+        (root / "envy.lua").write_text(
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
+            f'-- @envy deploy "{"true" if deploy else "false"}"\n'
+            f'-- @envy version "{PINNED_VERSION}"\n'
+            "PACKAGES = {\n" + "".join(f"  {p},\n" for p in packages) + "}\n"
+            f"{tail}\nCOMMANDS = {{ {body} }}\n",
+            encoding="utf-8")
+        return self.run_envy("install", *install_args, "--manifest", root / "envy.lua",
+                             env=self.env)
+
+    def test_a_name_nothing_provides_fails_in_a_script_and_in_env_too(self):
+        for name, body, tail in (
+                ("script", 's = "{{nope}} x"', f"DEFAULT_SHELL = {HOST_SHELL}"),
+                ("env", 'e = { run = { "x" }, env = { X = "-{{nope}}" } }', ""),
+                ("env-whole", 'c = { run = { "{{pathp}}" }, env = { Y = "{{nope}}" } }', "")):
+            with self.subTest(name=name):
+                r = self.checked(name, body, "--sync-only", tail=tail)
+                self.assertNotEqual(0, r.returncode, f"install accepted {body}")
+                self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+
+    def test_an_escaped_or_whole_command_product_is_fine(self):
+        r = self.checked("esc", 'l = { run = { "{{cmdp}}", "{{{{cmdp}}}}", "--y={{{{cmdp}}}}" },'
+                                ' env = { X = "{{{{cmdp}}}}" } },\n'
+                                's = "{{cmdp}} \'{{{{cmdp}}}}\'"',
+                         "--sync-only", tail=f"DEFAULT_SHELL = {HOST_SHELL}")
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_product_only_another_platforms_package_provides_is_fine(self):
+        """A Windows-only tool's command is declared from macOS too: names are checked
+        against every platform's packages, whichever path install takes."""
+        other = "linux" if WINDOWS else "windows"
+        py = self.lua_path(Path(sys.executable))
+        specs = {"far.lua": self.user_spec(
+            "local.far@r1", f'{{ farcmd = {{ command = {{ "{py}", "-V" }} }}, farpath = "f" }}')}
+        packages = ['{ spec = "local.um@r1", source = "um.lua" }',
+                    f'{{ spec = "local.far@r1", source = "far.lua", platforms = {{ "{other}" }} }}']
+        body = ('farcmd = { install = true }, w = { "{{farcmd}}", "{{farpath}}" },\n'
+                'e = { run = { "x" }, env = { P = "{{farpath}}" } }')
+        for name, args, deploy in (("whole", (), True), ("sync", ("--sync-only",), True),
+                                   ("nodeploy", ("--sync-only",), False),
+                                   ("full-nodeploy", (), False)):
+            with self.subTest(name=name):
+                r = self.checked(name, body, *args, packages=packages, specs=specs,
+                                 deploy=deploy)
+                self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_without_deploy_a_sync_still_resolves_what_commands_name(self):
+        r = self.checked("nd-ok", 'ok = { "x", "--y={{pathp}}" }', "--sync-only", deploy=False)
+        self.assertEqual(0, r.returncode, r.stderr)
+        r = self.checked("nd-bad", 'bad = { "{{nope}}" }', "--sync-only", deploy=False)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+
+    def test_a_manifest_with_no_packages_still_checks_its_commands(self):
+        for deploy in (True, False):
+            with self.subTest(deploy=deploy):
+                tag = "d" if deploy else "nd"
+                r = self.checked(f"empty-ok-{tag}", 'ok = { "echo", "hi" }', packages=[],
+                                 deploy=deploy)
+                self.assertEqual(0, r.returncode, r.stderr)
+                r = self.checked(f"empty-bad-{tag}", 'bad = { "{{nope}}" }', packages=[],
+                                 deploy=deploy)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+                r = self.checked(f"empty-run-less-{tag}", "nope = { install = true }",
+                                 packages=[], deploy=deploy)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("has no run, and no package provides 'nope'", r.stderr)
+
+    def test_an_install_of_named_packages_leaves_commands_unchecked(self):
+        """`envy install <query>` installs those packages and nothing else of the
+        project's: COMMANDS are the whole install's to check."""
+        body = 'bad = { "{{nope}}" }'
+        r = self.checked("q-some", body, "local.um")
+        self.assertEqual(0, r.returncode, r.stderr)
+        r = self.checked("q-all", body)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+
+    def test_a_functions_argv_waits_for_the_run_that_calls_it(self):
+        r = self.checked("fn", 'f = function() return { "x", "--y={{cmdp}}" } end,\n'
+                               'g = function() return { "{{nope}}" } end', "--sync-only")
+        self.assertEqual(0, r.returncode, r.stderr)
+        proj = self.tree / "fn"
+        for name, want in (("f", "COMMANDS[\"f\"] embeds command product 'cmdp' in "
+                                 "'--y={{cmdp}}'"),
+                           ("g", "COMMANDS[\"g\"] runs '{{nope}}', but no package on this "
+                                 "host provides 'nope'")):
+            with self.subTest(name=name):
+                run = self.call([self.wrapper(proj, name)])
+                self.assertNotEqual(0, run.returncode)
+                self.assertIn(want, run.stderr)
+
+    def test_a_default_shell_function_is_not_run_but_names_are_checked(self):
+        """Its shell is unknown until a run evaluates it: install checks names, never the
+        shell's rules, and never runs the function."""
+        tail = 'DEFAULT_SHELL = function() error("DEFAULT_SHELL ran at install") end'
+        r = self.checked("dsf-ok", 's = "X={{cmdp}} \\"{{cmdp}}\\""', "--sync-only", tail=tail)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("DEFAULT_SHELL ran at install", r.stderr)
+        r = self.checked("dsf-bad", 's = "{{nope}}"', "--sync-only", tail=tail)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
+        self.assertNotIn("DEFAULT_SHELL ran at install", r.stderr)
 
 class TestPhaseRunsACommandName(_ProductRunBase):
     def test_a_phase_naming_a_command_only_name_says_phases_run_products(self):
