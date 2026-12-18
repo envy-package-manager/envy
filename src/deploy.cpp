@@ -6,14 +6,18 @@
 #include "embedded_init_resources.h"
 #include "embedded_shim.h"
 #include "engine.h"
+#include "libgit2_util.h"
 #include "manifest.h"
 #include "platform.h"
 #include "reexec.h"
 #include "trace.h"
 #include "tui.h"
 
+#include "git2.h"
+
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -227,7 +231,46 @@ struct script_counts {
   size_t created{};
   size_t updated{};
   size_t unchanged{};
+  fs::path shim;  // the first shim created, which warn_if_git_ignores probes
 };
+
+// A `*.exe` rule, common in C and C++ projects, keeps new shims out of a commit that
+// takes the .bat files they replace: Windows checkouts lose their tools. A bin dir git
+// ignores whole is the project's choice. Never fails.
+void warn_if_git_ignores(fs::path const &shim) {
+  libgit2_ensure();
+  git_repository *raw{ nullptr };
+  if (git_repository_open_ext(&raw,
+                              util_path_to_utf8(shim.parent_path()).c_str(),
+                              0,
+                              nullptr)) {
+    return;  // no work tree, or one libgit2 won't open
+  }
+  std::unique_ptr<git_repository, decltype(&git_repository_free)> const repo{
+    raw,
+    git_repository_free
+  };
+  char const *const workdir{ git_repository_workdir(repo.get()) };
+  std::error_code ec;
+  fs::path const rel{ workdir ? fs::relative(shim, util_path_from_utf8(workdir), ec)
+                              : fs::path{} };
+  if (ec || rel.empty() || *rel.begin() == "..") { return; }
+  auto const generic{ [](fs::path const &p) {
+    auto const u8{ p.generic_u8string() };
+    return std::string{ u8.begin(), u8.end() };
+  } };
+  auto const ignored{ [&](std::string const &p) {
+    int out{ 0 };
+    return git_ignore_path_is_ignored(&out, repo.get(), p.c_str()) == 0 && out == 1;
+  } };
+  std::string const dir{ rel.has_parent_path() ? generic(rel.parent_path()) + "/" : "/" };
+  if (!ignored(generic(rel)) || (dir != "/" && ignored(dir))) { return; }
+  tui::warn(
+      "deploy: git ignores %s, so commits leave Windows checkouts without it; add "
+      "'!%s*.exe' to .gitignore",
+      generic(rel).c_str(),
+      dir.c_str());
+}
 
 // A product renamed by case alone: NTFS and APFS keep the old spelling, which the shim
 // takes its product from, and a case-sensitive host keeps both files. Each envy file
@@ -295,6 +338,9 @@ script_counts write_product_scripts(fs::path const &bin_dir,
           case script_write::UNCHANGED: ++counts.unchanged; return "unchanged";
           case script_write::CREATED:
             ++counts.created;
+            if (plat == platform_id::WINDOWS && counts.shim.empty()) {
+              counts.shim = script_path;
+            }
             tui::debug("Created product script: %s", script_path.string().c_str());
             return "created";
           case script_write::UPDATED:
@@ -478,6 +524,7 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
         counts.unchanged,
         removed);
   }
+  if (!counts.shim.empty()) { warn_if_git_ignores(counts.shim); }  // one probe, if any
 }
 
 std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,

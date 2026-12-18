@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -649,6 +650,22 @@ class TestBinDirNames(EnvyTestCase):
             self.assertIn(f"{self.bin / name} no longer runs: tool.exe runs first; give "
                           'its work to COMMANDS["tool"]', r.stderr)
         self.assertNotIn("no longer runs", self.sync().stderr)  # said as tool.exe appears
+
+    @unittest.skipIf(shutil.which("git") is None, "git is not on PATH")
+    def test_a_new_shim_git_ignores_is_named(self):
+        # A `*.exe` rule keeps shims out of a commit that takes the .bat files they
+        # replace. A bin dir ignored whole is the project's choice.
+        self.git("init", "-q", cwd=self.work)
+        for rules, warned in (("*.exe\n", True), ("*.exe\n!envy-bin/*.exe\n", False),
+                              ("envy-bin/\n", False)):
+            with self.subTest(rules=rules):
+                (self.work / ".gitignore").write_text(rules, encoding="utf-8")
+                (self.bin / "tool.exe").unlink(missing_ok=True)
+                r = self.sync()
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(warned, "git ignores envy-bin/tool.exe" in r.stderr, r.stderr)
+                if warned:
+                    self.assertIn("add '!envy-bin/*.exe' to .gitignore", r.stderr)
 
     def test_the_pre_shim_bat_is_pruned(self):
         self.bin.mkdir()
