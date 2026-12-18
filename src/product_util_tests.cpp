@@ -12,9 +12,12 @@
 #include "doctest.h"
 
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
+#include <utility>
 
 namespace envy {
 
@@ -216,6 +219,41 @@ TEST_CASE("product_util_placeholders reads escapes and brace runs") {
   CHECK_FALSE(product_util_key_char('{'));
   CHECK_FALSE(product_util_key_char('}'));
   CHECK(product_util_key_char('.'));
+}
+
+TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
+  // Bin dirs are committed: a name Windows cannot hold fails on every host.
+  for (std::string_view const ok :
+       { "tool", "g++", "python3.14", "console", "com10", "lpt", "aux-tool", "nul2.x" }) {
+    CAPTURE(ok);
+    CHECK_FALSE(product_util_bin_name_error(ok));
+  }
+  for (auto const &[name, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { "lint:fix", "a character Windows file names forbid" },
+           { "c:fix", "a character Windows file names forbid" },
+           { "a|b", "a character Windows file names forbid" },
+           { "a<b", "a character Windows file names forbid" },
+           { "a>b", "a character Windows file names forbid" },
+           { "a?b", "a character Windows file names forbid" },
+           { "a*b", "a character Windows file names forbid" },
+           { "a\"b", "shell-unsafe" },
+           { "a\tb", "shell-unsafe" },
+           { "con", "the Windows device 'con'" },
+           { "PRN", "the Windows device 'PRN'" },
+           { "Aux", "the Windows device 'Aux'" },
+           { "nul.txt", "the Windows device 'nul'" },
+           { "nul.tar.gz", "the Windows device 'nul'" },
+           { "COM0", "the Windows device 'COM0'" },
+           { "com9.log", "the Windows device 'com9'" },
+           { "lpt1", "the Windows device 'lpt1'" },
+           { "LPT0", "the Windows device 'LPT0'" },
+       }) {
+    CAPTURE(name);
+    auto const err{ product_util_bin_name_error(name) };
+    REQUIRE(err);
+    CHECK(err->find(why) != std::string::npos);
+  }
 }
 
 TEST_CASE("product_util_argv keeps an escape as text, never a splice") {

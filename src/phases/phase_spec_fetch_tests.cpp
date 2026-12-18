@@ -844,7 +844,6 @@ TEST_CASE("product name validation") {
     expect_valid("g++");
     expect_valid("arm-none-eabi-c++");
     expect_valid("tool@v1");
-    expect_valid("tool:variant");
     expect_valid("tool#tag");
     expect_valid("tool~beta");
     expect_valid("tool[0]");
@@ -880,6 +879,11 @@ TEST_CASE("product name validation") {
     expect_rejected("envy", "the launcher's name");
     expect_rejected("ENVY", "the launcher's name");
     expect_valid("envy-tool");
+  }
+
+  SUBCASE("a script's key is a name Windows can hold, on every host") {
+    expect_rejected("tool:variant", "Windows file names forbid");
+    expect_rejected("aux", "the Windows device 'aux'");
   }
 }
 

@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -357,6 +358,20 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name) {
   if (name.empty()) { return "is empty"; }
   if (!std::ranges::all_of(name, product_util_key_char)) {
     return "contains shell-unsafe character";
+  }
+  // On every host: a bin dir is committed, and Windows checks it out. ':' names a stream
+  // or, after one letter, a drive -- a path out of the dir.
+  if (name.find_first_of(":<>|?*") != std::string_view::npos) {
+    return "contains a character Windows file names forbid";
+  }
+  // A device whatever follows its first '.': 'nul.txt' opens NUL too.
+  std::string_view const stem{ name.substr(0, name.find('.')) };
+  auto const is{ [&](std::string_view dev) {
+    return util_iequals_ascii(stem.substr(0, 3), dev);
+  } };
+  if ((stem.size() == 3 && (is("con") || is("prn") || is("aux") || is("nul"))) ||
+      (stem.size() == 4 && stem[3] >= '0' && stem[3] <= '9' && (is("com") || is("lpt")))) {
+    return "is the Windows device '" + std::string{ stem } + "'";
   }
   // tool.exe is tool's Windows shim; tool.bat its script before the shim, which install
   // prunes. A POSIX script so named would be taken for either.
