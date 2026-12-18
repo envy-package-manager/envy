@@ -352,11 +352,13 @@ class TestGitCheckoutSymlinks(_SymlinkCase):
 
     @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
     def test_checked_out_link_is_a_link_whatever_git_config_says(self):
-        """core.symlinks is pinned per checkout, so a host config of false (Git for
-        Windows' default) never turns a link into a file holding its target."""
+        """core.symlinks is pinned per checkout, so a global config of false (Git for
+        Windows' default) never turns a link into a file holding its target. libgit2 reads
+        that config from HOME, not GIT_CONFIG_GLOBAL; on Windows it also decides at init."""
+        home = self.make_temp_dir("home")
+        (home / ".gitconfig").write_text("[core]\n\tsymlinks = false\n", encoding="utf-8")
         env = test_config.get_test_env()
-        env["GIT_CONFIG_GLOBAL"] = str(self.work / "gitconfig")
-        (self.work / "gitconfig").write_text("[core]\n\tsymlinks = false\n", encoding="utf-8")
+        env["HOME"] = str(home)
         run = self.install(self.manifest, env=env)
         self.assertEqual(0, run.returncode, run.stderr)
         pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
