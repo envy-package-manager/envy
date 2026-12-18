@@ -797,6 +797,34 @@ envy_meta parse_header(std::string_view content) {
 
 }  // namespace
 
+std::vector<std::string> project_command_argv(project_command const &c,
+                                              std::vector<std::string> const &fn_argv) {
+  return envy::visit(
+      match{ [&](project_command::product) {
+              return std::vector<std::string>{ "{{" + c.name + "}}" };
+            },
+             [](std::vector<std::string> const &argv) { return argv; },
+             [&](project_command::function) { return fn_argv; },
+             [](std::string const &) { return std::vector<std::string>{}; } },
+      c.run);
+}
+
+std::vector<std::string> project_command_texts(project_command const &c,
+                                               std::vector<std::string> const &fn_argv) {
+  auto texts{ project_command_argv(c, fn_argv) };
+  if (auto const *script{ std::get_if<std::string>(&c.run) }) { texts.push_back(*script); }
+  for (auto const &[_, value] : c.env) { texts.push_back(value); }
+  return texts;
+}
+
+std::filesystem::path envy_meta_bin_dir(std::filesystem::path const &root,
+                                        envy_meta const &meta) {
+  std::error_code ec;
+  auto dir{ meta.bin ? std::filesystem::canonical(root / *meta.bin, ec)
+                     : std::filesystem::path{} };
+  return ec ? std::filesystem::path{} : dir;
+}
+
 envy_meta parse_envy_meta(std::string_view content, std::filesystem::path const &source) {
   try {
     auto meta{ parse_header(content) };

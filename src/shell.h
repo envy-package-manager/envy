@@ -106,7 +106,11 @@ shell_command shell_command_for(resolved_shell const &shell,
                                 std::vector<std::string> const &args,
                                 std::filesystem::path const &script_dir);
 
-// shell_command_for's built-in shells, per platform: those it cannot run throw.
+// Throws unless built-in `shell` runs a COMMANDS string on this host.
+void shell_check_command_shell(shell_choice shell);
+
+// shell_command_for's built-in shells, per platform, once shell_check_command_shell
+// passes.
 shell_command shell_builtin_command(shell_choice shell,
                                     std::string_view script,
                                     std::string_view name,

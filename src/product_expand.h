@@ -57,6 +57,8 @@ struct product_expand_cfg {
   // name, installed, or null; and the bin dir a bare program is found past.
   function_ref<pkg *(std::string const &name)> project{};
   std::filesystem::path project_bin{};
+  std::string_view
+      project_command{};  // the COMMANDS name running: its wrapper skipped too
 };
 
 // Expands `{{name}}`: a path product as raw text, a command product as quoted argv (whole
@@ -70,6 +72,14 @@ void product_expand_check(pkg *p,
                           std::string_view text,
                           std::string_view what,
                           std::optional<resolved_shell> const &shell);
+
+// Checks a COMMANDS script `text` as a run in `shell` would expand it (shell-specific
+// rules skipped without one): each command product -- `is_command` on any platform -- a
+// whole unquoted word, never under a custom shell.
+void product_expand_check_project(std::string_view text,
+                                  std::string_view what,
+                                  std::optional<resolved_shell> const &shell,
+                                  function_ref<bool(std::string const &name)> is_command);
 
 // The project's bin dir, canonical; empty without '@envy bin' or before it exists.
 std::filesystem::path product_bin_dir(pkg const *p);

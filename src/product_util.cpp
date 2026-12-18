@@ -508,10 +508,43 @@ std::vector<std::string> product_util_argv(pkg *provider,
   return std::move(b.out);
 }
 
+std::optional<std::string> product_util_whole_element(std::string const &element) {
+  auto holes{ product_util_placeholders(element) };
+  return holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
+                 holes[0].end == element.size()
+             ? std::optional{ std::move(holes[0].name) }
+             : std::nullopt;
+}
+
+void product_util_check_text(std::string const &text,
+                             function_ref<bool(std::string const &name)> is_command,
+                             std::string_view what) {
+  for (auto const &h : product_util_placeholders(text)) {
+    if (!h.escape() && is_command(h.name)) {
+      throw_runtime_error({ what,
+                            " embeds command product '",
+                            h.name,
+                            "' in '",
+                            text,
+                            "'; a command can only fill a whole element" });
+    }
+  }
+  if (text.find('\0') != std::string::npos) {
+    throw_runtime_error({ what, " holds a NUL" });
+  }
+}
+
 std::string product_util_render_text(std::string const &text,
                                      function_ref<pkg *(std::string const &name)> owner,
                                      product_render const &render,
                                      std::string_view what) {
+  product_util_check_text(
+      text,
+      [&](std::string const &name) {
+        pkg *const q{ owner(name) };
+        return q && entry_of(q, name).is_command();
+      },
+      what);
   std::string out;
   std::size_t at{ 0 };
   for (auto const &h : product_util_placeholders(text)) {
@@ -529,14 +562,6 @@ std::string product_util_render_text(std::string const &text,
                             "}}', but no package on this host provides '",
                             h.name,
                             "'" });
-    }
-    if (entry_of(q, h.name).is_command()) {
-      throw_runtime_error({ what,
-                            " embeds command product '",
-                            h.name,
-                            "' in '",
-                            text,
-                            "'; a command can only fill a whole element" });
     }
     out += path_value(q, h.name, render.pkg_path, utf8_preferred);
   }
@@ -559,19 +584,17 @@ std::vector<std::string> product_util_render_elements(
                   .out = {},
                   .program = {} };
   for (auto const &element : elements) {
-    auto const holes{ product_util_placeholders(element) };
-    if (holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
-        holes[0].end == element.size()) {
-      pkg *const q{ owner(holes[0].name) };
+    if (auto const whole{ product_util_whole_element(element) }) {
+      pkg *const q{ owner(*whole) };
       if (!q) {
         throw_runtime_error({ what,
                               " runs '",
                               element,
                               "', but no package on this host provides '",
-                              holes[0].name,
+                              *whole,
                               "'" });
       }
-      b.append(q, holes[0].name);  // splices a command; a path is one element
+      b.append(q, *whole);  // splices a command; a path is one element
       continue;
     }
     b.out.push_back(product_util_render_text(element, owner, render, what));
@@ -624,10 +647,15 @@ std::vector<std::string> product_util_predict_function(
 
 std::optional<std::string> product_util_find_program(
     std::string const &program,
-    std::string const &supplier,
+    std::initializer_list<std::string_view> owners,
+    std::filesystem::path const &root,
     std::string const &path_list,
     std::filesystem::path const &base,
     std::filesystem::path const *bin_dir) {
+  if (std::filesystem::path const named{ util_path_from_utf8(program) };
+      named.has_parent_path()) {
+    return named.is_absolute() ? program : util_path_to_utf8(root / named);
+  }
 #ifdef _WIN32
   constexpr char kSep{ ';' };
 #else
@@ -645,7 +673,9 @@ std::optional<std::string> product_util_find_program(
     anchored += kSep;
     at = end + 1;
   }
-  bool const own{ bin_dir && names_own_file(program, supplier) };
+  bool const own{ bin_dir && std::ranges::any_of(owners, [&](std::string_view o) {
+                    return names_own_file(program, o);
+                  }) };
   auto const found{ shell_find_executable(util_path_from_utf8(program).string(),
                                           anchored,
                                           own ? bin_dir : nullptr) };

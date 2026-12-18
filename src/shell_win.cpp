@@ -728,23 +728,11 @@ std::wstring ascii_lower(std::wstring s) {
 
 }  // namespace
 
-shell_command shell_builtin_command(shell_choice shell,
+shell_command shell_builtin_command(shell_choice /*shell*/,
                                     std::string_view script,
                                     std::string_view /*name*/,
                                     std::vector<std::string> const &args,
                                     std::filesystem::path const &script_dir) {
-  if (shell == shell_choice::cmd) {
-    throw_runtime_error(
-        { "a COMMANDS string cannot run in cmd, which re-parses its "
-          "arguments; set DEFAULT_SHELL to ENVY_SHELL.POWERSHELL or a "
-          "custom shell" });
-  }
-  if (shell != shell_choice::powershell) {
-    throw_runtime_error({ "a COMMANDS string's shell, ",
-                          shell == shell_choice::bash ? "bash" : "sh",
-                          ", runs only on POSIX" });
-  }
-
   // _wputenv_s holds at most 32766 UTF-16 units a value, so the args come in chunks.
   constexpr size_t kChunk{ 32000 };
   std::string joined{ "a" };

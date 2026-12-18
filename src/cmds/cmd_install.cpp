@@ -8,8 +8,10 @@
 #include "luarc.h"
 #include "manifest.h"
 #include "pkg_state.h"
+#include "product_expand.h"
 #include "product_util.h"
 #include "run_chain.h"
+#include "shell.h"
 #include "tui.h"
 #include "util.h"
 
@@ -62,36 +64,54 @@ void cmd_install::execute() {
 namespace {
 
 // COMMANDS name products of the whole graph, on any platform: a Windows-only tool's
-// command is declared from macOS too. A name nothing provides would fail every run; a
-// function's names wait for the run that calls it.
+// command is declared from macOS too. What would fail every run fails here: a name
+// nothing provides, a command product short of a whole list element or in env, or out of
+// place in a script -- or a script DEFAULT_SHELL cannot run on this host. A function's
+// argv waits for the run that calls it.
 void check_commands(manifest const &m, std::vector<product_info> const &products) {
   auto const provided{ [&](std::string const &name) {
     return std::ranges::any_of(products, [&](product_info const &p) {
       return p.product_name == name;
     });
   } };
+  auto const is_command{ [&](std::string const &name) {
+    return std::ranges::any_of(products, [&](product_info const &p) {
+      return p.product_name == name && !std::holds_alternative<std::string>(p.value);
+    });
+  } };
+  auto const decl{ m.get_default_shell() };
+  std::optional<resolved_shell> const shell{
+    decl.is_function ? std::nullopt : std::optional{ shell_resolve_default(&decl.value) }
+  };
   for (auto const &c : m.commands) {
     std::string const what{ util_path_to_utf8(m.manifest_path) + ": COMMANDS[\"" + c.name +
                             "\"]" };
     if (std::holds_alternative<project_command::product>(c.run) && !provided(c.name)) {
       throw_runtime_error({ what, " has no run, and no package provides '", c.name, "'" });
     }
-    std::vector<std::string> texts;
-    envy::visit(match{ [](project_command::product) {},
-                       [&](std::vector<std::string> const &argv) {
-                         texts.insert(texts.end(), argv.begin(), argv.end());
-                       },
-                       [](project_command::function) {},
-                       [&](std::string const &script) { texts.push_back(script); } },
-                c.run);
-    for (auto const &[_, value] : c.env) { texts.push_back(value); }
-    for (auto const &text : texts) {
+    for (auto const &text : project_command_texts(c, {})) {
       for (auto const &h : product_util_placeholders(text)) {
         if (!h.escape() && !provided(h.name)) {
           throw_runtime_error(
               { what, " runs '{{", h.name, "}}', which no package provides" });
         }
       }
+    }
+    for (auto const &e : project_command_argv(c, {})) {
+      if (!product_util_whole_element(e)) { product_util_check_text(e, is_command, what); }
+    }
+    for (auto const &[name, value] : c.env) {
+      product_util_check_text(value, is_command, what + ".env." + name);
+    }
+    if (auto const *script{ std::get_if<std::string>(&c.run) }) {
+      if (auto const *choice{ shell ? std::get_if<shell_choice>(&*shell) : nullptr }) {
+        try {
+          shell_check_command_shell(*choice);
+        } catch (std::exception const &e) {
+          throw_runtime_error({ what, ": ", e.what() });
+        }
+      }
+      product_expand_check_project(*script, what, shell, is_command);
     }
   }
 }

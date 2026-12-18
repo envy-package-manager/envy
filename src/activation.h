@@ -40,14 +40,16 @@ activation activation_compute(std::optional<std::filesystem::path> const &projec
                               shell_env_t const &live,
                               bool reuse_current = false);
 
-// The env of a tool `strict` provide (a product's provider, a command's): this project's
-// activation in `live` plus their closure ENV it lacks, or else a fresh one from `eng`. A
-// throwing ENV in their closure propagates.
+// The env of a tool `strict` provide (a product's provider, a command's), with `extra`'s
+// ENV too: this project's activation in `live` plus the ENV of their closures it lacks, or
+// else a fresh one from `eng`. A throwing ENV in strict's closure propagates; elsewhere it
+// warns.
 shell_env_t activation_for_tool(engine const &eng,
                                 manifest const &m,
                                 activation_anchor const &anchor,
                                 shell_env_t const &live,
-                                std::vector<pkg *> const &strict);
+                                std::vector<pkg *> const &strict,
+                                std::vector<pkg *> const &extra = {});
 
 // `<cache root>/activate/<root digest>`: bumped by every package that does work and every
 // `envy install`, so an activated shell in that project re-activates at its next prompt.

@@ -52,6 +52,11 @@ struct envy_meta {
   void report_unknown(std::string_view self_version) const;
 };
 
+// The bin dir of the project at `root`, canonical; empty without '@envy bin', or while it
+// does not exist.
+std::filesystem::path envy_meta_bin_dir(std::filesystem::path const &root,
+                                        envy_meta const &meta);
+
 // Parse the @envy header, which ends at the first line of code; errors name `source`.
 // Throws on a malformed or repeated directive, or a value its key or the grammar refuses.
 envy_meta parse_envy_meta(std::string_view content,
@@ -104,6 +109,14 @@ struct project_command {
   std::optional<std::string> cwd;                        // relative: the project root
   std::vector<std::string> platforms;                    // empty: every one
 };
+
+// The argv `c` runs, placeholders intact: `fn_argv` for a function's, which only a run
+// knows; `{{name}}` without `run`; none for a script.
+std::vector<std::string> project_command_argv(project_command const &c,
+                                              std::vector<std::string> const &fn_argv);
+// The texts of `c` that may name products: its argv, its script, its env values.
+std::vector<std::string> project_command_texts(project_command const &c,
+                                               std::vector<std::string> const &fn_argv);
 
 // The PACKAGES entry `query` names -- a name, a partial identity or a whole one -- on any
 // platform. Throws "<what>: query 'q' not found in manifest", or ambiguous, naming each.

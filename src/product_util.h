@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -102,6 +103,16 @@ std::vector<std::string> product_util_argv(pkg *provider,
                                            product_render const &render,
                                            std::string *program = nullptr);
 
+// The product a list element is exactly `{{name}}` of, which splices a command's argv;
+// nullopt for any other element.
+std::optional<std::string> product_util_whole_element(std::string const &element);
+
+// Throws if `text`, short of a whole list element, names a command product -- per
+// `is_command` -- or holds a NUL: a command fills only a whole element.
+void product_util_check_text(std::string const &text,
+                             function_ref<bool(std::string const &name)> is_command,
+                             std::string_view what);
+
 // A COMMANDS argv: `elements` rendered as a command's are, each `{{name}}` the package
 // `owner` names (null: none), splicing a product that fills a whole element. `what`
 // prefixes errors; `program`, if given, receives the product that rendered argv[0], or
@@ -149,13 +160,17 @@ std::vector<std::string> product_util_predict_function(
     std::string const &name,
     std::filesystem::path const &state_root);
 
-// Where a bare `program` runs from, UTF-8 in and out: searched on `path_list`, relative
-// entries anchored at `base` (where it will run), past `bin_dir` when `program` names
-// `supplier` -- the product's own deployed wrapper, which would only run envy again.
-std::optional<std::string> product_util_find_program(std::string const &program,
-                                                     std::string const &supplier,
-                                                     std::string const &path_list,
-                                                     std::filesystem::path const &base,
-                                                     std::filesystem::path const *bin_dir);
+// Where `program` runs from, UTF-8 in and out: absolute as is; relative anchored at
+// `root`, the project root, where SETUP runs; bare, searched on `path_list` with relative
+// entries anchored at `base` (where it will run), past `bin_dir` when it names one of
+// `owners` -- whose own deployed wrappers would only run envy again. nullopt: a bare name
+// found nowhere.
+std::optional<std::string> product_util_find_program(
+    std::string const &program,
+    std::initializer_list<std::string_view> owners,
+    std::filesystem::path const &root,
+    std::string const &path_list,
+    std::filesystem::path const &base,
+    std::filesystem::path const *bin_dir);
 
 }  // namespace envy

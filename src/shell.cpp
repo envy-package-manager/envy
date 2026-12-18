@@ -268,6 +268,25 @@ std::filesystem::path shell_script_file(std::string_view content,
   return file;
 }
 
+void shell_check_command_shell(shell_choice shell) {
+  if (shell == shell_choice::cmd) {
+    throw_runtime_error(
+        { "a COMMANDS string cannot run in cmd, which re-parses its arguments; set "
+          "DEFAULT_SHELL to ENVY_SHELL.POWERSHELL or a custom shell" });
+  }
+#ifdef _WIN32
+  if (shell != shell_choice::powershell) {
+    throw_runtime_error({ "a COMMANDS string's shell, ",
+                          shell == shell_choice::bash ? "bash" : "sh",
+                          ", runs only on POSIX" });
+  }
+#else
+  if (shell == shell_choice::powershell) {
+    throw_runtime_error({ "a COMMANDS string's shell, powershell, runs only on Windows" });
+  }
+#endif
+}
+
 shell_command shell_command_for(resolved_shell const &shell,
                                 std::string_view script,
                                 std::string_view name,
@@ -279,6 +298,7 @@ shell_command shell_command_for(resolved_shell const &shell,
   } };
   return envy::visit(
       match{ [&](shell_choice choice) {
+              shell_check_command_shell(choice);
               return shell_builtin_command(choice, script, name, args, script_dir);
             },
              [&](custom_shell_inline const &s) {

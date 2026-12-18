@@ -434,8 +434,8 @@ void check_own_command(pkg *p,
 }
 
 // argv for `provider`'s `name` in `consumer`'s phase, payloads at `dirs`; own commands use
-// `held` and the phase's edges. A bare program resolves on `path()` from `cwd`, past its
-// bin-dir wrapper; unfound, it stays bare.
+// `held` and the phase's edges. Its program resolves as `envy bin`'s does; a bare one
+// found nowhere stays bare.
 std::vector<std::string> phase_argv(pkg *consumer,
                                     pkg *provider,
                                     std::string const &name,
@@ -459,38 +459,62 @@ std::vector<std::string> phase_argv(pkg *consumer,
                                  .held_pkg = consumer,
                                  .held = held },
                                &program) };
-  if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
-
   // Resolve as `envy bin` does: past aliases, builtins and the product's own wrapper.
   std::filesystem::path const bin{ product_bin_dir(consumer) };
-  if (auto found{ product_util_find_program(argv.front(),
-                                            program,
-                                            path(),
-                                            cwd,
-                                            bin.empty() ? nullptr : &bin) }) {
+  if (auto found{ product_util_find_program(
+          argv.front(),
+          { program },
+          consumer->eng ? consumer->eng->project_root() : std::filesystem::path{},
+          path(),
+          cwd,
+          bin.empty() ? nullptr : &bin) }) {
     argv.front() = std::move(*found);
   }
   return argv;
 }
 
-// argv for COMMANDS text's `{{name}}`: installed payloads; a bare program found on the
-// command's PATH, past its bin-dir wrapper; unfound, it stays bare.
+// argv for COMMANDS text's `{{name}}`, its program resolved as product_run_program does;
+// a bare one found nowhere stays bare, for the shell to report.
 std::vector<std::string> project_argv(pkg *provider,
                                       std::string const &name,
                                       product_expand_cfg const &cfg) {
   std::string program;
   auto argv{ product_util_run_argv(provider, name, cfg.state_root, &program) };
-  if (util_path_from_utf8(argv.front()).has_parent_path()) { return argv; }
   std::string const *const path{ env_get(cfg.env, "PATH") };
   if (auto found{ product_util_find_program(
           argv.front(),
-          program,
+          { program, cfg.project_command },
+          cfg.state_root,
           path ? *path : std::string{},
           cfg.cwd,
           cfg.project_bin.empty() ? nullptr : &cfg.project_bin) }) {
     argv.front() = std::move(*found);
   }
   return argv;
+}
+
+// Where a command product's quoted argv can go: a whole unquoted word, in a shell whose
+// quoting envy knows.
+void check_command_shape(std::string_view text,
+                         product_placeholder const &h,
+                         dialect d,
+                         std::string_view what) {
+  if (d == dialect::CUSTOM) {
+    throw_runtime_error({ what,
+                          ": '{{",
+                          h.name,
+                          "}}' is a command product, and a custom shell has no quoting "
+                          "envy knows; only path products expand there" });
+  }
+  if (d != dialect::UNKNOWN) { require_whole_word(text, h, d, what); }
+  if (quoted_at(text, h.begin, d)) {
+    throw_runtime_error({ what,
+                          ": '{{",
+                          h.name,
+                          "}}' is a command product inside quoted text; its argv is "
+                          "quoted for shell code, so place it outside quotes, heredocs "
+                          "and here-strings" });
+  }
 }
 
 // Renders one placeholder; with `render` false, only checks it.
@@ -528,24 +552,7 @@ std::string expand_one(std::string_view text,
   } };
   try {
     if (product_util_is_command(q, h.name)) {
-      if (d == dialect::CUSTOM) {
-        throw_runtime_error(
-            { cfg.what,
-              ": '{{",
-              h.name,
-              "}}' is a command product, and a custom shell has no quoting "
-              "envy knows; only path products expand there" });
-      }
-      if (d != dialect::UNKNOWN) { require_whole_word(text, h, d, cfg.what); }
-      if (quoted_at(text, h.begin, d)) {
-        throw_runtime_error(
-            { cfg.what,
-              ": '{{",
-              h.name,
-              "}}' is a command product inside quoted text; its argv is "
-              "quoted for shell code, so place it outside quotes, heredocs "
-              "and here-strings" });
-      }
+      check_command_shape(text, h, d, cfg.what);
       if (!render) {
         std::unordered_set<std::string> seen;
         try {
@@ -748,10 +755,7 @@ product_grant product_authorize(pkg *consumer,
 
 std::filesystem::path product_bin_dir(pkg const *p) {
   manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
-  if (!m || !m->meta.bin) { return {}; }
-  std::error_code ec;
-  auto dir{ std::filesystem::canonical(p->eng->project_root() / *m->meta.bin, ec) };
-  return ec ? std::filesystem::path{} : dir;
+  return m ? envy_meta_bin_dir(p->eng->project_root(), m->meta) : std::filesystem::path{};
 }
 
 std::optional<std::vector<std::string>> product_phase_argv(
@@ -811,6 +815,16 @@ void product_expand_check(pkg *p,
            .state_root = none },
          shell ? dialect_of(*shell) : dialect::UNKNOWN,
          false);
+}
+
+void product_expand_check_project(std::string_view text,
+                                  std::string_view what,
+                                  std::optional<resolved_shell> const &shell,
+                                  function_ref<bool(std::string const &name)> is_command) {
+  dialect const d{ shell ? dialect_of(*shell) : dialect::UNKNOWN };
+  for (auto const &h : placeholders(text, what)) {
+    if (!h.escape() && is_command(h.name)) { check_command_shape(text, h, d, what); }
+  }
 }
 
 void product_run_phase_script(pkg *p,

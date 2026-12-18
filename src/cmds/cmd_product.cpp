@@ -150,16 +150,22 @@ void cmd_product::execute() {
 
   // A path product prints as is; a command as `envy bin --product` would exec it, quoted
   // for the platform's shell.
-  pkg *const found{ eng.find_product_provider(cfg_.product_name) };
-  if (!found) {
+  pkg *const provider{ eng.find_product_provider(cfg_.product_name) };
+  if (!provider) {
     throw_runtime_error(
-        { "product: no package on this host provides '", cfg_.product_name, "'" });
+        { "product: no package on this host provides '",
+          cfg_.product_name,
+          "'",
+          m->find_command(cfg_.product_name)
+              ? "; it is a COMMANDS entry: run `envy bin " + cfg_.product_name + "`"
+              : std::string{} });
   }
-  pkg *const provider{ product_run_install(eng, found) };
+  product_run_install(eng, { provider });
   std::string const rendered_value{
     product_util_is_command(provider, cfg_.product_name)
-        ? shell_quote_argv(product_run_plan(eng, *m, provider, cfg_.product_name).argv,
-                           kShellPlatformDefault)
+        ? shell_quote_argv(
+              product_run_plan(eng, *m, provider, cfg_.product_name, "product").argv,
+              kShellPlatformDefault)
         : product_util_run_argv(provider, cfg_.product_name, eng.project_root()).front()
   };
   tui::print_stdout("%s\n", rendered_value.c_str());

@@ -1,0 +1,213 @@
+"""How `envy bin` plans a COMMANDS entry, and what `envy install` refuses up front.
+
+A run installs what the command names in parallel, finds its program past the bin-dir
+entries that would only run envy again, and gives the tool the ENV of what it names, of
+its shell's DEPENDS and of what its install pass covered. A shape every run would refuse
+fails the install instead.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+from .test_product_run import WINDOWS, _ProductRunBase
+
+EXT = '(envy.PLATFORM == "windows" and ".bat" or "")'
+HOST_SHELL = "ENVY_SHELL.POWERSHELL" if WINDOWS else "ENVY_SHELL.BASH"
+
+
+class TestCommandPlan(_ProductRunBase):
+    def commands(self, proj: Path, body: str, tail: str = "") -> None:
+        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+            f.write(f"\n{tail}\nCOMMANDS = {{ {body} }}\n")
+        r = self.run_envy("install", "--sync-only", "--manifest", proj / "envy.lua",
+                          env=self.env)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def dump_argv(self, marker: str) -> str:
+        """A COMMANDS list running the dumper as `marker`."""
+        return (f'"{self.lua_path(Path(sys.executable))}", '
+                f'"{self.lua_path(self.dumper)}", "{marker}"')
+
+    def dump_script(self, marker: str) -> str:
+        """The same as a script in the host's shell."""
+        call = f'"{Path(sys.executable)}" "{self.dumper}" {marker}'
+        return "[[" + (f"& {call}" if WINDOWS else call) + "]]"
+
+    def env_spec(self, identity: str, var: str, delay_until: Path | None = None,
+                 waits_for: Path | None = None) -> str:
+        """A cache-managed package providing nothing, whose ENV sets `var`; its INSTALL
+        marks `delay_until` and waits up to 20s for `waits_for`, recording whether it
+        came."""
+        body = ""
+        if delay_until and waits_for:
+            mine, other = self.lua_path(delay_until), self.lua_path(waits_for)
+            body = (f'local h = io.open("{mine}", "w") h:close() '
+                    "local t, saw = os.time(), false "
+                    "while os.time() - t < 20 do "
+                    f'local o = io.open("{other}") if o then o:close() saw = true break end '
+                    "end "
+                    f'local r = io.open("{mine}.saw", "w") r:write(tostring(saw)) r:close() ')
+        return (f'IDENTITY = "{identity}"\nFETCH = function() end\n'
+                f"INSTALL = function(install_dir) {body}end\n"
+                f'ENV = function() return {{ {var} = "set" }} end\n')
+
+    # -- the program ----------------------------------------------------------
+
+    def test_a_program_named_like_the_command_skips_the_commands_own_entry(self):
+        """`tool = { "{{alias}}" }`, alias's value `tool`: PATH's next `tool`, not this."""
+        real = self.payload("REAL")
+        proj = self.project("own", {"um.lua": self.user_spec("local.um@r1",
+                                                            '{ alias = "tool" }')},
+                            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        self.commands(proj, 'tool = { "{{alias}}", "x" }')
+        env = dict(self.env, PATH=str(real) + os.pathsep + self.env.get("PATH", ""))
+        seen = self.tool(proj, env=env)
+        self.assertEqual("REAL", seen["marker"])
+        self.assertEqual(["x"], seen["argv"])
+
+    def test_a_command_wrapping_a_host_tool_by_its_own_name_reaches_the_host_tool(self):
+        real = self.payload("REAL")
+        proj = self.project("host", {}, [])
+        self.commands(proj, 'tool = { "tool", "y" }')
+        env = dict(self.env, PATH=str(real) + os.pathsep + self.env.get("PATH", ""))
+        seen = self.tool(proj, env=env)
+        self.assertEqual("REAL", seen["marker"])
+        self.assertEqual(["y"], seen["argv"])
+
+    def test_a_command_calling_its_own_entry_with_no_product_fails(self):
+        proj = self.project("loop", {}, [])
+        own = "tools/loop" + (".exe" if WINDOWS else "")
+        self.commands(proj, f'loop = {{ "{own}" }}')
+        r = self.call([self.wrapper(proj, "loop")])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("already runs above this call, and no package on this host provides",
+                      r.stderr)
+
+    def test_a_relative_program_in_a_script_anchors_at_the_project_root(self):
+        """`{{hello}}` in a string runs from any cwd, as it does in a list."""
+        proj = self.project(
+            "rel",
+            {"um.lua": self.user_spec(
+                "local.um@r1", f'{{ hello = {{ command = {{ "scripts/tool" .. {EXT} }} }} }}')},
+            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        shutil.copytree(self.payload("REL"), proj / "scripts")
+        self.commands(proj, 'viastr = "{{hello}} fromstring", '
+                            'vialist = { "{{hello}}", "fromlist" }')
+        away = self.make_temp_dir("elsewhere")
+        for name, arg in (("vialist", "fromlist"), ("viastr", "fromstring")):
+            with self.subTest(name=name):
+                seen = self.tool(proj, name=name, cwd=away)
+                self.assertEqual("REL", seen["marker"])
+                self.assertEqual([arg], seen["argv"])
+
+    # -- what installs, and the ENV the tool gets ------------------------------
+
+    def test_the_products_a_command_names_install_in_parallel(self):
+        a, b = self.tree / "a.started", self.tree / "b.started"
+        proj = self.project(
+            "par",
+            {"a.lua": self.env_spec("local.a@r1", "DEP_A", a, b).replace(
+                 "FETCH", 'PRODUCTS = { pa = "x" }\nFETCH'),
+             "b.lua": self.env_spec("local.b@r1", "DEP_B", b, a).replace(
+                 "FETCH", 'PRODUCTS = { pb = "x" }\nFETCH')},
+            ['{ spec = "local.a@r1", source = "a.lua" }',
+             '{ spec = "local.b@r1", source = "b.lua" }'])
+        self.commands(proj, f'both = {{ {self.dump_argv("P")}, "{{{{pa}}}}", "{{{{pb}}}}" }}')
+        seen = self.tool(proj, name="both")
+        self.assertEqual("P", seen["marker"])
+        self.assertEqual("true", Path(f"{a}.saw").read_text(), "b never ran beside a")
+        self.assertEqual("true", Path(f"{b}.saw").read_text(), "a never ran beside b")
+        self.assertEqual("set", seen["env"].get("DEP_A"))
+        self.assertEqual("set", seen["env"].get("DEP_B"))
+
+    def test_an_activated_caller_gets_the_env_of_what_the_install_pass_covered(self):
+        proj = self.project("scope", {"e.lua": self.env_spec("local.e@r1", "DEP_SCOPE")},
+                            ['{ spec = "local.e@r1", source = "e.lua" }'])
+        self.commands(proj, f'probe = {{ run = {{ {self.dump_argv("S")} }}, '
+                            'install = { "local.e" } }')
+        activated = self.activated(proj)  # before local.e is installed
+        seen = self.tool(proj, name="probe", env=activated)
+        self.assertEqual("set", seen["env"].get("DEP_SCOPE"))
+
+    def test_a_script_gets_the_env_of_its_shells_depends(self):
+        proj = self.project("shdep", {"s.lua": self.env_spec("local.s@r1", "DEP_SHELL")},
+                            ['{ spec = "local.s@r1", source = "s.lua" }'])
+        self.commands(proj, f"probe = {self.dump_script('SH')}",
+                      tail=("DEFAULT_SHELL = { DEPENDS = { \"local.s@r1\" }, "
+                            f"SHELL = function() return {HOST_SHELL} end }}"))
+        seen = self.tool(proj, name="probe")
+        self.assertEqual("SH", seen["marker"])
+        self.assertEqual("set", seen["env"].get("DEP_SHELL"))
+
+
+class TestCommandChecks(_ProductRunBase):
+    """`envy install` refuses what every run of a command would."""
+
+    def refused(self, body: str, want: str, tail: str = "") -> None:
+        py = self.lua_path(Path(sys.executable))
+        proj = self.project(
+            "chk",
+            {"um.lua": self.user_spec(
+                "local.um@r1", f'{{ cmdp = {{ command = {{ "{py}", "-V" }} }}, '
+                               'pathp = "p" }')},
+            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+            f.write(f"\n{tail}\nCOMMANDS = {{ {body} }}\n")
+        r = self.run_envy("install", "--sync-only", "--manifest", proj / "envy.lua",
+                          env=self.env)
+        self.assertNotEqual(0, r.returncode, f"install accepted {body}")
+        self.assertIn(want, r.stderr)
+
+    def test_a_command_product_inside_a_list_element(self):
+        self.refused('emb = { "x", "--y={{cmdp}}" }',
+                     "embeds command product 'cmdp' in '--y={{cmdp}}'")
+
+    def test_a_command_product_in_env(self):
+        self.refused('show = { run = { "x" }, env = { X = "{{cmdp}}" } }',
+                     "COMMANDS[\"show\"].env.X embeds command product 'cmdp'")
+
+    def test_a_command_product_inside_quotes_in_a_script(self):
+        self.refused('q = [[echo " {{cmdp}} "]]', "is a command product inside quoted text",
+                     tail=f"DEFAULT_SHELL = {HOST_SHELL}")
+
+    def test_a_command_product_under_a_custom_shell(self):
+        py = self.lua_path(Path(sys.executable))
+        self.refused('c = "{{cmdp}}"', "a custom shell has no quoting",
+                     tail=f'DEFAULT_SHELL = {{ inline = {{ "{py}", "-c" }} }}')
+
+    @unittest.skipUnless(WINDOWS, "elsewhere a fixed CMD fails the manifest's load")
+    def test_a_script_in_cmd(self):
+        self.refused('s = "echo hi"', "cannot run in cmd", tail="DEFAULT_SHELL = ENVY_SHELL.CMD")
+
+    def test_a_path_product_inside_an_element_or_env_is_fine(self):
+        proj = self.project("ok", {"um.lua": self.user_spec("local.um@r1", '{ pathp = "p" }')},
+                            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+            f.write('\nCOMMANDS = { ok = { run = { "x", "--y={{pathp}}" }, '
+                    'env = { X = "{{pathp}}" } } }\n')
+        r = self.run_envy("install", "--sync-only", "--manifest", proj / "envy.lua",
+                          env=self.env)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+
+class TestPhaseRunsACommandName(_ProductRunBase):
+    def test_a_phase_naming_a_command_only_name_says_phases_run_products(self):
+        proj = self.project(
+            "ph",
+            {"b.lua": 'IDENTITY = "local.b@r1"\nFETCH = function() end\n'
+                      'BUILD = "hello from-phase"\nINSTALL = function() end\n'},
+            ['{ spec = "local.b@r1", source = "b.lua" }'])
+        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
+            f.write('\nCOMMANDS = { hello = { "x" } }\n')
+        r = self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("it is a COMMANDS entry, which a phase never runs", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

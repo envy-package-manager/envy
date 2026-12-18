@@ -86,7 +86,7 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
   }
   auto const phase{ pkg_phase_parse(text("phase")) };
   if (!phase || !at.get("roots").is<picojson::array>()) {
-    throw_runtime_error({ "product: unreadable ", kEnvPhase, ": ", *raw });
+    throw_runtime_error({ "bin: unreadable ", kEnvPhase, ": ", *raw });
   }
   std::vector<std::string> roots;
   for (auto const &r : at.get("roots").get<picojson::array>()) {
@@ -105,16 +105,14 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
 // package mid-build runs its own products without re-entering its lock. A name the phase
 // may not run is whatever PATH holds past the bin dir, as if the script weren't there.
 tool_plan plan_phase_tool(engine &eng,
+                          manifest const &m,
                           calling_phase const &at,
                           std::string const &name,
                           shell_env_t live) {
   pkg *const p{ eng.find_exact(pkg_key{ at.pkg }) };
   if (!p || pkg_cache_hash(*p) != at.hash) {
-    throw_runtime_error({ "product: ",
-                          at.manifest,
-                          " no longer resolves '",
-                          at.pkg,
-                          "' as its build did" });
+    throw_runtime_error(
+        { "bin: ", at.manifest, " no longer resolves '", at.pkg, "' as its build did" });
   }
   std::string const path{ [&] {
     std::string const *const v{ env_get(live, "PATH") };
@@ -126,11 +124,16 @@ tool_plan plan_phase_tool(engine &eng,
     if (auto own{ product_phase_argv(p, at.phase, name, at.root, path, cwd) }) {
       return std::move(*own);
     }
-    auto found{ product_util_find_program(name, name, path, cwd, &at.bin) };
+    auto found{ product_util_find_program(name, { name }, at.root, path, cwd, &at.bin) };
     return std::vector<std::string>{ found ? std::move(*found) : name };
   }() };
   if (!util_path_from_utf8(argv.front()).has_parent_path()) {  // bare: this script again
-    throw_runtime_error({ "product: '", argv.front(), "' not found on PATH" });
+    throw_runtime_error({ "bin: '",
+                          argv.front(),
+                          "' not found on PATH",
+                          m.find_command(name)
+                              ? "; it is a COMMANDS entry, which a phase never runs"
+                              : "" });
   }
   return { .argv = std::move(argv), .live = live, .to = std::move(live) };
 }
@@ -168,16 +171,25 @@ std::string env_text(shell_env_t const &env, char const *name) {
   return v ? *v : std::string{};
 }
 
-// What `c` installs first on this host; nullopt: its closure alone. A query whose package
-// is not for this host drops out quietly, so one list serves every OS; none left, no pass.
-std::optional<run_marker> install_scope(project_command const &c, manifest const &m) {
+// What a command's install pass covers on this host: the marker it records, and the
+// packages whose ENV its tool gets. nullopt: its closure alone. A query whose package is
+// not for this host drops out quietly, so one list serves every OS; none left, no pass.
+struct install_scope {
+  run_marker marker;
+  std::vector<pkg_cfg const *> targets;
+};
+
+std::optional<install_scope> install_scope_of(project_command const &c,
+                                              manifest const &m) {
   return envy::visit(
-      match{ [](std::monostate) -> std::optional<run_marker> { return std::nullopt; },
-             [](project_command::install_all) -> std::optional<run_marker> {
-               return run_marker{ .all = true, .queries = {} };
+      match{ [](std::monostate) -> std::optional<install_scope> { return std::nullopt; },
+             [&](project_command::install_all) -> std::optional<install_scope> {
+               return install_scope{ .marker = { .all = true, .queries = {} },
+                                     .targets = engine_filter_host_platform(
+                                         { m.packages.begin(), m.packages.end() }) };
              },
-             [&](std::vector<std::string> const &queries) -> std::optional<run_marker> {
-               run_marker r;
+             [&](std::vector<std::string> const &queries) -> std::optional<install_scope> {
+               install_scope r;
                for (auto const &q : queries) {
                  auto const *const target{
                    manifest_match_query(m.packages, q, "COMMANDS[\"" + c.name + "\"]")
@@ -185,38 +197,41 @@ std::optional<run_marker> install_scope(project_command const &c, manifest const
                  if (util_platform_matches(target->platforms,
                                            platform::os_name(),
                                            platform::arch_name())) {
-                   r.queries.push_back(q);
+                   r.marker.queries.push_back(q);
+                   r.targets.push_back(target);
                  }
                }
-               return r.queries.empty() ? std::nullopt : std::optional{ std::move(r) };
+               return r.targets.empty() ? std::nullopt : std::optional{ std::move(r) };
              } },
       c.install);
 }
 
 // A COMMANDS entry as `envy bin` execs it: rendered against the host graph `eng` resolved,
-// each product it names installed with its closure, in the project's activation.
+// each product it names installed with its closure, in the project's activation -- with
+// the ENV of what it names and of its shell's DEPENDS (a throwing one fatal), and of what
+// its install pass, `scope`, covered.
 tool_plan plan_command(engine &eng,
                        manifest const &m,
                        project_command const &c,
+                       std::vector<pkg_cfg const *> const &scope,
                        std::vector<std::string> const &args,
                        shell_env_t live) {
   std::string const what{ "COMMANDS[\"" + c.name + "\"]" };
   auto const anchor{ activation_anchor_read(eng.cache_root(), m.manifest_path) };
+  auto const *const script{ std::get_if<std::string>(&c.run) };
+  std::vector<std::string> const fn_argv{
+    std::holds_alternative<project_command::function>(c.run)
+        ? m.call_command_fn(c.name, args)
+        : std::vector<std::string>{}
+  };
 
-  // What it runs, placeholders intact: an argv, or a script for the manifest's shell.
-  std::vector<std::string> elements;
-  std::optional<std::string> script;
-  envy::visit(
-      match{
-          [&](project_command::product) { elements = { "{{" + c.name + "}}" }; },
-          [&](std::vector<std::string> const &argv) { elements = argv; },
-          [&](project_command::function) { elements = m.call_command_fn(c.name, args); },
-          [&](std::string const &s) { script = s; } },
-      c.run);
-
-  // Each product it names, installed with its closure: their ENV is the tool's.
-  std::vector<pkg *> providers;
-  auto const need{ [&](std::string const &text) {
+  // Each product it names, installed with its closure in parallel: their ENV is the
+  // tool's.
+  std::vector<pkg *> strict;
+  auto const add{ [&](pkg *q) {
+    if (q && std::ranges::find(strict, q) == strict.end()) { strict.push_back(q); }
+  } };
+  for (auto const &text : project_command_texts(c, fn_argv)) {
     for (auto const &h : product_util_placeholders(text)) {
       if (h.escape()) { continue; }
       pkg *const q{ eng.find_product_provider(h.name) };
@@ -229,16 +244,22 @@ tool_plan plan_command(engine &eng,
                               h.name,
                               "'" });
       }
-      if (std::ranges::find(providers, q) == providers.end()) {
-        providers.push_back(product_run_install(eng, q));
-      }
+      add(q);
     }
-  } };
-  for (auto const &e : elements) { need(e); }
-  if (script) { need(*script); }
-  for (auto const &[_, value] : c.env) { need(value); }
+  }
+  product_run_install(eng, strict);
+  // A script's shell, before the activation: it installs DEPENDS, whose ENV it may need.
+  std::optional<resolved_shell> shell;
+  if (script) {
+    shell = eng.project_shell();
+    for (pkg *dep : eng.project_shell_deps()) { add(dep); }
+  }
+  std::vector<pkg *> covered;  // what its install pass covered: ENV, best-effort
+  for (auto const *cfg : scope) {
+    if (pkg *const q{ eng.find_exact(pkg_key{ *cfg }) }) { covered.push_back(q); }
+  }
 
-  shell_env_t to{ activation_for_tool(eng, m, anchor, live, providers) };
+  shell_env_t to{ activation_for_tool(eng, m, anchor, live, strict, covered) };
   auto const owner{ [&](std::string const &name) {
     return eng.find_product_provider(name);
   } };
@@ -260,30 +281,35 @@ tool_plan plan_command(engine &eng,
 
   std::vector<std::string> argv;
   if (script) {
-    resolved_shell const shell{ eng.project_shell() };
     auto const cwd{ std::filesystem::current_path() };
     std::string const expanded{ product_expand(
         *script,
         { .p = nullptr,
           .phase = pkg_phase::none,
           .what = what,
-          .shell = shell,
+          .shell = *shell,
           .env = to,
           .cwd = cwd,
           .state_root = anchor.root,
           .held = nullptr,
           .project = owner,
-          .project_bin = product_run_bin_dir(anchor, m.meta) }) };
+          .project_bin = envy_meta_bin_dir(anchor.root, m.meta),
+          .project_command = c.name }) };
     auto command{
-      shell_command_for(shell, expanded, c.name, args, eng.cache_root() / "commands")
+      shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands")
     };
     for (auto &[k, v] : command.env) { env_put(to, k, std::move(v)); }
     argv = std::move(command.argv);
   } else {
     std::string program;
-    argv = product_util_render_elements(elements, owner, render, what, &program);
+    argv = product_util_render_elements(project_command_argv(c, fn_argv),
+                                        owner,
+                                        render,
+                                        what,
+                                        &program);
     argv.front() = product_run_program(argv.front(),
-                                       program.empty() ? c.name : program,
+                                       { program, c.name },
+                                       what,
                                        anchor,
                                        m.meta,
                                        env_get(to, "PATH"));
@@ -343,13 +369,13 @@ std::optional<exec_request> plan_run(
   }
 
   auto marker{ run_chain_installed(installed_above, key, digest) };
+  auto const scope{ command ? install_scope_of(*command, *m) : std::nullopt };
   if (command) {
     // Not under an install of this manifest: a SETUP pair of that install may be our
     // caller.
-    if (auto const want{ install_scope(*command, *m) };
-        want && !run_marker_covers(marker, *want) &&
-        install_project(install_cfg_of(cfg, want->queries), *m, *c, true)) {
-      marker = run_marker_merged(marker, *want);
+    if (scope && !run_marker_covers(marker, scope->marker) &&
+        install_project(install_cfg_of(cfg, scope->marker.queries), *m, *c, true)) {
+      marker = run_marker_merged(marker, scope->marker);
     }
   }
 
@@ -365,12 +391,19 @@ std::optional<exec_request> plan_run(
         }
       }
       eng.resolve_graph(roots);
-      return plan_phase_tool(eng, *at, name, std::move(live));
+      return plan_phase_tool(eng, *m, *at, name, std::move(live));
     }
     eng.resolve_graph(
         engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
     deploy_refresh(eng);
-    if (command) { return plan_command(eng, *m, *command, args, std::move(live)); }
+    if (command) {
+      return plan_command(eng,
+                          *m,
+                          *command,
+                          scope ? scope->targets : std::vector<pkg_cfg const *>{},
+                          args,
+                          std::move(live));
+    }
     pkg *const provider{ eng.find_product_provider(name) };
     if (!provider) {
       if (!nested && !cfg.product) {
@@ -383,7 +416,8 @@ std::optional<exec_request> plan_run(
                             name,
                             "'" });
     }
-    return product_run_plan(eng, *m, product_run_install(eng, provider), name);
+    product_run_install(eng, { provider });
+    return product_run_plan(eng, *m, provider, name, "bin");
   }() };
   if (!command) { plan.argv.insert(plan.argv.end(), args.begin(), args.end()); }
   if (!at) {

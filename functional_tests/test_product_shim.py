@@ -278,16 +278,6 @@ class TestCommands(_ProductRunBase):
         copies = list((self.cache_root / "commands").glob("*.py"))
         self.assertEqual(1, len(copies), "the file shell runs one copy, named by content")
 
-    @unittest.skipUnless(WINDOWS, "cmd is Windows'")
-    def test_a_script_in_cmd_is_refused(self):
-        proj, _ = self.with_bystander()
-        with open(proj / "envy.lua", "a", encoding="utf-8") as f:
-            f.write("\nDEFAULT_SHELL = ENVY_SHELL.CMD\n")
-        self.commands(proj, 'tool = "echo hi"')
-        r = self.call([self.wrapper(proj)])
-        self.assertNotEqual(0, r.returncode)
-        self.assertIn("cannot run in cmd", r.stderr)
-
     # -- envy bin: what a bin entry runs, or the one asked for -----------------
 
     def bin(self, proj: Path, *argv) -> subprocess.CompletedProcess:
