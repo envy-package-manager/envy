@@ -16,6 +16,7 @@
 #include "git2.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace envy {
@@ -93,6 +95,8 @@ std::optional<fs::path> move_aside(fs::path const &path) {
   return {};
 }
 
+constexpr int kWriteTries{ 8 };
+
 // Goes now if nothing runs it, else at a later prune.
 void drop_aside(fs::path const &aside) {
   std::error_code ec;
@@ -118,7 +122,7 @@ script_write write_product_file(fs::path const &path,
                ? util_write_if_changed(path, content, util_file_mode::DEFAULT)
                : util_write_script(path, content, platform);
   } };
-  script_write const done{ [&] {
+  auto const write_or_move_aside{ [&] {
     try {
       return write();
     } catch (std::system_error const &e) {
@@ -134,6 +138,18 @@ script_write write_product_file(fs::path const &path,
       }
       drop_aside(*aside);
       return script_write::UPDATED;
+    }
+  } };
+  // Envys refreshing one bin dir at once write the same bytes: one holding the file, or
+  // moving it aside, refuses another's write, whose next try finds the bytes there.
+  script_write const done{ [&] {
+    for (int attempt{ 1 };; ++attempt) {
+      try {
+        return write_or_move_aside();
+      } catch (std::system_error const &e) {
+        if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
     }
   }() };
   if (done == script_write::UPDATED && !existing.empty() &&

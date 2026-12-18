@@ -319,8 +319,8 @@ class TestBinDirRefresh(_BinDirBase):
     def test_concurrent_commands_restore_every_missing_entry(self):
         # Parallel build steps each run a command, and each refreshes the bin dir: one
         # writes what another reads or writes. Every command answers, every entry ends
-        # whole, no writer's temp stays, and an aside goes with the next sweep. POSIX
-        # renames over a reader; Windows refuses to, so a loser there may warn.
+        # whole, no writer's temp stays, and an aside goes with the next sweep. No loser
+        # warns: a reader never blocks another's rename, on Windows either.
         self.configure(products='{ a = "a", b = "b", c = "c", d = "d" }')
         self.synced()
         shim = test_config.product_shim().read_bytes()
@@ -336,8 +336,7 @@ class TestBinDirRefresh(_BinDirBase):
             errs = [p.communicate(timeout=90)[1] for p in procs]  # all, then judge
             for p, err in zip(procs, errs):
                 self.assertEqual(0, p.returncode, err)
-                if not WINDOWS:
-                    self.assertNotIn("bin dir not updated", err)
+                self.assertNotIn("bin dir not updated", err)
             self.assertEqual(["a", "a.exe", "b", "b.exe", "c", "c.exe", "d", "d.exe",
                               "envy", "envy.bat"],
                              [n for n in self.listing() if not n.startswith(ASIDE)])
@@ -375,12 +374,13 @@ class TestBinDirWriteFailures(_BinDirBase):
     @unittest.skipUnless(WINDOWS, "Windows refuses to replace a read-only file")
     @unittest.skipIf(os.environ.get("ENVY_TEST_WRAPPER"), "the wrapper's pid is not envy's")
     def test_a_file_with_no_free_aside_name_fails_whole(self):
-        # move_aside tries 64 names, each one a dead envy of this pid might have left.
+        # move_aside tries 64 names, each one a dead envy of this pid might have left, on
+        # each of the write's 8 tries: held, every name all of them could draw.
         exe, old = self.stale_shim()
         exe.chmod(stat.S_IREAD)
         self.addCleanup(exe.chmod, stat.S_IREAD | stat.S_IWRITE)
         code, _, err = self.run_held(["install", "--sync-only"],
-                                     [f"{ASIDE}{{pid}}.{seq}" for seq in range(512)])
+                                     [f"{ASIDE}{{pid}}.{seq}" for seq in range(2048)])
         self.assertNotEqual(0, code, err)
         self.assertPathContains(err, f"cannot write {exe}")
         self.assertEqual(old, exe.read_bytes())
