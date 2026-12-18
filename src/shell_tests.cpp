@@ -39,8 +39,8 @@ TEST_CASE("shell_command_for: sh and bash run -e -c the script, named $0, args a
   REQUIRE(bash.argv.size() >= 4);
   CHECK(std::vector<std::string>{ bash.argv.end() - 4, bash.argv.end() } ==
         std::vector<std::string>{ "-e", "-c", "s", "fmt" });
-  CHECK(bash.argv.front().find("bash") != std::string::npos ||
-        bash.argv.front() == "/usr/bin/env");
+  CHECK((bash.argv.front().find("bash") != std::string::npos ||
+         bash.argv.front() == "/usr/bin/env"));
   CHECK_FALSE(std::filesystem::exists(kNoScriptDir));
 }
 #endif
