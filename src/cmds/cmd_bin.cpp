@@ -162,8 +162,6 @@ cmd_install::cfg install_cfg_of(cmd_bin::cfg const &cfg,
         { "COMMANDS[\"", cfg.name, "\"]: cannot install before it: ", parsed.cli_output });
   }
   auto install{ std::get<cmd_install::cfg>(std::move(*parsed.cmd_cfg)) };
-  install.project_dir = cfg.project_dir;
-  install.manifest_path = cfg.manifest_path;
   install.queries = std::move(queries);
   return install;
 }
