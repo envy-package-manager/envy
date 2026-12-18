@@ -1339,6 +1339,80 @@ TEST_CASE("default_shell: a member of any bootstrap closure gets the built-in") 
   fs::remove_all(cache_root);
 }
 
+// --- project_shell: the shell a COMMANDS string runs in ---
+
+namespace {
+
+#if defined(_WIN32)  // each built-in choice is accepted only on its own platform
+constexpr char const *kOtherShell{ "ENVY_SHELL.CMD" };
+constexpr shell_choice kOtherChoice{ shell_choice::cmd };
+#else
+constexpr char const *kOtherShell{ "ENVY_SHELL.SH" };
+constexpr shell_choice kOtherChoice{ shell_choice::sh };
+#endif
+
+std::unique_ptr<manifest> shell_manifest(std::string const &default_shell) {
+  std::string const script{ "-- @envy bin \"tools\"\nPACKAGES = {}\nDEFAULT_SHELL = " +
+                            default_shell + "\n" };
+  return manifest::load(script.c_str(), std::filesystem::path("/fake/envy.lua"));
+}
+
+}  // namespace
+
+TEST_CASE("project_shell: a value form resolves without any task") {
+  namespace fs = std::filesystem;
+  fs::path const cache_root{ fs::temp_directory_path() / "envy-ps-eng-value" };
+  cache c{ cache_root };
+  auto m{ shell_manifest(kOtherShell) };
+  engine eng{ c, m.get() };
+
+  auto const shell{ eng.project_shell() };
+  REQUIRE(std::holds_alternative<shell_choice>(shell));
+  CHECK(std::get<shell_choice>(shell) == kOtherChoice);
+  CHECK(eng.project_shell_deps().empty());
+
+  fs::remove_all(cache_root);
+}
+
+TEST_CASE("project_shell: the project's text runs a DEFAULT_SHELL function's choice") {
+  // A null package -- a bootstrap phase -- gets the built-in; the project's own text is
+  // in no bootstrap closure, so it gets what the function returns.
+  namespace fs = std::filesystem;
+  fs::path const cache_root{ fs::temp_directory_path() / "envy-ps-eng-fn" };
+  cache c{ cache_root };
+  auto m{ shell_manifest(std::string{ "{ SHELL = function() return " } + kOtherShell +
+                         " end }") };
+  engine eng{ c, m.get() };
+
+  CHECK(is_builtin_shell(eng.default_shell(nullptr)));
+  auto const shell{ eng.project_shell() };
+  REQUIRE(std::holds_alternative<shell_choice>(shell));
+  CHECK(std::get<shell_choice>(shell) == kOtherChoice);
+  CHECK(std::get<shell_choice>(eng.project_shell()) == kOtherChoice);  // evaluated once
+  CHECK(eng.project_shell_deps().empty());
+
+  fs::remove_all(cache_root);
+}
+
+TEST_CASE("project_shell: a failing DEFAULT_SHELL function fails every ask") {
+  namespace fs = std::filesystem;
+  fs::path const cache_root{ fs::temp_directory_path() / "envy-ps-eng-fail" };
+  cache c{ cache_root };
+  auto m{ shell_manifest("function() error('no shell here') end") };
+  engine eng{ c, m.get() };
+
+  for (int i{ 0 }; i < 2; ++i) {
+    CHECK_THROWS_WITH_AS(eng.project_shell(),
+                         doctest::Contains("DEFAULT_SHELL: DEFAULT_SHELL function failed"),
+                         std::runtime_error);
+  }
+  CHECK_THROWS_WITH_AS(eng.project_shell(),
+                       doctest::Contains("no shell here"),
+                       std::runtime_error);
+
+  fs::remove_all(cache_root);
+}
+
 TEST_CASE("engine_resolve_targets: an ambiguous query names its candidates") {
   // First-wins picked whichever entry the manifest happened to list first. Sorted,
   // so one manifest always produces one message.

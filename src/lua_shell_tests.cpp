@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace {
 
@@ -349,4 +351,63 @@ TEST_CASE("parse_shell_config_from_lua - error context in message") {
       "DEFAULT_SHELL function: shell must be ENVY_SHELL constant or "
       "table {file=..., ext=...} or {inline=...}",
       std::runtime_error);
+}
+
+// A COMMANDS string's shell ---------------------------------------------
+
+TEST_CASE("shell_check_command_shell: cmd never runs one, however it is reached") {
+  using envy::custom_shell_file;
+  using envy::custom_shell_inline;
+  using envy::resolved_shell;
+  for (resolved_shell const &shell : {
+           resolved_shell{ envy::shell_choice::cmd },
+           resolved_shell{ custom_shell_inline{ .argv = { "cmd", "/d", "/c" } } },
+           resolved_shell{ custom_shell_inline{ .argv = { "CMD.EXE", "/c" } } },
+           resolved_shell{
+               custom_shell_inline{ .argv = { "C:/Windows/System32/Cmd.exe" } } },
+           resolved_shell{
+               custom_shell_file{ .argv = { "C:/WINDOWS/system32/CMD.EXE", "/d", "/c" },
+                                  .ext = ".cmd" } },
+#if defined(_WIN32)  // a backslash separates only there
+           resolved_shell{ custom_shell_inline{ .argv = { "C:\\Windows\\cmd" } } },
+#endif
+       }) {
+    CHECK_THROWS_WITH_AS(envy::shell_check_command_shell(shell),
+                         "a COMMANDS string cannot run in cmd, which re-parses its "
+                         "arguments as code; set DEFAULT_SHELL to ENVY_SHELL.POWERSHELL, "
+                         "or to a file shell that binds them, e.g. { file = { \"pwsh\", "
+                         "\"-NoProfile\", \"-File\" }, ext = \".ps1\" }",
+                         std::runtime_error);
+  }
+  // Only a program named cmd: not one whose name merely starts so, nor an argument.
+  for (resolved_shell const &shell :
+       { resolved_shell{ custom_shell_inline{ .argv = { "cmdx", "-c" } } },
+         resolved_shell{ custom_shell_inline{ .argv = { "cmd.exe.real" } } },
+         resolved_shell{ custom_shell_inline{ .argv = { "python3", "cmd" } } },
+         resolved_shell{ custom_shell_inline{ .argv = { "/opt/cmd/tclsh" } } },
+         resolved_shell{ custom_shell_inline{
+             // UTF-8 no single-byte code page holds
+             .argv = { "C:/t/\xE4\xB8\xAD\xE6\x96\x87/sh\xC3\xA9ll" } } },
+         resolved_shell{ custom_shell_file{ .argv = { "pwsh", "-NoProfile", "-File" },
+                                            .ext = ".ps1" } } }) {
+    CHECK_NOTHROW(envy::shell_check_command_shell(shell));
+  }
+}
+
+TEST_CASE("shell_check_command_shell: a built-in shell runs only on its own OS") {
+#if defined(_WIN32)
+  CHECK_NOTHROW(envy::shell_check_command_shell(envy::shell_choice::powershell));
+  CHECK_THROWS_WITH_AS(envy::shell_check_command_shell(envy::shell_choice::bash),
+                       "a COMMANDS string's shell, bash, runs only on POSIX",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(envy::shell_check_command_shell(envy::shell_choice::sh),
+                       "a COMMANDS string's shell, sh, runs only on POSIX",
+                       std::runtime_error);
+#else
+  CHECK_NOTHROW(envy::shell_check_command_shell(envy::shell_choice::bash));
+  CHECK_NOTHROW(envy::shell_check_command_shell(envy::shell_choice::sh));
+  CHECK_THROWS_WITH_AS(envy::shell_check_command_shell(envy::shell_choice::powershell),
+                       "a COMMANDS string's shell, powershell, runs only on Windows",
+                       std::runtime_error);
+#endif
 }
