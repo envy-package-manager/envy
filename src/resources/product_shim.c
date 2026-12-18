@@ -3,15 +3,17 @@
 // caller quotes its arguments for the C runtime, never for cmd. So the shim keeps cmd off
 // the argument path: its whole command line reaches envy through the environment.
 //
-//   ENVY_SHIM          the product: this file's name as run, less ".exe" (`TOOL` may start
-//                      tool.exe; envy reads the stored spelling from the bin dir)
+//   ENVY_SHIM          this file's path as run, less a \\?\ prefix: envy takes the product
+//                      from the name the file is stored by, not the caller's spelling
 //   ENVY_SHIM_CMDLINE  GetCommandLineW(), argv[0] included
 //   ENVY_SHIM_CWD      the caller's directory, which cmd drops when it is a UNC path
-//   "<system32>\cmd.exe" /d /e:on /v:off /s /c ""<bin>\envy.bat""
+//   "<system32>\cmd.exe" /d /e:on /v:off /s /c ""%ENVY_SHIM%\..\envy.bat""
 //
-// envy.bat resolves and runs envy as it does for any command, passing `--project <bin>`
-// and nothing else; envy then splits ENVY_SHIM_CMDLINE by the C runtime's rules and runs
-// `bin <name>` (product_shim.h). No CRT, kernel32 only. CMakeLists.txt builds it, and
+// cmd expands %ENVY_SHIM% once and never rescans it, so no byte of the path is cmd syntax
+// (`%`, `!`, `^`, `&`), and `..` is lexical: the path names <bin>\envy.bat. envy.bat
+// resolves and runs envy as it does for any command, passing `--project <bin>` and nothing
+// else; envy then splits ENVY_SHIM_CMDLINE by the C runtime's rules and runs `bin <name>`
+// (product_shim.h). No CRT, kernel32 only. CMakeLists.txt builds it, and
 // cmake/scripts/stamp_product_shim.py writes the envy-managed line into its DOS header.
 
 #define WIN32_LEAN_AND_MEAN
@@ -19,12 +21,15 @@
 
 #define N 32768  // the longest path or command line Windows has, terminator included
 
+// cmd.exe's command line, after `"<system32>`.
+static WCHAR const kCmdTail[] =
+    L"\\cmd.exe\" /d /e:on /v:off /s /c \"\"%ENVY_SHIM%\\..\\envy.bat\"\"";
+
 // Zero-filled by the loader: no CRT to clear a stack frame, and no file bytes either.
-static WCHAR g_self[N];             // this file; then <bin>\envy.bat
-static WCHAR g_name[N];             // this file's name, less ".exe"
-static WCHAR g_cwd[N];              // the caller's directory
-static WCHAR g_sys[MAX_PATH];       // system32
-static WCHAR g_cmd[MAX_PATH + N];   // cmd.exe's command line
+static WCHAR g_self[N];        // this file
+static WCHAR g_cwd[N];         // the caller's directory
+static WCHAR g_sys[MAX_PATH];  // system32
+static WCHAR g_cmd[1 + MAX_PATH + sizeof kCmdTail / sizeof *kCmdTail];
 static STARTUPINFOW g_si;
 static PROCESS_INFORMATION g_pi;
 
@@ -51,15 +56,20 @@ static __declspec(noinline) WCHAR *put(WCHAR *d, WCHAR const *s) {
 
 __declspec(noreturn) void shim_main(void) {
   DWORD const n = GetModuleFileNameW(NULL, g_self, N);
-  if (!n || n >= N - 8) { fail(); }  // room for envy.bat in place of the name
-  WCHAR *dir_end = g_self + n;      // absolute: a backslash precedes the name
-  while (dir_end[-1] != L'\\') { --dir_end; }
-  WCHAR *const name_end = put(g_name, dir_end);
-  if (name_end - g_name <= 4) { fail(); }
-  name_end[-4] = 0;  // ".exe"
-  put(dir_end, L"envy.bat");
+  if (!n || n >= N) { fail(); }
+  // cmd can't run a \\?\ path, which a caller's canonicalized one may be; \\?\UNC\srv\sh
+  // is \\srv\sh.
+  WCHAR *self = g_self;
+  if (self[0] == L'\\' && self[1] == L'\\' && self[2] == L'?' && self[3] == L'\\') {
+    self += 4;
+    if ((self[0] | 0x20) == L'u' && (self[1] | 0x20) == L'n' && (self[2] | 0x20) == L'c' &&
+        self[3] == L'\\') {
+      self += 2;
+      self[0] = L'\\';
+    }
+  }
   DWORD const cwd = GetCurrentDirectoryW(N, g_cwd);
-  if (!cwd || cwd >= N || !SetEnvironmentVariableW(L"ENVY_SHIM", g_name) ||
+  if (!cwd || cwd >= N || !SetEnvironmentVariableW(L"ENVY_SHIM", self) ||
       !SetEnvironmentVariableW(L"ENVY_SHIM_CMDLINE", GetCommandLineW()) ||
       !SetEnvironmentVariableW(L"ENVY_SHIM_CWD", g_cwd)) {
     fail();
@@ -67,13 +77,8 @@ __declspec(noreturn) void shim_main(void) {
 
   UINT const sys = GetSystemDirectoryW(g_sys, MAX_PATH);
   if (!sys || sys >= MAX_PATH) { fail(); }
-  // cmd can't run a \\?\ path, which a caller's canonicalized one may be.
-  WCHAR const *bat = g_self;
-  if (bat[0] == L'\\' && bat[1] == L'\\' && bat[2] == L'?' && bat[3] == L'\\') { bat += 4; }
   g_cmd[0] = L'"';
-  WCHAR *p = put(g_cmd + 1, g_sys);
-  p = put(p, L"\\cmd.exe\" /d /e:on /v:off /s /c \"\"");
-  put(put(p, bat), L"\"\"");
+  put(put(g_cmd + 1, g_sys), kCmdTail);
 
   SetConsoleCtrlHandler(ignore_ctrl, TRUE);
   g_si.cb = sizeof g_si;

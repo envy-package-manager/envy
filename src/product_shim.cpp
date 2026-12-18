@@ -84,8 +84,8 @@ std::optional<std::vector<std::string>> product_shim_argv(
 
 std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv) {
   shell_env_t const env{ shell_getenv() };  // UTF-8
-  std::string const *const product{ env_get(env, kEnvShim) };
-  if (!product) { return std::nullopt; }
+  std::string const *const shim{ env_get(env, kEnvShim) };
+  if (!shim) { return std::nullopt; }
   std::string const *const cmdline{ env_get(env, kEnvShimCmdline) };
   auto args{ cmdline ? product_shim_split(*cmdline) : std::vector<std::string>{} };
   for (char const *name : { kEnvShim, kEnvShimCmdline, kEnvShimCwd }) {
@@ -99,7 +99,7 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   } };
   for (auto &a : args) { a = native(a); }
   auto out{ product_shim_argv(std::vector<std::string>(argv, argv + argc),
-                              native(*product),
+                              util_path_from_utf8(*shim).stem().string(),
                               std::move(args)) };
   if (!out) { return out; }
 

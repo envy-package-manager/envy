@@ -1,12 +1,14 @@
 """Whatever path, name or command line starts the Windows product shim, its product runs.
 
 The shim hands envy its own path, command line and directory through the environment and
-starts `<bin>\\envy.bat` through cmd. POSIX has no shim, so there the variables mean
-nothing.
+starts `<bin>\\envy.bat` through cmd. A caller may start it by a path cmd would rewrite
+(`%VAR%`) or one cmd can't run (`\\\\?\\UNC\\`); neither may change what runs. POSIX has
+no shim, so there the variables mean nothing.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -23,6 +25,33 @@ class TestShimPaths(_ProductRunBase):
         products = f'{{ ["{product}"] = {{ command = {{ "{py}", "{dump}", "m" }} }} }}'
         return self.project(dir_name, {"p.lua": self.user_spec("local.p@r1", products)},
                             ['{ spec = "local.p@r1", source = "p.lua" }'])
+
+    def runs(self, argv: list, *args: str, env: dict[str, str] | None = None) -> dict:
+        """Run `argv` + `args`; return the dumper's JSON after checking it saw `args`."""
+        r = self.call([*argv, *args], env=env)
+        self.assertEqual(0, r.returncode, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(list(args), out["argv"])
+        return out
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_percent_signs_in_the_bin_dirs_path_stay_literal(self):
+        # cmd expands %VAR% in its command text, quoted or not: the path is never in it.
+        proj = self.dumping_project("p%ENVY_TEST_PCT%q")
+        out = self.runs([self.wrapper(proj)], "x", "%ENVY_TEST_PCT%",
+                        env={**self.env, "ENVY_TEST_PCT": "expanded"})
+        self.assertEqual([], [k for k in out["env"] if k.startswith("ENVY_SHIM")])
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_a_verbatim_unc_path_runs_the_product(self):
+        # What a canonicalizing caller (Rust's fs::canonicalize) makes of a share's path.
+        proj = self.dumping_project("unc")
+        share = f"localhost\\{self.tree.drive[0]}${str(self.wrapper(proj))[2:]}"
+        if not Path(f"\\\\{share}").is_file():
+            self.skipTest("no administrative share to reach this tree by")
+        for unc in ("UNC", "unc"):
+            with self.subTest(unc=unc):
+                self.runs([f"\\\\?\\{unc}\\{share}"], "x", "y z")
 
     @unittest.skipIf(WINDOWS, "POSIX has no shim")
     def test_the_shims_variables_mean_nothing_on_posix(self):
