@@ -18,7 +18,7 @@ PRODUCTS = {                        -- or function(options) returning the same t
 Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces. A scripted key is a
 file in every OS's bin dir, so it holds no `/ : < > | ? *`, names no Windows device (`nul`,
 `com1.txt`), ends in neither `.`, `.exe` (another key's Windows shim) nor `.bat` (the script it
-replaced, which install prunes), isn't `envy`, `envy.lua` or `bash` (which POSIX scripts find on
+replaced, which install prunes), isn't `envy`, `envy.lua` or `bash` in any case (which POSIX scripts find on
 `PATH`), doesn't start with `.envy-tmp-` (envy's temp files), and differs from no other entry
 by case alone. Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
@@ -185,7 +185,7 @@ bundle bump moves no entry.
 
 ## `envy product`
 
-`envy product <name>` resolves the graph, extends the provider's closure to completion,
+`envy product <name>` resolves this host's packages, extends the provider's closure to completion,
 and prints the rendered value to stdout — a command quoted for the platform's shell, for
 `eval`/`Invoke-Expression`, its program resolved as `envy bin` resolves it; scripts wanting
 an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs at DEBUG, so

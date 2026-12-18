@@ -36,9 +36,10 @@ class cmd_install : public cmd {
 
 // `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command
 // itself, and what `envy bin` does first for a command whose `install` asks. One
-// install of a manifest runs at a time. `for_run` is that pass: it never waits, returning
-// false while another install of `m` runs -- one whose phase may be this run's caller --
-// and a no-op stays off the tool's stderr and the project's shells.
+// install of a manifest runs at a time. `for_run` is that pass: it waits like any install,
+// except under one `ENVY_INSTALLING` names -- possibly this run's caller -- where it only
+// tries the lock, returning false while that install holds it; a no-op stays off the
+// tool's stderr and the project's shells.
 bool install_project(cmd_install::cfg const &cfg,
                      manifest const &m,
                      cache &c,

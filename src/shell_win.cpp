@@ -221,9 +221,10 @@ std::string base64(std::string_view bytes) {
 // The one PowerShell wrapper, for phases and COMMANDS. The script rides in base64 and
 // runs whole as a scriptblock, so here-strings, `else` lines and backtick continuations
 // stay intact. `check` stops at a cmdlet error ('Stop') and, through PowerShell's own
-// parser, after any statement leaving $LASTEXITCODE nonzero, except inside class and data
-// blocks, which forbid `exit`. `command` splats args from ENVY_COMMAND_ARGS0..n (joined:
-// "a" then ":<base64>" per arg, so never empty) and drops them first.
+// parser, after any statement leaving $LASTEXITCODE nonzero, except inside a class body (a
+// method runs to its end; the statement calling it stops) or a data section (whose
+// restricted language has no `exit`). `command` splats args from ENVY_COMMAND_ARGS0..n
+// (joined: "a" then ":<base64>" per arg, so never empty) and drops them first.
 std::string build_powershell_script_contents(std::string_view script,
                                              bool check,
                                              bool command) {
