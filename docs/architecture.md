@@ -67,7 +67,9 @@ PACKAGES = envy.PLATFORM == "darwin" and envy.extend(common, darwin_packages)
 - `options` — spec configuration, passed to every phase function and hashed into the
   package key; two option sets of one identity are two packages
 - `platforms` — the hosts this entry applies to (`"linux"`, `"darwin-arm64"`); a
-  non-matching entry is dropped before anything is interned
+  non-matching entry is dropped before anything is interned. Names are checked, in
+  bundles too: `darwin`, `linux` or `windows`, optionally `-x86_64`/`-arm64`; anything
+  else (`posix`, `all`, `macos`) fails the load
 - `setup` — names of the spec's `SETUP` pairs to run on this host (never hashed)
 - `bundle` — a `BUNDLES` alias or an inline declaration; excludes `source`
 - `product` — treat this entry as the provider of a named product (`docs/products.md`)

@@ -38,8 +38,8 @@ COMMANDS.cmake = { install = true }           -- no run: the product itself
 | absent | the product of the same name | install policy alone |
 
 - A bare list, function or string is `{ run = … }`. Fields: `run`, `install`, `env`
-  (`ENVY_*` reserved; values expand `{{x}}` path products only), `cwd` (relative: the
-  project root; default: the caller's), `platforms`. Unknown fields are errors.
+  (`ENVY_*` reserved, in any case; values expand `{{x}}` path products only), `cwd`
+  (relative: the project root; absolute: as written; default: the caller's), `platforms`. Unknown fields are errors.
 - **`platforms`** says where a command runs—`darwin`, `linux`, `windows`, each optionally
   `-x86_64`/`-arm64`; anything else fails the load. Elsewhere its entry exits 0 having
   done nothing—no install, not even a product of its name—so one hook serves every OS:
@@ -69,7 +69,7 @@ What installs before the command runs. The closure of each product it names alwa
 does—scanned from a list, string or `env`, or a function's result once it returns; the
 product's own when `run` is absent.
 
-- **absent**: that closure alone.
+- **absent**, `false` or `{}`: that closure alone.
 - **`true`**: all of `envy install` first.
 - **list of queries**: `envy install <query…>` first—each package and its transitive
   dependencies, selected SETUP pairs included. For what the command runs but never names:
@@ -77,7 +77,7 @@ product's own when `run` is absent.
   as `install`'s do (`armgcc`, `fi.armgcc`, `fi.armgcc@r1`). One whose package's
   `platforms` exclude the host is dropped quietly, so one flat list serves every OS—no
   `if` cascade—where a typed `envy install fi.apt` off Linux still errors; a list emptied
-  so runs no pass. A query matching nothing is an error on every host, at load.
+  so runs no pass. A query matching nothing, or more than one package, is an error on every host, at load.
 
 `true` and a list are passes of the `install` entry point, parsed as `envy install` would
 be there (`ENVY_IGNORE_DEPOT` included), and wait on the manifest's install lock as it
