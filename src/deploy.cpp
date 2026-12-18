@@ -497,6 +497,32 @@ std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
       same->platforms.clear();
     }
   }
+
+  // NTFS and APFS hold one file for two names differing by case alone: which runs would
+  // turn on the host and on which was written first.
+  auto const platforms{ deploy_platforms(m.meta) };
+  auto const what{ [&](product_info const &e) {
+    return m.find_command(e.product_name)
+               ? "COMMANDS[\"" + e.product_name + "\"]"
+               : "product '" + e.product_name + "' of " + e.provider_canonical;
+  } };
+  for (auto a{ products.begin() }; a != products.end(); ++a) {
+    for (auto b{ std::next(a) }; a->script && b != products.end(); ++b) {
+      if (b->script && a->product_name != b->product_name &&
+          util_iequals_ascii(a->product_name, b->product_name) &&
+          std::ranges::any_of(platforms, [&](platform_id p) {
+            return util_platform_matches_platform_id(a->platforms, p) &&
+                   util_platform_matches_platform_id(b->platforms, p);
+          })) {
+        throw_runtime_error({ "deploy: ",
+                              what(*a),
+                              " and ",
+                              what(*b),
+                              " differ only by case, but Windows and macOS give them "
+                              "one bin-dir file" });
+      }
+    }
+  }
   return products;
 }
 
@@ -509,38 +535,38 @@ bool deploy_active(envy_meta const &meta) {
 void deploy_refresh(engine const &eng) {
   manifest const *const m{ eng.get_manifest() };
   if (!m || !deploy_active(m->meta)) { return; }
-  fs::path const bin_dir{ m->manifest_path.parent_path() / *m->meta.bin };
-  auto const products{ deploy_bin_entries(eng.collect_all_products(), *m) };
-  struct script {
-    fs::path file;
-    std::string product;  // empty: the launcher
-    platform_id plat;
-  };
-  auto const platforms{ *util_parse_platforms(*m->meta.platforms) };  // deploy_active
-  auto const missing{ [&] {
-    std::vector<script> out;
-    auto const absent{ [](fs::path const &f) {
-      std::error_code ec;
-      return !fs::exists(f, ec) && !ec;
-    } };
-    for (auto const plat : platforms) {
-      if (auto f{ bootstrap_script_path(bin_dir, plat) }; absent(f)) {
-        out.push_back({ std::move(f), {}, plat });
-      }
-      for (auto const &p : products) {
-        if (!p.script || !util_platform_matches_platform_id(p.platforms, plat)) {
-          continue;
-        }
-        if (auto f{ product_script_path(bin_dir, p.product_name, plat) }; absent(f)) {
-          out.push_back({ std::move(f), p.product_name, plat });
-        }
-      }
-    }
-    return out;
-  }() };
-  if (missing.empty()) { return; }
-
   try {  // a tool or query still runs; install reports what this couldn't write
+    fs::path const bin_dir{ m->manifest_path.parent_path() / *m->meta.bin };
+    auto const products{ deploy_bin_entries(eng.collect_all_products(), *m) };
+    struct script {
+      fs::path file;
+      std::string product;  // empty: the launcher
+      platform_id plat;
+    };
+    auto const platforms{ *util_parse_platforms(*m->meta.platforms) };  // deploy_active
+    auto const missing{ [&] {
+      std::vector<script> out;
+      auto const absent{ [](fs::path const &f) {
+        std::error_code ec;
+        return !fs::exists(f, ec) && !ec;
+      } };
+      for (auto const plat : platforms) {
+        if (auto f{ bootstrap_script_path(bin_dir, plat) }; absent(f)) {
+          out.push_back({ std::move(f), {}, plat });
+        }
+        for (auto const &p : products) {
+          if (!p.script || !util_platform_matches_platform_id(p.platforms, plat)) {
+            continue;
+          }
+          if (auto f{ product_script_path(bin_dir, p.product_name, plat) }; absent(f)) {
+            out.push_back({ std::move(f), p.product_name, plat });
+          }
+        }
+      }
+      return out;
+    }() };
+    if (missing.empty()) { return; }
+
     deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta);
     for (auto const &[file, product, plat] : missing) {
       if (product.empty()) {

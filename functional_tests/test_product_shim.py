@@ -556,6 +556,21 @@ class TestBinDirNames(EnvyTestCase):
         self.assertEqual(["envy", "envy.bat", "tool", "tool.exe"],
                          sorted(p.name for p in self.bin.iterdir()))
 
+    def test_names_differing_by_case_alone_are_refused(self):
+        # NTFS and APFS would hold one file for both: which ran would turn on the host.
+        self.spec("Tool")
+        with open(self.manifest, "a", encoding="utf-8") as f:
+            f.write('COMMANDS = { tool = { "x" } }\n')
+        r = self.sync()
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("product 'Tool' of local.tool@r1 and COMMANDS[\"tool\"] differ only "
+                      "by case", r.stderr)
+        self.assertEqual([], [p.name for p in self.bin.iterdir()
+                              if p.name.lower().startswith("tool")])
+        r = self.run_envy("product", "Tool", "--manifest", self.manifest)  # refresh: warns
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("bin dir not updated: deploy: product 'Tool'", r.stderr)
+
     def test_a_directory_at_a_products_name_fails_plainly(self):
         (self.bin / "tool.exe").mkdir(parents=True)
         r = self.sync()

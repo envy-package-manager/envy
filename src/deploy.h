@@ -54,7 +54,8 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
 bool deploy_shim_current(std::string_view on_disk, std::string_view shim);
 
 // What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
-// platform -- the product's file where one shares its name.
+// platform -- the product's file where one shares its name. Throws for two whose names
+// differ by case alone on an OS '@envy platforms' declares: NTFS and APFS hold one file.
 std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
                                              manifest const &m);
 

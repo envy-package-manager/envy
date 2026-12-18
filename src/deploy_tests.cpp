@@ -66,6 +66,7 @@ struct commands_manifest {
                              std::string bin = "tools") {
     m.manifest_path = std::move(path);
     m.meta.bin = std::move(bin);
+    m.meta.platforms = "all";
     envy::util_sort(names);  // find_command's order
     for (auto &n : names) {
       m.commands.push_back({ .name = std::move(n),
@@ -103,6 +104,41 @@ TEST_CASE("deploy: bin entries are the products, plus a command's on every platf
   CHECK(entries[3].platforms.empty());
   CHECK(entries[3].provider_canonical.empty());
   CHECK(entries[3].type == envy::pkg_type::USER_MANAGED);
+}
+
+TEST_CASE("deploy: bin entries differing by case alone are refused") {
+  // NTFS and APFS hold one file for both: which runs would depend on the host.
+  auto const refused{ [](std::vector<envy::product_info> products,
+                         std::vector<std::string> commands,
+                         char const *why) {
+    commands_manifest const c{ std::move(commands) };
+    CAPTURE(why);
+    CHECK_THROWS_WITH_AS(envy::deploy_bin_entries(std::move(products), c.m),
+                         doctest::Contains(why),
+                         std::runtime_error);
+  } };
+  refused({ product("Tool") },
+          { "tool" },
+          "product 'Tool' of local.tool@r1 and COMMANDS[\"tool\"] differ only by case");
+  refused({},
+          { "fmt", "Fmt" },
+          "COMMANDS[\"Fmt\"] and COMMANDS[\"fmt\"] differ only by case");
+  refused({ product("Tool", { "linux" }), product("tool", { "darwin" }) },
+          {},
+          "product 'Tool' of local.tool@r1 and product 'tool' of local.tool@r1");
+  refused({ product("Tool", { "windows" }) }, { "tool" }, "differ only by case");
+
+  auto const allowed{ [](std::vector<envy::product_info> products,
+                         std::vector<std::string> commands,
+                         char const *platforms = "all") {
+    commands_manifest c{ std::move(commands) };
+    c.m.meta.platforms = platforms;
+    CHECK_NOTHROW(envy::deploy_bin_entries(std::move(products), c.m));
+  } };
+  allowed({ product("tool") }, { "tool" });             // a command overrides its product
+  allowed({ product("Tool", {}, false) }, { "tool" });  // no file of its own
+  allowed({ product("Tool", { "windows" }), product("tool", { "linux" }) }, {});  // .exe
+  allowed({ product("Tool", { "windows" }) }, { "tool" }, "posix");  // no Tool.exe
 }
 
 TEST_CASE("deploy: deploy_platforms maps each value and refuses the rest") {
