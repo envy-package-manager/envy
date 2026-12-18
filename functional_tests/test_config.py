@@ -82,19 +82,22 @@ def _contain_temp() -> Path:
     return root
 
 
-def _require_long_paths() -> None:
-    """Tests build trees past MAX_PATH (260), which Python creates and deletes only when
-    Windows long paths are on. Stop before the first one fails, saying how to fix it."""
-    if sys.platform != "win32":
-        return
-    import winreg
+def _long_paths_enabled(winreg=None) -> bool:
+    """Whether HKLM's LongPathsEnabled is 1; a missing or unreadable value is not."""
+    if winreg is None:
+        import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
                             r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
-            enabled = winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
     except OSError:
-        enabled = False
-    if not enabled:
+        return False
+
+
+def _require_long_paths(platform: str = sys.platform, enabled=_long_paths_enabled) -> None:
+    """Tests build trees past MAX_PATH (260), which Python creates and deletes only when
+    Windows long paths are on. Stop before the first one fails, saying how to fix it."""
+    if platform == "win32" and not enabled():
         sys.exit(
             "functional tests need Windows long paths (LongPathsEnabled is not 1).\n"
             "Enable them once from an elevated PowerShell, then rerun in a new terminal:\n"
