@@ -431,9 +431,13 @@ class TestCommands(_ProductRunBase):
         flag = self.tree / "flag"
         runs = self.tree / "runs"
         wrapper = self.wrapper(self.tree / "nest", "tool")
-        cmd = f'"{wrapper}" from-check' if WINDOWS else f"'{wrapper}' from-check"
-        check_runs = (f'local n = io.open("{self.lua_path(runs)}", "a") n:write("x") n:close() '
-                      f"envy.run([[{cmd}]], {{ check = false, quiet = true }}) ")
+        # PowerShell takes a bare quoted path for a string, so `&` calls it.
+        cmd = f'& "{wrapper}" from-check' if WINDOWS else f"'{wrapper}' from-check"
+        check_runs = (f"local r = envy.run([[{cmd}]], "
+                      f"{{ check = false, quiet = true, capture = true }}) "
+                      f'local n = io.open("{self.lua_path(runs)}", "a") '
+                      f'n:write((r.exit_code == 0 and r.stdout:find("from-check", 1, true)) '
+                      f'and "x" or "!") n:close() ')
         proj = self.nest_project(flag, check_runs)
         self.commands(proj, "tool = { install = true }")
 
@@ -441,7 +445,7 @@ class TestCommands(_ProductRunBase):
                           timeout=90)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertTrue(flag.exists())
-        self.assertEqual("xx", runs.read_text(), "each CHECK runs the tool once, unnested")
+        self.assertEqual("xx", runs.read_text(), "each CHECK runs the tool, which succeeds")
 
     @unittest.skipUnless(WINDOWS, "Windows refuses to replace a running image")
     def test_a_running_stale_shim_is_replaced(self):
