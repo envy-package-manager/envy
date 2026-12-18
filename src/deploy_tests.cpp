@@ -4,6 +4,8 @@
 #include "doctest.h"
 #include "embedded_init_resources.h"
 #include "embedded_shim.h"
+#include "engine.h"
+#include "manifest.h"
 #include "platform.h"
 #include "product_shim.h"
 #include "util.h"
@@ -11,9 +13,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -41,7 +45,65 @@ std::string embedded_windows_shim() {
   return envy::util_unpack_resource(envy::embedded::kProductShim);
 }
 
+envy::product_info product(std::string name,
+                           std::vector<std::string> platforms = {},
+                           bool script = true) {
+  return { .product_name = std::move(name),
+           .value = std::string{ "bin/tool" },
+           .provider_canonical = "local.tool@r1",
+           .type = envy::pkg_type::CACHE_MANAGED,
+           .pkg_path = {},
+           .script = script,
+           .platforms = std::move(platforms) };
+}
+
+// A manifest at `path` whose COMMANDS has each of `names`; no Lua, so no file is read.
+struct commands_manifest {
+  envy::manifest m;
+
+  explicit commands_manifest(std::vector<std::string> names,
+                             fs::path path = "/proj/envy.lua",
+                             std::string bin = "tools") {
+    m.manifest_path = std::move(path);
+    m.meta.bin = std::move(bin);
+    envy::util_sort(names);  // find_command's order
+    for (auto &n : names) {
+      m.commands.push_back({ .name = std::move(n),
+                             .run = std::vector<std::string>{ "x" },
+                             .install = {},
+                             .env = {},
+                             .cwd = std::nullopt,
+                             .platforms = { "linux" } });
+    }
+  }
+};
+
 }  // namespace
+
+TEST_CASE("deploy: bin entries are the products, plus a command's on every platform") {
+  commands_manifest const c{ { "fmt", "lint", "tidy" } };
+  auto const entries{ envy::deploy_bin_entries({ product("fmt", { "linux" }, false),
+                                                 product("tidy", { "windows" }),
+                                                 product("cc") },
+                                               c.m) };
+  REQUIRE(entries.size() == 4);
+  // A product sharing a command's name gets the entry everywhere, script or not.
+  CHECK(entries[0].product_name == "fmt");
+  CHECK(entries[0].script);
+  CHECK(entries[0].platforms.empty());
+  CHECK(entries[0].provider_canonical == "local.tool@r1");
+  CHECK(entries[1].product_name == "tidy");
+  CHECK(entries[1].script);
+  CHECK(entries[1].platforms.empty());
+  CHECK(entries[2].product_name == "cc");  // no command: as it was
+  CHECK(entries[2].platforms.empty());
+  // A new name: a user-managed entry of no package, whatever the command's platforms.
+  CHECK(entries[3].product_name == "lint");
+  CHECK(entries[3].script);
+  CHECK(entries[3].platforms.empty());
+  CHECK(entries[3].provider_canonical.empty());
+  CHECK(entries[3].type == envy::pkg_type::USER_MANAGED);
+}
 
 TEST_CASE("deploy: deploy_platforms maps each value and refuses the rest") {
   using envy::platform_id;
