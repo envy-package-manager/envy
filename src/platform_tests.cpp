@@ -7,10 +7,12 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -395,6 +397,41 @@ TEST_CASE("file_holders: names this process while it holds the file") {
     CHECK(holds_self(platform::file_holders(fixture)));
   });
   CHECK(!holds_self(platform::file_holders("test_data/hash/abc.txt")));
+}
+
+TEST_CASE(
+    "env_var_set: a value holds 32766 UTF-16 units; one more throws, never crashes") {
+  constexpr char kName[]{ "ENVY_PLATFORM_TEST_LIMIT" };
+  auto const repeat{ [](std::string_view s, size_t n) {
+    std::string out;
+    for (size_t i{ 0 }; i < n; ++i) { out += s; }
+    return out;
+  } };
+  auto const units{ [] {  // the live value's length, as Windows counts it
+    return ::GetEnvironmentVariableW(L"ENVY_PLATFORM_TEST_LIMIT", nullptr, 0) - 1;
+  } };
+  auto const refusal{ [&](std::string const &value) {
+    try {
+      platform::env_var_set(kName, value.c_str());
+    } catch (std::runtime_error const &e) { return std::string{ e.what() }; }
+    return std::string{};
+  } };
+
+  for (auto const &[unit, n] :
+       { std::pair{ std::string_view{ "x" }, 32766 },
+         std::pair{ std::string_view{ "\xe6\x97\xa5" }, 32766 },
+         std::pair{ std::string_view{ "\xf0\x9f\x98\x80" }, 16383 } }) {
+    CAPTURE(unit);
+    CHECK(refusal(repeat(unit, n)).empty());  // three bytes, or a surrogate pair: by units
+    CHECK(units() == 32766);
+  }
+  CHECK(refusal(repeat("x", 32767)) ==
+        "env_var_set: ENVY_PLATFORM_TEST_LIMIT is 32767 UTF-16 units long; Windows holds "
+        "at most 32766");
+  CHECK(refusal(repeat("\xf0\x9f\x98\x80", 16384)).find(" is 32768 UTF-16 units") !=
+        std::string::npos);
+  CHECK(units() == 32766);  // a refusal leaves the value as it was
+  platform::env_var_unset(kName);
 }
 
 #endif  // _WIN32

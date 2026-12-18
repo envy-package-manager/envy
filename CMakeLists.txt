@@ -672,6 +672,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/sha256_tests.cpp
     src/sol_util_tests.cpp
     src/shell_hooks_tests.cpp
+    src/shell_tests.cpp
     src/shell_tests_common.cpp
     $<$<PLATFORM_ID:Windows>:src/shell_tests_win.cpp>
     $<$<NOT:$<PLATFORM_ID:Windows>>:src/shell_tests_posix.cpp>
