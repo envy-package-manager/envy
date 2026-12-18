@@ -141,6 +141,31 @@ TEST_CASE("deploy: bin entries differing by case alone are refused") {
   allowed({ product("Tool", { "windows" }) }, { "tool" }, "posix");  // no Tool.exe
 }
 
+TEST_CASE("deploy: a bin entry at the manifest's own path is refused") {
+  // '@envy bin "."': a product or command named for the manifest would overwrite it.
+  auto const entries{ [](std::vector<std::string> commands,
+                         std::vector<envy::product_info> products,
+                         std::string bin,
+                         fs::path manifest = "/proj/CI.lua") {
+    commands_manifest const c{ std::move(commands), std::move(manifest), std::move(bin) };
+    return envy::deploy_bin_entries(std::move(products), c.m);
+  } };
+  CHECK_THROWS_WITH_AS(
+      entries({ "ci.lua" }, {}, "."),
+      doctest::Contains("COMMANDS[\"ci.lua\"] would overwrite the manifest"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      entries({}, { product("CI.lua") }, "sub/.."),
+      doctest::Contains("product 'CI.lua' of local.tool@r1 would overwrite"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(entries({}, { product("ci") }, "./", "/proj/ci.exe"),  // Windows'
+                       doctest::Contains("would overwrite the manifest"),
+                       std::runtime_error);
+  CHECK_NOTHROW(entries({ "ci.lua" }, { product("ci.lua") }, "tools"));
+  CHECK_NOTHROW(entries({}, { product("ci.lua", {}, false) }, "."));
+  CHECK_NOTHROW(entries({}, { product("ci.lua", { "windows" }) }, "."));  // ci.lua.exe
+}
+
 TEST_CASE("deploy: deploy_platforms maps each value and refuses the rest") {
   using envy::platform_id;
   auto const platforms{ [](char const *v) {

@@ -59,12 +59,14 @@ std::string stamp_product_script(std::string tmpl,
   return tmpl;  // LF as embedded; write_product_file owns the newline policy
 }
 
+std::string product_file_name(std::string_view product_name, platform_id platform) {
+  return std::string{ product_name } + (platform == platform_id::WINDOWS ? ".exe" : "");
+}
+
 fs::path product_script_path(fs::path const &bin_dir,
                              std::string_view product_name,
                              platform_id platform) {
-  return (platform == platform_id::WINDOWS)
-             ? bin_dir / (std::string(product_name) + ".exe")
-             : bin_dir / product_name;
+  return bin_dir / product_file_name(product_name, platform);
 }
 
 constexpr size_t kShimStampEnd{ 0x3C };  // e_lfanew: "MZ", then the stamp line
@@ -520,6 +522,23 @@ std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
                               what(*b),
                               " differ only by case, but Windows and macOS give them "
                               "one bin-dir file" });
+      }
+    }
+  }
+
+  // '@envy bin "."' puts the entries beside the manifest, which none may replace.
+  std::string const leaf{ util_path_to_utf8(m.manifest_path.filename()) };
+  fs::path const same_name{ m.manifest_path.parent_path() / m.meta.bin.value_or("") /
+                            leaf };
+  if (util_iequals_ascii(util_path_to_utf8(same_name.lexically_normal()),
+                         util_path_to_utf8(m.manifest_path.lexically_normal()))) {
+    for (auto const &e : products) {
+      for (auto const plat : platforms) {
+        if (e.script && util_platform_matches_platform_id(e.platforms, plat) &&
+            util_iequals_ascii(product_file_name(e.product_name, plat), leaf)) {
+          throw_runtime_error(
+              { "deploy: ", what(e), " would overwrite the manifest ", m.manifest_path });
+        }
       }
     }
   }

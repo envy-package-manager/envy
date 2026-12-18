@@ -385,6 +385,9 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name) {
   if (name.find('/') != std::string_view::npos) { return "names a path"; }
   if (name.ends_with('.')) { return "ends in '.', which Windows drops"; }
   if (util_iequals_ascii(name, "envy")) { return "is the launcher's name"; }
+  if (util_iequals_ascii(name, "envy.lua")) {  // replacing it, or ahead of it
+    return "is envy.lua, which the upward walk takes for a manifest";
+  }
   if (name.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
     return "starts with '" + std::string{ kUtilTempPrefix } +
            "', reserved for envy's temp files";

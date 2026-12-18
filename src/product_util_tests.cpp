@@ -248,6 +248,8 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
            { "com9.log", "the Windows device 'com9'" },
            { "lpt1", "the Windows device 'lpt1'" },
            { "LPT0", "the Windows device 'LPT0'" },
+           { "envy.lua", "which the upward walk takes for a manifest" },
+           { "Envy.LUA", "which the upward walk takes for a manifest" },
        }) {
     CAPTURE(name);
     auto const err{ product_util_bin_name_error(name) };

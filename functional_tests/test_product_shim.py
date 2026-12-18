@@ -571,6 +571,22 @@ class TestBinDirNames(EnvyTestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("bin dir not updated: deploy: product 'Tool'", r.stderr)
 
+    def test_no_entry_replaces_the_manifest(self):
+        # '@envy bin "."' shares the manifest's directory: envy.lua is no name at all, and
+        # a variant's own name is refused before anything is written.
+        ci = self.work / "ci.lua"
+        head = '-- @envy bin "."\n-- @envy platforms "all"\n-- @envy deploy "true"\n'
+        for name, why in (("CI.lua", 'COMMANDS["CI.lua"] would overwrite the manifest'),
+                          ("envy.lua", "which the upward walk takes for a manifest")):
+            with self.subTest(name=name):
+                text = f'{head}PACKAGES = {{}}\nCOMMANDS = {{ ["{name}"] = {{ "x" }} }}\n'
+                ci.write_text(text, encoding="utf-8")
+                r = self.run_envy("install", "--sync-only", "--manifest", ci)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(why, r.stderr)
+                self.assertEqual(text, ci.read_text(encoding="utf-8"))
+                self.assertFalse((self.work / f"{name}.exe").exists())
+
     def test_a_directory_at_a_products_name_fails_plainly(self):
         (self.bin / "tool.exe").mkdir(parents=True)
         r = self.sync()

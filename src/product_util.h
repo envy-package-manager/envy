@@ -56,7 +56,7 @@ bool product_util_key_char(char c);
 // Why `name` cannot be a bin-dir file -- a scripted product's key, a COMMANDS name -- or
 // nullopt: no path out of the dir, a name Windows can hold on every host (none of
 // `:<>|?*`, no device like 'nul.txt') and folds into no other ('tool.' is 'tool'), not
-// another name's Windows file, the launcher's, or envy's temp files'.
+// another name's Windows file, the launcher's, a manifest's, or envy's temp files'.
 std::optional<std::string> product_util_bin_name_error(std::string_view name);
 
 // Finds `{{ }}` in `text`: braces pair by depth within a line; `{{{{a}}}}` escapes
