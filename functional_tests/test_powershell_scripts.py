@@ -11,6 +11,7 @@ exceed one variable's 32766-unit limit.
 from __future__ import annotations
 
 import json
+import sys
 import unittest
 
 from .test_ctx_run_base import CtxRunTestBase
@@ -69,6 +70,13 @@ class TestCommandScripts(_ProductRunBase):
                 r = self.run_script(script)
                 self.assertEqual(code, r.returncode, r.stderr)
                 self.assertEqual(out, r.stdout.strip())
+
+    def test_args_reach_a_native_program_as_windows_powershell_passes_them(self):
+        """5.1 rebuilds a native command line lossily: an empty arg is dropped. The docs
+        send wrappers to the list form for this; pinned so a change is seen."""
+        r = self.run_script(f'& "{sys.executable}" "{self.dumper}" PS @args\n', "a", "", "b c")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["a", "b c"], json.loads(r.stdout)["argv"])
 
     def test_args_past_one_variables_limit(self):
         # ~43,000 base64 units: more than one environment variable holds.
