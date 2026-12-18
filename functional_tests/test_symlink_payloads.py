@@ -111,6 +111,34 @@ class _SymlinkCase(EnvyTestCase):
         self.assert_link_type(link, directory=True)
         self.assertEqual("inner\n", (link / "f.txt").read_text(encoding="utf-8"))
 
+    def add_link(self, repo: Path, path: str, target: str) -> None:
+        """Stage `path` -> `target` through the index alone: no symlink is made here."""
+        blob = test_config.run(
+            [_GIT, "hash-object", "-w", "--stdin"],
+            input=target,
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, blob.returncode, blob.stderr)
+        self.git(
+            "update-index", "--add", "--cacheinfo", f"120000,{blob.stdout.strip()},{path}",
+            cwd=repo,
+        )
+
+    def install_repo(self, identity: str, repo: Path, submodules: bool = False,
+                     env: dict[str, str] | None = None):
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        spec = self.write_spec(
+            f"{identity}.lua",
+            f'IDENTITY = "{identity}"\n'
+            f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{sha}"'
+            + (", submodules = true" if submodules else "")
+            + " }\n",
+        )
+        manifest = test_config.write_spec_manifest(self.work, [(identity, spec)])
+        return self.install(manifest, env=env)
+
 
 class TestDepotArchiveSymlinks(_SymlinkCase):
     IDENTITY = "local.depot_links@v1"
@@ -143,11 +171,12 @@ class TestDepotArchiveSymlinks(_SymlinkCase):
         _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
         test_config.rmtree(self.cache_root / "packages")
 
-        archive = self.make_temp_dir("depot") / exported.name
-        archive.write_bytes(_links_tar("pkg"))
+        self.archive = self.make_temp_dir("depot") / exported.name
+        self.archive.write_bytes(_links_tar("pkg"))
         self.depot = self.work / "depot.txt"
         self.depot.write_text(
-            f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.as_posix()}\n",
+            f"{hashlib.sha256(self.archive.read_bytes()).hexdigest()}  "
+            f"{self.archive.as_posix()}\n",
             encoding="utf-8",
         )
 
@@ -168,6 +197,13 @@ class TestDepotArchiveSymlinks(_SymlinkCase):
                 self.assert_nothing_cached(self.IDENTITY)
                 for entry in self.pkg_entries(self.IDENTITY):
                     self.assertFalse((entry / "work").exists(), entry)
+
+    def test_the_import_command_names_the_package_it_refuses(self):
+        """`envy import <archive>` runs no package, so the import names the identity the
+        archive's file name carries."""
+        run = self.run_envy("import", self.archive, env=_no_symlinks_env())
+        self.assert_refused(run, self.IDENTITY, "pkg/sub/link.txt -> ../real.txt")
+        self.assert_nothing_cached(self.IDENTITY)
 
     @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
     def test_imported_link_is_a_link(self):
@@ -218,6 +254,60 @@ class TestStagedArchiveSymlinks(_SymlinkCase):
         self.assertEqual(0, run.returncode, run.stderr)
         pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
         self.assertEqual("../real.txt", self.link_text(pkg / "sub" / "link.txt"))
+        # STAGE wrote pkg/ in place, so the link probe ran there and took its directory.
+        self.assertEqual(["real.txt", "sub"], sorted(p.name for p in pkg.iterdir()))
+
+
+class TestLinkFreePayloadsWhereLinksCannotBeMade(_SymlinkCase):
+    """Only a link is refused: a payload without one installs on any host or volume."""
+
+    def test_a_link_free_archive_extracts(self):
+        archive = self.work / "plain.tar"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            info = tarfile.TarInfo("root/sub/plain.txt")
+            info.size = 6
+            tar.addfile(info, io.BytesIO(b"plain\n"))
+        archive.write_bytes(buf.getvalue())
+        spec = self.write_spec(
+            "plain.lua",
+            'IDENTITY = "local.plain@v1"\n'
+            f'FETCH = {{ source = "{self.lua_path(archive)}", '
+            f'sha256 = "{hashlib.sha256(buf.getvalue()).hexdigest()}" }}\n'
+            "STAGE = { strip = 1 }\n",
+        )
+        manifest = test_config.write_spec_manifest(self.work, [("local.plain@v1", spec)])
+        for why in ("1", "volume"):
+            with self.subTest(why=why):
+                test_config.rmtree(self.cache_root / "packages")
+                run = self.install(manifest, env=_no_symlinks_env(why))
+                self.assertEqual(0, run.returncode, run.stderr)
+                pkg = self.pkg_entries("local.plain@v1")[0] / "pkg"
+                self.assertEqual(
+                    "plain\n", (pkg / "sub" / "plain.txt").read_text(encoding="utf-8")
+                )
+
+    @unittest.skipIf(_GIT is None, "git binary not available")
+    def test_a_link_free_repository_checks_out(self):
+        repo = self.make_git_repo({"sub/plain.txt": "plain\n"}, label="plain")
+        for why in ("1", "volume"):
+            with self.subTest(why=why):
+                test_config.rmtree(self.cache_root / "packages")
+                run = self.install_repo("local.plain_git@v1", repo, env=_no_symlinks_env(why))
+                self.assertEqual(0, run.returncode, run.stderr)
+                tree = self.pkg_entries("local.plain_git@v1")[0] / "pkg" / repo.name
+                self.assertTrue((tree / "sub" / "plain.txt").is_file())
+
+    @unittest.skipIf(_GIT is None, "git binary not available")
+    def test_the_link_probe_leaves_nothing_in_a_checkout(self):
+        """Every checkout probes its own directory, links or none, in a directory made for
+        the probe and gone before git writes a file."""
+        repo = self.make_git_repo({"plain.txt": "plain\n"}, label="plain")
+        run = self.install_repo("local.probed_git@v1", repo)
+        self.assertEqual(0, run.returncode, run.stderr)
+        tree = self.pkg_entries("local.probed_git@v1")[0] / "pkg" / repo.name
+        names = sorted(p.name for p in tree.iterdir())
+        self.assertEqual(["plain.txt"], [n for n in names if n != ".git"])
 
 
 @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
@@ -253,6 +343,28 @@ class TestDirectoryLinks(_SymlinkCase):
         self.assert_dir_link(dest / "root" / "d")
         # The link probe ran where the tree landed, and took its private directory away.
         self.assertEqual(["root"], [p.name for p in dest.iterdir()])
+
+    def test_a_link_through_a_mistyped_link_is_typed_once_that_one_is(self):
+        """`a -> b -> sub`, each landing before its target: `a` resolves only once `b` is
+        a directory link, so typing repeats until a pass changes nothing."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name, target in (("a", "b"), ("b", "sub")):
+                link = tarfile.TarInfo(f"root/{name}")
+                link.type = tarfile.SYMTYPE
+                link.linkname = target
+                tar.addfile(link)
+            info = tarfile.TarInfo("root/sub/f.txt")
+            info.size = 6
+            tar.addfile(info, io.BytesIO(b"inner\n"))
+        archive = self.work / "chain.tar"
+        archive.write_bytes(buf.getvalue())
+
+        dest = self.work / "dest"
+        run = self.run_envy("extract", archive, dest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assert_dir_link(dest / "root" / "b")
+        self.assert_dir_link(dest / "root" / "a")
 
     def test_a_depot_round_trip_keeps_a_directory_link_one(self):
         run = self.install(self.manifest)
@@ -307,6 +419,29 @@ class TestExtractThroughALink(_SymlinkCase):
         self.assertEqual([], list(outside.iterdir()))
         self.assertIn("d/sub/f.txt passes through the symlink d", run.stderr)
 
+    def test_a_link_below_the_top_is_found_too(self):
+        """Every directory an entry passes through is asked, not only its first."""
+        outside = self.make_temp_dir("outside")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            info = tarfile.TarInfo("a/keep.txt")
+            info.size = 5
+            tar.addfile(info, io.BytesIO(b"keep\n"))
+            link = tarfile.TarInfo("a/b")
+            link.type = tarfile.SYMTYPE
+            link.linkname = outside.as_posix()
+            tar.addfile(link)
+            info = tarfile.TarInfo("a/b/c/f.txt")
+            info.size = 8
+            tar.addfile(info, io.BytesIO(b"escaped\n"))
+        archive = self.work / "deep.tar"
+        archive.write_bytes(buf.getvalue())
+
+        run = self.run_envy("extract", archive, self.work / "dest")
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], list(outside.iterdir()))
+        self.assertIn("a/b/c/f.txt passes through the symlink a/b", run.stderr)
+
 
 @unittest.skipIf(_GIT is None, "git binary not available")
 class TestGitCheckoutSymlinks(_SymlinkCase):
@@ -350,6 +485,27 @@ class TestGitCheckoutSymlinks(_SymlinkCase):
         self.assert_refused(run, self.IDENTITY, "sub/link.txt", volume=True)
         self.assert_nothing_cached(self.IDENTITY)
 
+    def test_a_refused_submodule_link_is_named_from_the_superproject(self):
+        inner = self.make_git_repo({"real.txt": "real\n"}, label="inner")
+        self.add_link(inner, "sub/link.txt", "../real.txt")
+        self.git("commit", "-m", "link", cwd=inner)
+        inner_sha = self.git("rev-parse", "HEAD", cwd=inner).stdout.strip()
+        outer = self.make_git_repo({"top.txt": "top\n"}, label="outer")
+        self.git(
+            "update-index", "--add", "--cacheinfo", f"160000,{inner_sha},deps/x", cwd=outer
+        )
+        (outer / ".gitmodules").write_text(
+            f'[submodule "deps/x"]\n\tpath = deps/x\n\turl = {inner.as_posix()}\n',
+            encoding="utf-8",
+        )
+        self.git("add", ".gitmodules", cwd=outer)
+        self.git("commit", "-m", "submodule with a link", cwd=outer)
+
+        identity = "local.git_submodule_refused@v1"
+        run = self.install_repo(identity, outer, submodules=True, env=_no_symlinks_env())
+        self.assert_refused(run, identity, "deps/x/sub/link.txt")
+        self.assert_nothing_cached(identity)
+
     @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
     def test_checked_out_link_is_a_link_whatever_git_config_says(self):
         """core.symlinks is pinned per checkout, so a global config of false (Git for
@@ -372,30 +528,8 @@ class TestGitLinkTypes(_SymlinkCase):
     link to a later link, into a submodule, or to nothing. Every link is retyped by its
     target once the whole tree, submodules included, is out."""
 
-    def add_link(self, repo: Path, path: str, target: str) -> None:
-        blob = test_config.run(
-            [_GIT, "hash-object", "-w", "--stdin"],
-            input=target,
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(0, blob.returncode, blob.stderr)
-        self.git(
-            "update-index", "--add", "--cacheinfo", f"120000,{blob.stdout.strip()},{path}",
-            cwd=repo,
-        )
-
-    def install_repo(self, identity: str, repo: Path, submodules: bool = False) -> Path:
-        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
-        spec = self.write_spec(
-            f"{identity}.lua",
-            f'IDENTITY = "{identity}"\n'
-            f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{sha}"'
-            + (", submodules = true" if submodules else "")
-            + " }\n",
-        )
-        run = self.install(test_config.write_spec_manifest(self.work, [(identity, spec)]))
+    def installed_tree(self, identity: str, repo: Path, submodules: bool = False) -> Path:
+        run = self.install_repo(identity, repo, submodules)
         self.assertEqual(0, run.returncode, run.stderr)
         return self.pkg_entries(identity)[0] / "pkg" / repo.name
 
@@ -408,11 +542,26 @@ class TestGitLinkTypes(_SymlinkCase):
             self.add_link(repo, path, target)
         self.git("commit", "-m", "links", cwd=repo)
 
-        tree = self.install_repo("local.git_link_types@v1", repo)
+        tree = self.installed_tree("local.git_link_types@v1", repo)
         self.assert_link_type(tree / "l1", directory=False)
         self.assertEqual("real\n", self.read(tree / "l1"))
         self.assert_link_type(tree / "dang", directory=False)
         self.assert_dir_link(tree / "d")
+
+    def test_non_ascii_links_under_a_non_ascii_cache_root_are_typed(self):
+        """libgit2 names the checkout and every index path in UTF-8, whatever the host's
+        code page; a link it cannot find by that name is never typed. `aé` sorts, and so
+        checks out, ahead of the link it targets."""
+        self.cache_root = self.make_temp_dir("cache") / "café-日本"
+        repo = self.make_git_repo({"c.txt": "real\n"}, label="types")
+        for path, target in (("aé", "b"), ("b", "c.txt")):
+            self.add_link(repo, path, target)
+        self.git("commit", "-m", "links", cwd=repo)
+
+        tree = self.installed_tree("local.git_utf8_links@v1", repo)
+        self.assertIn("café-日本", str(tree))
+        self.assert_link_type(tree / "aé", directory=False)
+        self.assertEqual("real\n", self.read(tree / "aé"))
 
     def test_a_link_into_a_submodule_opens(self):
         """The superproject's links are written before any submodule is checked out."""
@@ -430,7 +579,7 @@ class TestGitLinkTypes(_SymlinkCase):
         self.add_link(outer, "bin/tool.txt", "../deps/x/tool.txt")
         self.git("commit", "-m", "submodule and a link into it", cwd=outer)
 
-        tree = self.install_repo("local.git_submodule_link@v1", outer, submodules=True)
+        tree = self.installed_tree("local.git_submodule_link@v1", outer, submodules=True)
         self.assert_link_type(tree / "bin" / "tool.txt", directory=False)
         self.assertEqual("tool\n", self.read(tree / "bin" / "tool.txt"))
 
