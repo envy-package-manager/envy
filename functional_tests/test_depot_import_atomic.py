@@ -250,6 +250,32 @@ class TestInstallTrustsOnlyItsOwnPkg(EnvyTestCase):
             ),
         )
 
+    def test_a_stage_function_writes_work_stage_so_a_filled_pkg_is_not_its_own(self):
+        """With no BUILD or INSTALL, a nil, table or string STAGE writes pkg/ in place, but a
+        function stages into work/stage/. A pkg/ FETCH filled must give way to that tree."""
+        payload = self.work / "payload.txt"
+        payload.write_text("fetched\n", encoding="utf-8")
+        digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+        spec = self.write_spec(
+            "stagefn.lua",
+            'IDENTITY = "local.stagefn@v1"\n'
+            "FETCH = function(tmp_dir)\n"
+            '  envy.write(tmp_dir .. "../../pkg/stray.txt", "not this run\'s\\n")\n'
+            f'  return {{ source = "{self.lua_path(payload)}", sha256 = "{digest}" }}\n'
+            "end\n"
+            "STAGE = function(fetch_dir, stage_dir)\n"
+            '  assert(envy.exists(fetch_dir .. "payload.txt"))\n'
+            '  envy.write(stage_dir .. "staged.txt", "staged\\n")\n'
+            "end\n",
+        )
+        manifest = test_config.write_spec_manifest(self.work, [("local.stagefn@v1", spec)])
+
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(self.pkg_complete("local.stagefn@v1"))
+        pkg = self.pkg_entries("local.stagefn@v1")[0] / "pkg"
+        self.assertEqual(["staged.txt"], sorted(p.name for p in pkg.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()
