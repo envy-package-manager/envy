@@ -41,12 +41,13 @@
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
-├── commands/                     # COMMANDS scripts a custom file shell runs
-│   └── {hash16}{ext}             # Named by shell extension + script; written once, kept
+├── commands/                     # COMMANDS scripts PowerShell or a custom file shell runs
+│   └── {hash16}{ext}             # Named by extension + content; written once, kept
 ├── shell/                        # PATH hooks, sourced from the user's profile
 │   └── hook.{bash,zsh,fish,ps1}  # User-wide only -- absent from a project-local tree
 └── locks/
-    └── {packages|spec|envy}.*.lock
+    ├── {packages|spec|envy}.*.lock
+    └── install.{hash16}.lock     # One per manifest path: one install of it at a time
 ```
 
 ## Envy Binaries
@@ -99,7 +100,7 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 ## Locking & Workspace Lifecycle
 
 ### General Lock Behavior
-- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation.
+- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation. `install.{hash16}.lock` is the exception: `install` and a COMMANDS pass wait on it, but one under an install of the same manifest (`ENVY_INSTALLING`) only tries it, since its holder is waiting on that caller.
 - Patterns:
   1. Lock-free read: check `envy-complete`; if present, return path immediately.
   2. Exclusive creation: grab lock, re-check marker (someone else may have finished), proceed if still missing.

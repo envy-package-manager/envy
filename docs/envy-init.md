@@ -85,7 +85,7 @@ An unknown key is an error under the envy `version` pins (a typo) and a warning 
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
 | `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
-| `deploy` | Optional | `"true"` stamps product scripts into `bin`; absent or `"false"`, none |
+| `deploy` | Optional | `"true"` stamps product and `COMMANDS` entries into `bin`; absent or `"false"`, none |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
 | `cache-mode` | Optional | `"local"` or `"shared"`; only needed to override what `cache-local` implies |
 | `state-dir` | Optional | Where the override markers live, relative to the manifest. Default: the manifest's own directory |
