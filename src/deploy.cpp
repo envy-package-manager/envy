@@ -69,8 +69,6 @@ fs::path product_script_path(fs::path const &bin_dir,
   return bin_dir / product_file_name(product_name, platform);
 }
 
-constexpr size_t kShimStampEnd{ 0x3C };  // e_lfanew: "MZ", then the stamp line
-
 // Names a file moved aside: still a temp name, so prune and product keys keep off it.
 std::string const kAsidePrefix{ std::string{ kUtilTempPrefix } + "old-" };
 
@@ -90,7 +88,7 @@ bool move_aside(fs::path const &path) {
 }
 
 // A POSIX script gets LF and +x; the shim's bytes are written as they are, unless the
-// file is that shim already (deploy_shim_current). Whatever file holds the path goes.
+// file holds them already. Whatever file holds the path goes.
 script_write write_product_file(fs::path const &path,
                                 std::string content,
                                 platform_id platform) {
@@ -103,12 +101,9 @@ script_write write_product_file(fs::path const &path,
   }
   std::string const existing{ util_read_file_or_empty(path) };
   auto const write{ [&] {
-    if (platform != platform_id::WINDOWS) {
-      return util_write_script(path, content, platform);
-    }
-    return deploy_shim_current(util_read_file_or_empty(path), content)
-               ? script_write::UNCHANGED
-               : util_write_if_changed(path, content, util_file_mode::DEFAULT);
+    return platform == platform_id::WINDOWS
+               ? util_write_if_changed(path, content, util_file_mode::DEFAULT)
+               : util_write_script(path, content, platform);
   } };
   script_write const done{ [&] {
     try {
@@ -127,37 +122,7 @@ script_write write_product_file(fs::path const &path,
   return done;
 }
 
-// Every byte its headers place is in the file: not so a copy or checkout cut short.
-bool pe_whole(std::string_view img) {
-  auto const le{ [&](size_t at, size_t n) {
-    std::uint32_t v{ 0 };
-    for (size_t i{ n }; i-- > 0;) {
-      v = (v << 8) | static_cast<unsigned char>(img[at + i]);
-    }
-    return v;
-  } };
-  if (img.size() < 0x40) { return false; }
-  size_t const pe{ le(0x3C, 4) };
-  if (pe > img.size() || img.size() - pe < 24 ||
-      img.substr(pe, 4) != std::string_view{ "PE\0\0", 4 }) {
-    return false;
-  }
-  size_t const table{ pe + 24 + le(pe + 20, 2) };  // past the optional header
-  size_t const sections{ le(pe + 6, 2) };
-  if (table > img.size() || (img.size() - table) / 40 < sections) { return false; }
-  for (size_t s{ table }; s < table + 40 * sections; s += 40) {
-    if (std::uint64_t{ le(s + 20, 4) } + le(s + 16, 4) > img.size()) { return false; }
-  }
-  return true;
-}
-
 }  // namespace
-
-bool deploy_shim_current(std::string_view on_disk, std::string_view shim) {
-  return shim.size() >= kShimStampEnd &&
-         on_disk.substr(0, kShimStampEnd) == shim.substr(0, kShimStampEnd) &&
-         pe_whole(on_disk);
-}
 
 std::string deploy_stamp_product_script(std::string_view product_name,
                                         platform_id platform) {

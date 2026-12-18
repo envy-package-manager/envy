@@ -521,29 +521,25 @@ class TestBinDirNames(EnvyTestCase):
         self.assertEqual(shim, (self.bin / "tool.exe").read_bytes())
         self.assertFalse((self.bin / "tool.bat").exists())
 
-    def test_a_shim_with_the_current_stamp_stays_whatever_built_it(self):
-        # Envys built by different MSVCs embed different bytes of one source: a committed
-        # bin dir installed from both must not flip between them.
+    def test_a_shim_is_current_only_byte_for_byte(self):
+        # Every envy of one source embeds the same committed bytes: a shim that keeps the
+        # stamp but not the code is no shim of envy's, and a committed bin dir loses it.
         self.assertEqual(0, self.sync().returncode)
         exe = self.bin / "tool.exe"
         shim = exe.read_bytes()
-        other_build = shim[:0x40] + bytes(b ^ 0xFF for b in shim[0x40:0x50]) + shim[0x50:]
-        exe.write_bytes(other_build)
-        r = self.sync()
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(other_build, exe.read_bytes())
-
         stale = bytearray(shim)
         stale[0x30] ^= 1  # the source digest's last character: another product_shim.c
-        exe.write_bytes(bytes(stale))
-        r = self.sync()
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(shim, exe.read_bytes())
-
-        exe.write_bytes(shim[:-0x100])  # its stamp intact: a checkout cut short
-        r = self.sync()
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(shim, exe.read_bytes())
+        for what, on_disk in (
+                ("other code", shim[:0x40] + bytes(b ^ 0xFF for b in shim[0x40:0x50])
+                 + shim[0x50:]),
+                ("padded", shim + b"padding"),
+                ("other source", bytes(stale)),
+                ("cut short", shim[:-0x100])):
+            with self.subTest(what=what):
+                exe.write_bytes(on_disk)
+                r = self.sync()
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(shim, exe.read_bytes())
 
     def test_a_product_renamed_by_case_renames_its_files(self):
         # The shim takes its product from its file's stored name, which a case-blind file

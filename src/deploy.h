@@ -47,12 +47,6 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
                             std::filesystem::path const &manifest_path,
                             envy_meta const &meta);
 
-// Whether `on_disk`, a bin dir's Windows product file, is `shim` already: the same "MZ"
-// and stamp line (schema, digest of product_shim.c) in the DOS header's first 0x3C
-// bytes. Another MSVC's build of that source differs past them; rewriting it would only
-// trade bytes between hosts that embed different builds.
-bool deploy_shim_current(std::string_view on_disk, std::string_view shim);
-
 // What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
 // platform -- the product's file where one shares its name. Throws for two whose names
 // differ by case alone on an OS '@envy platforms' declares: NTFS and APFS hold one file.

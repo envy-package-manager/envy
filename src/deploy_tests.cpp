@@ -223,27 +223,6 @@ TEST_CASE("deploy: the Windows shim is a PE image carrying the marker in its DOS
   CHECK(u32(pe + 8) == 0);  // COFF TimeDateStamp: every build the same bytes
 }
 
-TEST_CASE("deploy: a shim with the current stamp is current, whatever MSVC built it") {
-  std::string const shim{ embedded_windows_shim() };
-  REQUIRE(shim.size() > 0x40);
-  CHECK(envy::deploy_shim_current(shim, shim));
-
-  std::string other_build{ shim };  // same source and schema, different code bytes
-  other_build[0x40] = static_cast<char>(~other_build[0x40]);
-  other_build += "padding";
-  CHECK(envy::deploy_shim_current(other_build, shim));
-
-  std::string older{ shim };  // another source or schema
-  older[0x30] = older[0x30] == 'a' ? 'b' : 'a';
-  CHECK_FALSE(envy::deploy_shim_current(older, shim));
-  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x3B), shim));  // truncated
-  // Its stamp intact, its body cut short: a checkout or copy that stopped partway.
-  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, shim.size() - 0x100), shim));
-  CHECK_FALSE(envy::deploy_shim_current(shim.substr(0, 0x40), shim));
-  CHECK_FALSE(envy::deploy_shim_current("", shim));
-  CHECK_FALSE(envy::deploy_shim_current("#!/bin/sh\n# envy-managed schema \"8\"\n", shim));
-}
-
 TEST_CASE("deploy: every Windows product is the same shim; its file name is the product") {
   std::string const foo{ envy::deploy_stamp_product_script("foo",
                                                            envy::platform_id::WINDOWS) };
