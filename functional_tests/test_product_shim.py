@@ -488,10 +488,17 @@ class TestCommands(_ProductRunBase):
         self.commands(proj, "tool = { install = true }", sync=False)
         held(lambda: self.assertEqual(shim, exe.read_bytes()))  # the command's own
 
-        r = self.run_envy(*install, env=self.env)
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual([], [p.name for p in (proj / "tools").iterdir()
-                              if p.name.startswith(".envy-tmp-")])
+        # Windows on ARM64 keeps an x64 image mapped a moment past its exit (see
+        # test_config.rmtree): an install that soon leaves the aside for the next.
+        for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+            r = self.run_envy(*install, env=self.env)
+            self.assertEqual(0, r.returncode, r.stderr)
+            left = [p.name for p in (proj / "tools").iterdir()
+                    if p.name.startswith(".envy-tmp-")]
+            if not left or delay is None:
+                break
+            time.sleep(delay)
+        self.assertEqual([], left)
 
 
 class TestBinDirNames(EnvyTestCase):
