@@ -366,9 +366,10 @@ class TestCommands(_ProductRunBase):
         self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
         r = self.call([self.wrapper(proj)])
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("no package on this host provides 'nope'", r.stderr)
+        self.assertIn("COMMANDS[\"tool\"] runs '{{nope}}', but no package on this host "
+                      "provides 'nope'", r.stderr)
 
-        proj2 = self.project("bare", {"t.lua": self.tool_spec("local.t@r1", "t")},
+        proj2 =self.project("bare", {"t.lua": self.tool_spec("local.t@r1", "t")},
                              ['{ spec = "local.t@r1", source = "t.lua" }'])
         self.commands(proj2, "nope = { install = true }", sync=False)
         r = self.run_envy("install", "--manifest", proj2 / "envy.lua", env=self.env)
@@ -430,6 +431,7 @@ class TestCommands(_ProductRunBase):
         # closure. Waiting would deadlock on the pair's lock; installing, recurse.
         flag = self.tree / "flag"
         runs = self.tree / "runs"
+        seen = self.tree / "seen.json"
         wrapper = self.wrapper(self.tree / "nest", "tool")
         # PowerShell takes a bare quoted path for a string, so `&` calls it.
         cmd = f'& "{wrapper}" from-check' if WINDOWS else f"'{wrapper}' from-check"
@@ -437,7 +439,9 @@ class TestCommands(_ProductRunBase):
                       f"{{ check = false, quiet = true, capture = true }}) "
                       f'local n = io.open("{self.lua_path(runs)}", "a") '
                       f'n:write((r.exit_code == 0 and r.stdout:find("from-check", 1, true)) '
-                      f'and "x" or "!") n:close() ')
+                      f'and "x" or "!") n:close() '
+                      f'local s = io.open("{self.lua_path(seen)}", "w") s:write(r.stdout) '
+                      "s:close() ")
         proj = self.nest_project(flag, check_runs)
         self.commands(proj, "tool = { install = true }")
 
@@ -446,6 +450,8 @@ class TestCommands(_ProductRunBase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertTrue(flag.exists())
         self.assertEqual("xx", runs.read_text(), "each CHECK runs the tool, which succeeds")
+        # The skipped pass covered nothing: a command the tool runs must not skip its own.
+        self.assertNotIn("ENVY_RUN_INSTALLED", json.loads(seen.read_text())["env"])
 
     @unittest.skipUnless(WINDOWS, "Windows refuses to replace a running image")
     def test_a_running_stale_shim_is_replaced(self):

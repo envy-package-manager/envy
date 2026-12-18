@@ -73,6 +73,19 @@ class TestCommandPlan(_ProductRunBase):
         self.assertEqual("REAL", seen["marker"])
         self.assertEqual(["x"], seen["argv"])
 
+    def test_a_program_named_like_its_product_skips_that_products_entry(self):
+        """`wrap = { "{{tool}}" }`, tool's value `tool`: bin/tool is COMMANDS["tool"] too,
+        which would run before the host's tool."""
+        real = self.payload("REAL")
+        proj = self.project("supplier", {"um.lua": self.user_spec("local.um@r1",
+                                                                 '{ tool = "tool" }')},
+                            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        self.commands(proj, 'tool = { "{{tool}}", "via-command" }, '
+                            'wrap = { "{{tool}}", "via-wrap" }')
+        env = dict(self.env, PATH=str(real) + os.pathsep + self.env.get("PATH", ""))
+        seen = self.tool(proj, name="wrap", env=env)
+        self.assertEqual(("REAL", ["via-wrap"]), (seen["marker"], seen["argv"]))
+
     def test_a_command_wrapping_a_host_tool_by_its_own_name_reaches_the_host_tool(self):
         real = self.payload("REAL")
         proj = self.project("host", {}, [])
@@ -108,6 +121,42 @@ class TestCommandPlan(_ProductRunBase):
                 self.assertEqual("REL", seen["marker"])
                 self.assertEqual([arg], seen["argv"])
 
+    def test_a_program_found_nowhere_names_what_runs_it(self):
+        gone = "envy-test-no-such-tool"
+        proj = self.project(
+            "gone",
+            {"um.lua": self.user_spec(
+                "local.um@r1", f'{{ bare = "{gone}", cmdp = {{ command = {{ "{gone}" }} }} }}')},
+            ['{ spec = "local.um@r1", source = "um.lua" }'])
+        self.commands(proj, f'tool = {{ "{gone}", "x" }}')
+        for verb, name, says in (("bin", "tool", f"COMMANDS[\"tool\"] runs '{gone}'"),
+                                 ("bin", "bare", f"bin: 'bare' runs '{gone}'"),
+                                 ("product", "cmdp", f"product: 'cmdp' runs '{gone}'")):
+            with self.subTest(name=name):
+                r = self.run_envy(verb, "--manifest", proj / "envy.lua", name, env=self.env)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(f"{says}, not found on PATH", r.stderr)
+
+    # -- where it runs --------------------------------------------------------
+
+    def test_a_command_runs_where_its_caller_is_unless_it_names_a_cwd(self):
+        proj = self.project("where", {}, [])
+        absolute = self.make_temp_dir("absolute").resolve()
+        self.commands(proj, f'here = {{ {self.dump_argv("H")} }},\n'
+                            f'there = {{ run = {{ {self.dump_argv("T")} }}, '
+                            f'cwd = "{self.lua_path(absolute)}" }}')
+        away = self.make_temp_dir("away").resolve()
+        self.assertSamePath(away, self.tool(proj, name="here", cwd=away)["cwd"])
+        self.assertSamePath(absolute, self.tool(proj, name="there", cwd=away)["cwd"])
+
+    def test_a_cwd_it_cannot_enter_fails_the_run(self):
+        proj = self.project("nocwd", {}, [])
+        self.commands(proj, f'tool = {{ run = {{ {self.dump_argv("N")} }}, cwd = "missing" }}')
+        r = self.call([self.wrapper(proj)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn('COMMANDS["tool"].cwd: cannot enter', r.stderr)
+        self.assertEqual("", r.stdout)
+
     # -- what installs, and the ENV the tool gets ------------------------------
 
     def test_the_products_a_command_names_install_in_parallel(self):
@@ -129,13 +178,30 @@ class TestCommandPlan(_ProductRunBase):
         self.assertEqual("set", seen["env"].get("DEP_B"))
 
     def test_an_activated_caller_gets_the_env_of_what_the_install_pass_covered(self):
-        proj = self.project("scope", {"e.lua": self.env_spec("local.e@r1", "DEP_SCOPE")},
-                            ['{ spec = "local.e@r1", source = "e.lua" }'])
-        self.commands(proj, f'probe = {{ run = {{ {self.dump_argv("S")} }}, '
-                            'install = { "local.e" } }')
-        activated = self.activated(proj)  # before local.e is installed
-        seen = self.tool(proj, name="probe", env=activated)
-        self.assertEqual("set", seen["env"].get("DEP_SCOPE"))
+        for i, install in enumerate(('{ "local.e" }', "true")):
+            with self.subTest(install=install):
+                proj = self.project(f"scope{i}",
+                                    {"e.lua": self.env_spec("local.e@r1", "DEP_SCOPE")},
+                                    ['{ spec = "local.e@r1", source = "e.lua" }'])
+                self.commands(proj, f'probe = {{ run = {{ {self.dump_argv("S")} }}, '
+                                    f"install = {install} }}")
+                activated = self.activated(proj)  # before local.e is installed
+                seen = self.tool(proj, name="probe", env=activated)
+                self.assertEqual("set", seen["env"].get("DEP_SCOPE"))
+
+    def test_what_the_install_pass_covered_lends_env_but_cannot_stop_the_tool(self):
+        bad = self.env_spec("local.bad@r1", "DEP_BAD").replace(
+            "ENV = function() return", 'ENV = function() error("boom-in-covered-env") return')
+        proj = self.project("lend", {"e.lua": self.env_spec("local.e@r1", "DEP_LENT"),
+                                     "bad.lua": bad},
+                            ['{ spec = "local.e@r1", source = "e.lua" }',
+                             '{ spec = "local.bad@r1", source = "bad.lua" }'])
+        self.commands(proj, f'probe = {{ run = {{ {self.dump_argv("L")} }}, '
+                            'install = { "local.e", "local.bad" } }')
+        r = self.call([self.wrapper(proj, "probe")])
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("boom-in-covered-env", r.stderr)  # a warning
+        self.assertEqual("set", json.loads(r.stdout)["env"].get("DEP_LENT"))
 
     def test_a_script_gets_the_env_of_its_shells_depends(self):
         proj = self.project("shdep", {"s.lua": self.env_spec("local.s@r1", "DEP_SHELL")},
@@ -146,6 +212,43 @@ class TestCommandPlan(_ProductRunBase):
         seen = self.tool(proj, name="probe")
         self.assertEqual("SH", seen["marker"])
         self.assertEqual("set", seen["env"].get("DEP_SHELL"))
+
+    def test_a_throwing_env_of_what_it_names_or_its_shell_needs_stops_it(self):
+        """As a product's provider's does: the tool must not run without that ENV."""
+        def throwing(spec: str, what: str) -> str:
+            return spec.replace("ENV = ", f'ENV = function() error("{what}") end\n_ = ', 1)
+        proj = self.project(
+            "strict",
+            {"t.lua": throwing(self.tool_spec("local.t@r1", "T"), "boom-in-named-env"),
+             "s.lua": throwing(self.env_spec("local.s@r1", "DEP_S"), "boom-in-shell-env")},
+            ['{ spec = "local.t@r1", source = "t.lua" }',
+             '{ spec = "local.s@r1", source = "s.lua" }'])
+        self.commands(proj, f'named = {{ "{{{{tool}}}}" }}, scripted = {self.dump_script("S")}',
+                      tail=("DEFAULT_SHELL = { DEPENDS = { \"local.s@r1\" }, "
+                            f"SHELL = function() return {HOST_SHELL} end }}"))
+        for name, says in (("named", "boom-in-named-env"), ("scripted", "boom-in-shell-env")):
+            with self.subTest(name=name):
+                r = self.call([self.wrapper(proj, name)])
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(says, r.stderr)
+                self.assertNotIn('"marker"', r.stdout)
+
+    def test_a_name_no_host_package_provides_fails_the_run_saying_how_it_runs(self):
+        """Provided only on another OS, install accepts it; this host's run cannot."""
+        non_host = "linux" if WINDOWS else "windows"
+        proj = self.project(
+            "offhost", {"o.lua": self.user_spec("local.o@r1", '{ other = "x" }')},
+            [f'{{ spec = "local.o@r1", source = "o.lua", platforms = {{ "{non_host}" }} }}'])
+        self.commands(proj, 'other = { env = { PROBE_X = "1" } }, uses = { "{{other}}" }')
+        for verb, name, says in (
+                ("bin", "other", "COMMANDS[\"other\"] has no run, and no package on this "
+                                 "host provides 'other'"),
+                ("bin", "uses", "COMMANDS[\"uses\"] runs '{{other}}', but no package on this "
+                                "host provides 'other'")):
+            with self.subTest(verb=verb, name=name):
+                r = self.run_envy(verb, "--manifest", proj / "envy.lua", name, env=self.env)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(says, r.stderr)
 
 
     # -- what reaches the tool and its install pass ---------------------------------
@@ -379,6 +482,17 @@ class TestPhaseRunsACommandName(_ProductRunBase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn("it is a COMMANDS entry, which a phase never runs", r.stderr)
 
+    def test_a_phase_naming_a_name_nothing_has_says_it_is_not_on_path(self):
+        proj = self.project(
+            "ph-none",
+            {"b.lua": 'IDENTITY = "local.b@r1"\nFETCH = function() end\n'
+                      'BUILD = "envy bin envy-test-nowhere"\nINSTALL = function() end\n'},
+            ['{ spec = "local.b@r1", source = "b.lua" }'])
+        r = self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("bin: 'envy-test-nowhere' not found on PATH", r.stderr)
+        self.assertNotIn("COMMANDS entry", r.stderr)
+
 
 _HOST_OS = "windows" if WINDOWS else ("darwin" if sys.platform == "darwin" else "linux")
 
@@ -400,6 +514,7 @@ class TestAProductAskNeverRunsACommand(_ProductRunBase):
         r = self.ask(proj, "product", "tool")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertNotIn("from-command", r.stdout)
+        self.assertTrue(Path(r.stdout.strip()).is_file(), r.stdout)  # the product's path
         r = self.ask(proj, "bin", "--product", "tool", "--", "a")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["a"], json.loads(r.stdout)["argv"])
