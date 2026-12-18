@@ -80,6 +80,8 @@ std::optional<std::vector<std::string>> product_shim_argv(
   return out;
 }
 
+#ifdef _WIN32
+
 std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv) {
   shell_env_t const env{ shell_getenv() };  // UTF-8
   std::string const *const product{ env_get(env, kEnvShim) };
@@ -119,5 +121,13 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   }
   return out;
 }
+
+#else
+
+std::optional<std::vector<std::string>> product_shim_take(int, char **) {
+  return std::nullopt;  // no shim: an ENVY_SHIM here is anyone's
+}
+
+#endif
 
 }  // namespace envy

@@ -30,7 +30,8 @@ std::optional<std::vector<std::string>> product_shim_argv(
 // main's first act: takes the variables out of the environment, so nothing envy starts
 // sees them, and returns the argv main's stands for, if the shim started this envy. The
 // product is the shim's name as stored in the bin dir (`TOOL` runs tool.exe), and envy
-// goes back to the caller's directory: cmd can't hold a UNC one.
+// goes back to the caller's directory: cmd can't hold a UNC one. Windows only: POSIX has
+// no shim, so there it returns nullopt and leaves the variables alone.
 std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv);
 
 }  // namespace envy
