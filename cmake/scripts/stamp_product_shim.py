@@ -7,9 +7,9 @@
 
 The loader reads only e_magic and e_lfanew from the DOS header, so bytes 2..0x3B carry the
 line bootstrap_is_envy_managed looks for: `# envy-managed schema "N" source "<digest>"`, a
-digest of product_shim.c's text and R, the flags that compile and link it. That line is the
-shim's identity: install keeps a bin dir's shim whose line matches, whichever MSVC built it,
-so hosts never trade bytes, and a new text or flag replaces every one. Every build
+digest of product_shim.c's text and R, the flags that compile and link it. That line marks
+a file as envy's shim; install keeps a bin dir's shim only while it is byte-identical to the
+embedded one, so a new text or flag replaces every one. Every build
 embeds the committed copy, so one release ships one shim: `check` fails unless that copy
 carries the current line and is a whole PE. `stamp` also writes x64 MSVC's rebuild to
 <built.exe>, and fails as well when the rebuild is larger: every product in every bin dir
@@ -37,7 +37,7 @@ def stamp_slot(schema: str, source: bytes, recipe: str) -> bytes:
 
 
 def pe_problem(img: bytes) -> str | None:
-    """Why `img` is no whole PE32+ image, as deploy_shim_current requires; None if it is."""
+    """Why `img` is no whole PE32+ image; None if it is."""
     if len(img) < 0x40 or img[:2] != b"MZ":
         return "not an MZ image"
     (lfanew,) = struct.unpack_from("<I", img, STAMP_END)

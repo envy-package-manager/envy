@@ -15,9 +15,12 @@ PRODUCTS = {                        -- or function(options) returning the same t
 }
 ```
 
-Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces — they become
-deployed script names, so a scripted one may end in neither `.exe` (another key's Windows shim)
-nor `.bat` (the script it replaced, which install prunes), nor start with `.envy-tmp-` (envy's temp files). Values are non-empty, and for a cache-managed spec must be a
+Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces. A scripted key is a
+file in every OS's bin dir, so it holds no `/ : < > | ? *`, names no Windows device (`nul`,
+`com1.txt`), ends in neither `.`, `.exe` (another key's Windows shim) nor `.bat` (the script it
+replaced, which install prunes), isn't `envy`, `envy.lua` or `bash` (which POSIX scripts find on
+`PATH`), doesn't start with `.envy-tmp-` (envy's temp files), and differs from no other entry
+by case alone. Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:

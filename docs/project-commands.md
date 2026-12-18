@@ -112,7 +112,8 @@ what it names, of its shell's `DEPENDS`, and of what its pass covered.
   runs.
 - **Bin dir:** under `@envy deploy "true"`, a command's entry is a product's—the Windows
   shim, the POSIX script—written and pruned with them, for every `@envy platforms` OS
-  whatever its `platforms`; without it, `envy bin <name>` still runs it. stdout and the
+  whatever its `platforms`; without it, `envy bin <name>` still runs it. An exact name
+  overrides the product; names differing by case alone fail install. stdout and the
   exit code are the command's (a string's: its shell's); envy writes to stderr.
 - **Out of scope:** `envy product` lists products, not commands (`envy product <command>`
   says to run `envy bin`); per-platform strings are Lua conditionals.
