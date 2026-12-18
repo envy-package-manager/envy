@@ -137,6 +137,8 @@ TEST_CASE("deploy: bin entries differing by case alone are refused") {
   } };
   allowed({ product("tool") }, { "tool" });             // a command overrides its product
   allowed({ product("Tool", {}, false) }, { "tool" });  // no file of its own
+  allowed({ product("tool"), product("Tool", {}, false) }, {});  // nor this one
+  allowed({ product("tool"), product("tool") }, {});  // one name is one file, not two
   allowed({ product("Tool", { "windows" }), product("tool", { "linux" }) }, {});  // .exe
   allowed({ product("Tool", { "windows" }) }, { "tool" }, "posix");  // no Tool.exe
 }
@@ -164,6 +166,19 @@ TEST_CASE("deploy: a bin entry at the manifest's own path is refused") {
   CHECK_NOTHROW(entries({ "ci.lua" }, { product("ci.lua") }, "tools"));
   CHECK_NOTHROW(entries({}, { product("ci.lua", {}, false) }, "."));
   CHECK_NOTHROW(entries({}, { product("ci.lua", { "windows" }) }, "."));  // ci.lua.exe
+}
+
+TEST_CASE("deploy: envy_meta_bin_dir is the bin dir, canonical, only while it exists") {
+  auto const root{ manifest_fixture_root() / "repo" };
+  auto const bin_dir{ [&](std::optional<std::string> bin) {
+    return envy::envy_meta_bin_dir(root, envy::envy_meta{ .bin = std::move(bin) });
+  } };
+  fs::path const sibling{ fs::canonical(root / "sibling") };
+  CHECK(bin_dir("sibling") == sibling);
+  CHECK(bin_dir("submodule/../sibling") == sibling);
+  CHECK(bin_dir(".") == fs::canonical(root));  // '@envy bin "."'
+  CHECK(bin_dir("missing").empty());
+  CHECK(bin_dir(std::nullopt).empty());
 }
 
 TEST_CASE("deploy: deploy_platforms maps each value and refuses the rest") {

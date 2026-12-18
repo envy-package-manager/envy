@@ -887,6 +887,43 @@ TEST_CASE("product name validation") {
   }
 }
 
+TEST_CASE("a script = false key names no bin-dir file, so no bin-dir name rule binds it") {
+  cache c{ kNoCacheRoot };
+  engine eng{ c };
+  auto *cfg{ make_local_cfg("local.bin_name_script_false@v1",
+                            repo_path("test_data/specs/bin_name_script_false.lua")) };
+  pkg *p{ eng.ensure_pkg(cfg) };
+
+  REQUIRE_NOTHROW(run_spec_fetch_phase(p, eng));
+  for (char const *name : { "envy", "bash", "tool:variant", "tool.exe", "nul" }) {
+    CAPTURE(name);
+    REQUIRE(p->products.count(name) == 1);
+    CHECK_FALSE(p->products.at(name).script);
+  }
+}
+
+TEST_CASE("a script's bin-dir name refusal names the key, the rule and the spec") {
+  auto const fetch{ [](char const *identity, char const *fixture) {
+    cache c{ kNoCacheRoot };
+    engine eng{ c };
+    run_spec_fetch_phase(eng.ensure_pkg(make_local_cfg(identity, repo_path(fixture))),
+                         eng);
+  } };
+
+  CHECK_THROWS_WITH_AS(
+      fetch("local.bin_name_bash@v1", "test_data/specs/bin_name_bash.lua"),
+      doctest::Contains("PRODUCTS key 'bash' is bash, which every POSIX bin script starts "
+                        "through PATH; declare it with script = false and run it as "
+                        "{{bash}} in spec 'local.bin_name_bash@v1'"),
+      std::runtime_error);
+  // A command product is a script unless it says otherwise.
+  CHECK_THROWS_WITH_AS(
+      fetch("local.bin_name_command@v1", "test_data/specs/bin_name_command.lua"),
+      doctest::Contains("PRODUCTS key 'lint:fix' contains a character Windows file names "
+                        "forbid in spec 'local.bin_name_command@v1'"),
+      std::runtime_error);
+}
+
 TEST_CASE("PRODUCTS table syntax") {
   SUBCASE("string value produces script=true") {
     cache c{ kNoCacheRoot };

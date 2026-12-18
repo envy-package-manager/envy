@@ -226,8 +226,10 @@ TEST_CASE("product_util_placeholders reads escapes and brace runs") {
 
 TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
   // Bin dirs are committed: a name Windows cannot hold fails on every host.
-  for (std::string_view const ok :
-       { "tool", "g++", "python3.14", "console", "com10", "lpt", "aux-tool", "nul2.x" }) {
+  std::string_view const oks[]{ "tool",     "g++",    "python3.14", "console",
+                                "com10",    "coma",   "LPTx",       "lpt",
+                                "aux-tool", "nul2.x", "envy-tool",  "bash5" };
+  for (std::string_view const ok : oks) {
     CAPTURE(ok);
     CHECK_FALSE(product_util_bin_name_error(ok));
   }
@@ -242,6 +244,17 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
            { "a*b", "a character Windows file names forbid" },
            { "a\"b", "shell-unsafe" },
            { "a\tb", "shell-unsafe" },
+           { "t\xC3\xB6l", "shell-unsafe" },  // ASCII alone: case folds as NTFS does
+           { "", "is empty" },
+           { "a.exe", "ends in '.exe', the bin-dir name of another product's Windows" },
+           { "TOOL.Bat", "ends in '.bat'" },
+           { "sub/tool", "names a path" },
+           { "/tool", "names a path" },
+           { "tool.", "ends in '.', which Windows drops" },
+           { ".", "ends in '.'" },
+           { "envy", "is the launcher's name" },
+           { "ENVY", "is the launcher's name" },
+           { ".envy-tmp-old-1.0", "reserved for envy's temp files" },
            { "con", "the Windows device 'con'" },
            { "PRN", "the Windows device 'PRN'" },
            { "Aux", "the Windows device 'Aux'" },
@@ -255,10 +268,10 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
            { "Envy.LUA", "which the upward walk takes for a manifest" },
            { "bash", "every POSIX bin script starts through PATH" },
        }) {
-    CAPTURE(name);
-    auto const err{ product_util_bin_name_error(name) };
-    REQUIRE(err);
-    CHECK(err->find(why) != std::string::npos);
+    CAPTURE(std::string_view{ name });  // a char const * captures as a pointer
+    // Each row reports on its own: an accepted name fails here, not the rows after it.
+    CHECK(product_util_bin_name_error(name).value_or("accepted").find(why) !=
+          std::string::npos);
   }
 }
 

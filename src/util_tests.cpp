@@ -543,6 +543,29 @@ TEST_CASE("util_load_file handles files with null bytes") {
   CHECK(data[7] == 'e');
 }
 
+TEST_CASE("util_temp_sibling names a temp beside its target: prefix, tag, pid, sequence") {
+  std::filesystem::path const target{ std::filesystem::path{ "bin" } / "tool.exe" };
+  std::string const pid{ std::to_string(envy::platform::get_process_id()) };
+  auto const seq_of{ [](std::filesystem::path const &p, std::string const &head) {
+    std::string const name{ p.filename().string() };
+    REQUIRE(name.starts_with(head));
+    std::string const seq{ name.substr(head.size()) };
+    CHECK_FALSE(seq.empty());
+    CHECK(std::ranges::all_of(seq, [](char c) { return c >= '0' && c <= '9'; }));
+    return seq;
+  } };
+
+  auto const a{ envy::util_temp_sibling(target, "old-") };
+  auto const b{ envy::util_temp_sibling(target, "old-") };
+  auto const plain{ envy::util_temp_sibling(target) };
+  CHECK(a.parent_path() == target.parent_path());
+  CHECK(plain.parent_path() == target.parent_path());
+  CHECK(seq_of(a, ".envy-tmp-old-" + pid + ".") !=
+        seq_of(b, ".envy-tmp-old-" + pid + "."));
+  seq_of(plain, std::string{ envy::kUtilTempPrefix } + pid + ".");  // untagged by default
+  CHECK(envy::util_temp_sibling("tool").parent_path().empty());     // beside a bare name
+}
+
 TEST_CASE("util_flatten_script_with_semicolons handles empty script") {
   CHECK(envy::util_flatten_script_with_semicolons("") == "");
 }
