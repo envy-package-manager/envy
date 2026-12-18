@@ -45,8 +45,14 @@ class StampLineTest(unittest.TestCase):
 
     def test_the_digest_is_of_the_text_not_its_newlines(self):
         self.assertEqual(slot(), slot(source=SOURCE.replace(b"\n", b"\r\n")))
+        self.assertEqual(slot(), slot(source=SOURCE.replace(b"\n", b"\r")))
         self.assertNotEqual(slot(), slot(schema="9"))
         self.assertNotEqual(slot(), slot(source=SOURCE + b"//\n"))
+
+    def test_a_schema_too_long_for_the_dos_slot_is_refused(self):
+        self.assertEqual(0x3C - 2, len(slot(schema="9" * 10)))  # the line's last fit
+        with self.assertRaisesRegex(ValueError, "does not fit the DOS header"):
+            slot(schema="9" * 11)
 
     def test_the_digest_covers_the_compile_and_link_flags(self):
         # A flag change rebuilds different bytes from the same text: a new shim.
@@ -72,6 +78,21 @@ class StampLineTest(unittest.TestCase):
                            (cut, "cut short")):
             with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
                 sps.stamp(bytes(image), slot())
+
+    def test_only_a_whole_pe32_plus_image_is_one(self):
+        self.assertIsNone(sps.pe_problem(linked()))
+        zm = b"ZM" + linked()[2:]
+        far = bytearray(linked())
+        struct.pack_into("<I", far, 0x3C, len(far))  # e_lfanew past the end
+        headless = linked()[:LFANEW + 24]  # the signature, then the file ends
+        sections = bytearray(linked())
+        struct.pack_into("<H", sections, LFANEW + 6, 64)  # a table the file can't hold
+        for image, why in ((b"", "not an MZ image"), (linked()[:0x3F], "not an MZ image"),
+                           (zm, "not an MZ image"), (far, "no PE header"),
+                           (headless, "no PE header"), (sections, "section table cut short"),
+                           (linked()[:-1], "section data cut short")):
+            with self.subTest(why=why, size=len(image)):
+                self.assertEqual(why, sps.pe_problem(bytes(image)))
 
 
 class ModesTest(unittest.TestCase):
@@ -118,7 +139,9 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(1, r.returncode)
         self.assertIn(f"{1024 + CODE} bytes, more than the committed copy's {512 + CODE}",
                       r.stderr)
-        self.assertIn(f"copy {self.built} over {self.committed}", r.stderr)
+        self.assertIn(f"Shrink it, or accept the growth: copy {self.built} over "
+                      f"{self.committed}", r.stderr)
+        self.assertNotIn("is not the shim of", r.stderr)
         self.assertEqual(1024 + CODE, self.built.stat().st_size)
         self.assertFalse(self.out.exists())
 
@@ -130,10 +153,41 @@ class ModesTest(unittest.TestCase):
                 r = self.stamp(linked())
                 self.assertEqual(1, r.returncode)
                 self.assertIn("is not the shim of product_shim.c", r.stderr)
-                self.assertIn(f"Update it: copy {self.built}", r.stderr)
+                self.assertIn(f"Update it: copy {self.built} over {self.committed}", r.stderr)
+                self.assertNotIn("more than the committed copy's", r.stderr)
+                self.assertEqual(sps.stamp(linked(), slot()), self.built.read_bytes())
+                self.assertFalse(self.out.exists())
                 r = self.run_mode("check", self.out)
                 self.assertEqual(1, r.returncode)
                 self.assertIn("Build envy with x64 MSVC", r.stderr)
+
+    def test_a_stale_committed_copy_the_build_outgrows_names_both(self):
+        self.commit(linked(512 + CODE), schema="7")
+        r = self.stamp(linked(1024 + CODE))
+        self.assertEqual(1, r.returncode)
+        self.assertIn("is not the shim of product_shim.c", r.stderr)
+        self.assertIn("more than the committed copy's", r.stderr)
+        self.assertIn("Shrink it, or accept the growth", r.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_a_link_that_is_no_pe_fails_before_anything_is_written(self):
+        self.commit(linked())
+        r = self.stamp(b"MZ but nothing more")
+        self.assertEqual(1, r.returncode)
+        self.assertIn(f"stamp_product_shim: {self.tmp / 'linked.exe'}: not an MZ image",
+                      r.stderr)
+        self.assertFalse(self.built.exists())
+        self.assertFalse(self.out.exists())
+
+    def test_each_mode_takes_its_own_paths(self):
+        self.commit(linked())
+        for mode, paths in (("check", (self.built, self.out)), ("stamp", (self.out,))):
+            with self.subTest(mode=mode):
+                r = self.run_mode(mode, *paths)
+                self.assertEqual(2, r.returncode)
+                self.assertIn("stamp takes <linked.exe> <built.exe> <out.exe>; check takes "
+                              "<out.exe>", r.stderr)
+                self.assertFalse(self.out.exists())
 
     def test_check_passes_only_the_current_committed_copy_through(self):
         self.commit(linked())
