@@ -423,7 +423,7 @@ class git_tree : unmovable {
 
     // core.symlinks is pinned (init_repo), so a host that cannot make links would fail
     // partway with a message naming neither cause nor fix; refuse before writing any.
-    std::filesystem::path const workdir{ git_repository_workdir(job.repo.get()) };
+    auto const workdir{ util_path_from_utf8(git_repository_workdir(job.repo.get())) };
     if (auto const why{ platform::symlinks_refused(workdir) };
         why != platform::symlink_refusal::NONE) {
       if (auto const link{ first_link(commit.get()) }; !link.empty()) {
@@ -458,12 +458,12 @@ class git_tree : unmovable {
       throw_git_error({ "fetch_git: cannot read the index of ", job.url, ": " });
     }
     index_ptr const index{ raw, git_index_free };
-    std::filesystem::path const workdir{ git_repository_workdir(job.repo.get()) };
+    auto const workdir{ util_path_from_utf8(git_repository_workdir(job.repo.get())) };
     std::lock_guard const lock{ mutex_ };
     for (std::size_t i{ 0 }, n{ git_index_entrycount(index.get()) }; i < n; ++i) {
       if (git_index_entry const *e{ git_index_get_byindex(index.get(), i) };
           e->mode == static_cast<std::uint32_t>(GIT_FILEMODE_LINK)) {
-        links_.push_back(workdir / e->path);
+        links_.push_back(workdir / util_path_from_utf8(e->path));  // libgit2 speaks UTF-8
       }
     }
   }
