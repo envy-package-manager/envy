@@ -123,8 +123,7 @@ class TestDepotImportAtomic(EnvyTestCase):
         self.assertEqual(["built.txt", "file1.txt"], self.pkg_listing())
 
 
-@unittest.skipUnless(os.name == "nt", "a file held against deletion needs Windows share modes")
-class TestFetchOnlyImportOverAHeldFetch(EnvyTestCase):
+class _FetchOnlyImport(EnvyTestCase):
     IDENTITY = "local.depot_fetch_only@v1"
 
     def write_fetch_spec(self, build_fails: bool) -> Path:
@@ -145,9 +144,9 @@ class TestFetchOnlyImportOverAHeldFetch(EnvyTestCase):
         )
         return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
 
-    def test_a_clear_that_fails_partway_never_leaves_fetch_marked_complete(self):
-        """A delete stops at the first held file, so fetch/ loses what sorts before it; its
-        envy-complete must go first, or the next install builds from what is left."""
+    def fetch_kept_and_archive(self) -> tuple[Path, Path]:
+        """fetch/ as a failed build keeps it -- a.txt, b.txt and envy-complete, for the next
+        attempt -- and a fetch-only archive of a.txt and b.txt under the exported name."""
         manifest = self.write_fetch_spec(build_fails=False)
         run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
@@ -157,12 +156,10 @@ class TestFetchOnlyImportOverAHeldFetch(EnvyTestCase):
         _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
         test_config.rmtree(self.cache_root / "packages")
 
-        # A failed build keeps fetch/ and its marker for the next attempt.
-        manifest = self.write_fetch_spec(build_fails=True)
-        run = self.install(manifest)
+        run = self.install(self.write_fetch_spec(build_fails=True))
         self.assertNotEqual(0, run.returncode, run.stderr)
         fetch = self.pkg_entries(self.IDENTITY)[0] / "fetch"
-        self.assertTrue((fetch / "envy-complete").exists(), list(fetch.iterdir()))
+        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
 
         archive = self.make_temp_dir("depot") / exported.name
         buf = io.BytesIO()
@@ -170,17 +167,58 @@ class TestFetchOnlyImportOverAHeldFetch(EnvyTestCase):
             for name in ("a.txt", "b.txt"):
                 _tar_add(tar, f"fetch/{name}", f"{name}\n".encode())
         archive.write_bytes(buf.getvalue())  # plain tar: extraction sniffs the format
+        return fetch, archive
+
+    @staticmethod
+    def listing(directory: Path) -> list[str]:
+        return sorted(p.name for p in directory.iterdir())
+
+    def assert_builds_from(self, names: list[str]) -> None:
+        run = self.install(self.write_fetch_spec(build_fails=False))
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
+        self.assertEqual(names, self.listing(pkg))
+
+
+class TestFetchOnlyImport(_FetchOnlyImport):
+    def test_a_fetch_only_import_replaces_fetch_whole_never_merging(self):
+        """fetch/ becomes the archive's tree: what an earlier attempt left there goes."""
+        fetch, archive = self.fetch_kept_and_archive()
+        (fetch / "stale.txt").write_text("an earlier attempt's\n", encoding="utf-8")
+
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("fetch-only import", run.stdout)
+        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assertFalse((fetch.parent / "work").exists())
+        self.assert_builds_from(["a.txt", "b.txt"])
+
+
+@unittest.skipUnless(os.name == "nt", "a file held against deletion needs Windows share modes")
+class TestFetchOnlyImportOverAHeldFetch(_FetchOnlyImport):
+    def test_a_clear_that_fails_partway_never_leaves_fetch_marked_complete(self):
+        """A delete stops at the first held file, so fetch/ loses what sorts before it; its
+        envy-complete must go first, or the next install builds from what is left."""
+        fetch, archive = self.fetch_kept_and_archive()
 
         with open(fetch / "b.txt", "rb"):  # Python's open shares read and write, not delete
             run = self.run_envy("import", archive)
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn("cannot clear", run.stderr)
         self.assertFalse((fetch / "envy-complete").exists(), list(fetch.iterdir()))
+        self.assert_builds_from(["a.txt", "b.txt"])
 
-        run = self.install(self.write_fetch_spec(build_fails=False))
-        self.assertEqual(0, run.returncode, run.stderr)
-        pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
-        self.assertEqual(["a.txt", "b.txt"], sorted(p.name for p in pkg.iterdir()))
+    def test_a_held_marker_stops_the_import_before_fetch_is_touched(self):
+        """An envy-complete that will not go leaves fetch/ as it was, marker and all: still
+        whole, so still complete."""
+        fetch, archive = self.fetch_kept_and_archive()
+
+        with open(fetch / "envy-complete", "rb"):
+            run = self.run_envy("import", archive)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("import: cannot invalidate", run.stderr)
+        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assert_builds_from(["a.txt", "b.txt"])
 
 
 @unittest.skipIf(shutil.which("git") is None, "git binary not available")
