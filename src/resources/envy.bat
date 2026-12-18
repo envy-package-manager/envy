@@ -5,7 +5,8 @@ setlocal EnableDelayedExpansion
 REM A product shim earlier on PATH than a command this script runs starts this script again,
 REM ahead of envy; `endlocal` drops the flag before envy runs. The flag names this script:
 REM another project's launcher, started by its own product, runs. System32's own by path: a
-REM product named curl is bin\curl.exe, and an activated shell puts the bin dir first.
+REM product named curl is bin\curl.exe, and an activated shell puts the bin dir first; a
+REM bare name also searches the caller's directory.
 if /i "!ENVY_LAUNCHING!"=="%~f0" (
     echo ERROR: envy.bat started itself: a product shadows a command it runs on PATH >&2
     exit /b 1
@@ -14,6 +15,7 @@ set "ENVY_LAUNCHING=%~f0"
 set "ENVY_CURL=%SystemRoot%\System32\curl.exe"
 set "ENVY_TAR=%SystemRoot%\System32\tar.exe"
 set "ENVY_CERTUTIL=%SystemRoot%\System32\certutil.exe"
+set "ENVY_POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
 set "ENVY_DEFAULT_MIRROR=@@DOWNLOAD_URL@@"
 set "ENVY_LATEST_URL=@@LATEST_URL@@"
@@ -231,7 +233,7 @@ if defined ENVY_TAG set "ENVY_VERSION=!ENVY_TAG!"
 if defined ENVY_TAG if "!ENVY_TAG:~0,1!"=="v" set "ENVY_VERSION=!ENVY_TAG:~1!"
 REM PowerShell fallback: AllowAutoRedirect defaults on, so ResponseUri ends the chain.
 if "!ENVY_VERSION!"=="" (
-    for /f "tokens=*" %%u in ('powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul') do set "ENVY_VERSION=%%u"
+    for /f "tokens=*" %%u in ('^""!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul^"') do set "ENVY_VERSION=%%u"
 )
 set "ENVY_VERSION_SRC=!ENVY_LATEST_URL!"
 call :check_version
@@ -297,7 +299,7 @@ goto :dl_done
 :dl_http
 if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_URL!" -o "!ENVY_TEMP_ZIP!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
 )
 
 :dl_done
@@ -315,7 +317,7 @@ if defined ENVY_MIRROR_IS_S3 (
 ) else (
     if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_SUMS_URL!" -o "!ENVY_SUMS_FILE!" && set "ENVY_OK=1")
     if not defined ENVY_OK (
-        powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
+        "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
     )
 )
 if not defined ENVY_OK (echo ERROR: Failed to download !ENVY_SUMS_URL! >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
@@ -357,7 +359,7 @@ REM Extract: prefer System32's tar.exe (bsdtar reads zip), fall back to Expand-A
 set "ENVY_OK="
 if exist "!ENVY_TAR!" ("!ENVY_TAR!" -xf "!ENVY_TEMP_ZIP!" -C "!ENVY_TEMP_DIR!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
 )
 if not defined ENVY_OK (echo ERROR: Failed to extract envy >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
 del "!ENVY_TEMP_ZIP!" 2>nul
@@ -543,7 +545,7 @@ if defined ENVY_HASH_OUT set "ENVY_HASH_OUT=!ENVY_HASH_OUT: =!"
 call :sha256_len_ok
 if not defined ENVY_HASH_OUT (
     set "ENVY_SAFE_HASH_FILE=!ENVY_HASH_FILE:'=''!"
-    for /f "usebackq tokens=*" %%h in (`powershell -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul`) do set "ENVY_HASH_OUT=%%h"
+    for /f "usebackq tokens=*" %%h in (`^""!ENVY_POWERSHELL!" -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul^"`) do set "ENVY_HASH_OUT=%%h"
     call :sha256_len_ok
 )
 exit /b 0

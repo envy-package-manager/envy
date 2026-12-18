@@ -12,6 +12,7 @@ import io
 import json
 import os
 import platform as plat
+import re
 import shutil
 import socketserver
 import stat
@@ -173,6 +174,7 @@ class EnvyServer:
         self.thread: threading.Thread | None = None
         self.port: int = 0
         self.request_paths: list[str] = []
+        self.request_agents: list[str] = []
 
         # Pre-create tar.gz archive for Unix
         tar_buffer = io.BytesIO()
@@ -227,6 +229,7 @@ class EnvyServer:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 parent.request_paths.append(self.path)
+                parent.request_agents.append(self.headers.get("User-Agent", ""))
                 if self.path == "/latest":
                     if parent.latest_body is None:
                         self.send_response(404)
@@ -769,21 +772,16 @@ class BootstrapIntegrationTest(EnvyTestCase):
         Machine policy (WDAC/AppLocker constrained-language mode, disabled module
         autoloading, a tampered PSModulePath) can block the Microsoft.PowerShell.Archive
         script module that `Expand-Archive` lives in, while compiled binaries still run.
-        The bootstrap prefers native curl.exe/tar.exe; PowerShell is only a fallback.
-        Shadow `powershell`/`pwsh` with always-failing stubs earlier in PATH (a tripwire:
-        any PowerShell use in the happy path would fail the operation) and assert the
-        bootstrap still downloads, extracts, and execs. curl.exe and tar.exe come from
-        System32 by path: product shims of those names, first on PATH in an activated
-        shell, would start this launcher again.
+        The bootstrap prefers native curl.exe/tar.exe; PowerShell is only a fallback,
+        run from System32 by path like them, so no PATH entry can stand in for it: every
+        request coming from curl is the tripwire. curl.exe and tar.exe come from System32
+        by path: product shims of those names, first on PATH in an activated shell, would
+        start this launcher again.
         """
         bootstrap = self._setup_test_project("simple.lua")
 
         sabotage = self._temp_dir / "sabotage"
         sabotage.mkdir()
-        for name in ("powershell.bat", "pwsh.bat"):
-            (sabotage / name).write_text(
-                "@echo PowerShell blocked by policy (test) 1>&2\r\n@exit /b 1\r\n"
-            )
         for name in ("curl.exe", "tar.exe"):
             shutil.copy(test_config.product_shim(), sabotage / name)
         scrubbed_path = f"{sabotage}{os.pathsep}{os.environ.get('PATH', '')}"
@@ -799,6 +797,11 @@ class BootstrapIntegrationTest(EnvyTestCase):
             any(p.endswith(".zip") for p in self._server.request_paths),
             f"expected a .zip download request, got: {self._server.request_paths}",
         )
+        self._assert_only_curl_asked()
+
+    def _assert_only_curl_asked(self) -> None:
+        agents = self._server.request_agents
+        self.assertTrue(agents and all(a.startswith("curl/") for a in agents), agents)
 
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
     def test_a_launcher_started_by_its_own_launch_refuses(self) -> None:
@@ -823,15 +826,11 @@ class BootstrapIntegrationTest(EnvyTestCase):
     def test_products_named_like_the_launchers_tools_never_run_for_it(self) -> None:
         """An activated shell puts the bin dir first on PATH, where products named curl, tar
         or certutil are shims of this very launcher. envy.bat runs System32's own: a cold,
-        attested launch with PowerShell blocked still runs envy, and never itself."""
+        attested launch runs envy, and never itself, with curl asking for everything."""
         bootstrap = self._setup_attested_project(self._server.sums_pin)
-        blocked = self._temp_dir / "blocked"
-        blocked.mkdir()
-        for name in ("powershell.bat", "pwsh.bat"):
-            (blocked / name).write_bytes(b"@echo PowerShell blocked (test) 1>&2\r\n@exit /b 1\r\n")
-        for name in ("curl.exe", "tar.exe", "certutil.exe"):
+        for name in ("curl.exe", "tar.exe", "certutil.exe", "powershell.exe"):
             shutil.copy(test_config.product_shim(), bootstrap.parent / name)
-        path = os.pathsep.join((str(bootstrap.parent), str(blocked), os.environ["PATH"]))
+        path = os.pathsep.join((str(bootstrap.parent), os.environ["PATH"]))
 
         result = self._run_bootstrap(bootstrap, ["version"], env_overrides={"PATH": path})
 
@@ -839,6 +838,36 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertNotIn("started itself", result.stderr)
         self.assertIn("envy version", result.stderr)
         self.assertTrue(any(p.endswith("SHA256SUMS") for p in self._server.request_paths))
+        self._assert_only_curl_asked()
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's PowerShell fallback")
+    def test_the_powershell_fallbacks_run_system32s(self) -> None:
+        """curl failing, envy.bat falls back to PowerShell -- System32's, never a namesake
+        ahead on PATH or in the caller's directory -- to resolve the latest version (an
+        unpinned project) and to download."""
+        fake = self._temp_dir / "fake"
+        fake.mkdir()
+        ran = self._temp_dir / "namesake-ran"
+        for name in ("powershell.bat", "powershell.cmd"):  # an .exe would have to be one
+            (fake / name).write_bytes(f'@echo x>"{ran}"\r\n@exit /b 1\r\n'.encode())
+        path = os.pathsep.join((str(fake), os.environ["PATH"]))
+        for manifest in ("simple.lua", "missing_version.lua"):
+            with self.subTest(manifest=manifest):
+                bootstrap = self._setup_test_project(manifest, fallback_version="9.9.9")
+                result = self._run_bootstrap(
+                    bootstrap, ["version"], cwd=fake,
+                    env_overrides={"PATH": path, "ENVY_MIRROR": "http://127.0.0.1:1/none"})
+                shutil.rmtree(bootstrap.parent.parent)
+                namesake_ran = ran.exists()
+                ran.unlink(missing_ok=True)
+                self.assertNotEqual(0, result.returncode, result.stderr)
+                self.assertFalse(namesake_ran, "a namesake powershell ran")
+
+    def test_envy_bat_names_powershell_by_path_alone(self) -> None:
+        """The fallbacks this host can't force -- sums, extract, hash -- read the same."""
+        text = self._bootstrap_windows.read_text(encoding="utf-8")
+        bare = re.findall(r"(?im)^(?!\s*rem\b).*?(?<![\\\w])powershell(?:\.exe)?\s+-", text)
+        self.assertEqual([], bare)
 
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's :private_dir")
     def test_a_temp_that_takes_no_directory_fails_the_download_plainly(self) -> None:
