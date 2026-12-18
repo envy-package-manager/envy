@@ -4,6 +4,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 namespace envy {
 
@@ -62,6 +63,65 @@ TEST_CASE("run_chain values nested past a few levels count as absent") {
     CHECK_FALSE(run_chain_installing(raw, kA));
     CHECK(run_chain_running(run_chain_with_running(raw, kA, "x"), kA, "x"));
   }
+}
+
+TEST_CASE("run_chain values nest eight levels, no more") {
+  auto const nested{ [](int n) { return std::string(n, '[') + std::string(n, ']'); } };
+  CHECK(run_chain_parse(nested(8)));
+  CHECK_FALSE(run_chain_parse(nested(9)));
+  CHECK(run_chain_parse("{\"a\":{\"b\":[[[[[[]]]]]]}}"));
+  CHECK_FALSE(run_chain_parse("{\"a\":{\"b\":[[[[[[[]]]]]]]}}"));
+}
+
+TEST_CASE("run_chain keys round trip, brackets and quotes in their strings uncounted") {
+  // A manifest path may hold `[`, `{`, `"` or `\`, and any Unicode: none is nesting.
+  for (std::string const key : { "/p/[[[[[[[[[[/envy.lua",
+                                 "C:\\p\\{{{{{{{{{{\\envy.lua",
+                                 "/p/a\\\"[[[[[[[[[[/envy.lua",
+                                 "/p/\"q\"{{{{{{{{{{/envy.lua",
+                                 "/p/h\xC3\xA9llo w\xC3\xB6rld \xE2\x82\xAC/envy.lua" }) {
+    CAPTURE(key);
+    auto const got{ run_chain_installed(
+        run_chain_with_installed("", key, "d", queries({ "q" })),
+        key,
+        "d") };
+    REQUIRE(got);
+    CHECK(got->queries == std::vector<std::string>{ "q" });
+    CHECK(run_chain_running(run_chain_with_running("", key, "fmt"), key, "fmt"));
+    CHECK(run_chain_installing(run_chain_with_installing("", key), key));
+  }
+}
+
+TEST_CASE("run_chain_with_installed replaces the manifest's pass, and junk") {
+  std::string const one{ run_chain_with_installed("", kA, "d1", all()) };
+  std::string const again{ run_chain_with_installed(one, kA, "d2", queries({ "x" })) };
+  CHECK_FALSE(run_chain_installed(again, kA, "d1"));
+  REQUIRE(run_chain_installed(again, kA, "d2"));
+  CHECK_FALSE(run_chain_installed(again, kA, "d2")->all);
+  for (std::string const junk : { "[]", "{", "\"s\"", "[1]", "{\"/p/a/envy.lua\":1}" }) {
+    CAPTURE(junk);
+    CHECK(run_chain_installed(run_chain_with_installed(junk, kA, "d", all()), kA, "d"));
+  }
+}
+
+TEST_CASE("run_chain_installed: false installs nothing; queries keep their strings") {
+  std::string const none{ "{\"/p/a/envy.lua\":{\"digest\":\"d\",\"installed\":false}}" };
+  REQUIRE(run_chain_installed(none, kA, "d"));
+  CHECK_FALSE(run_marker_covers(run_chain_installed(none, kA, "d"), queries({ "a" })));
+  std::string const mixed{
+    "{\"/p/a/envy.lua\":{\"digest\":\"d\",\"installed\":[\"a\",1,null,\"b\"]}}"
+  };
+  REQUIRE(run_chain_installed(mixed, kA, "d"));
+  CHECK(run_chain_installed(mixed, kA, "d")->queries ==
+        std::vector<std::string>{ "a", "b" });
+}
+
+TEST_CASE("run_chain_with_running replaces a junk entry and keeps the others") {
+  std::string const junk{ "{\"/p/a/envy.lua\":1,\"/p/b/envy.lua\":[\"lint\"]}" };
+  CHECK_FALSE(run_chain_running(junk, kA, "fmt"));
+  std::string const fixed{ run_chain_with_running(junk, kA, "fmt") };
+  CHECK(run_chain_running(fixed, kA, "fmt"));
+  CHECK(run_chain_running(fixed, kB, "lint"));
 }
 
 TEST_CASE("run_marker_covers: all covers anything; queries cover their subsets") {
