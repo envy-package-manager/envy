@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import http.server
 import io
+import json
 import os
 import platform as plat
 import shutil
@@ -604,8 +605,10 @@ class BootstrapIntegrationTest(EnvyTestCase):
         for name in drop_env:
             env.pop(name, None)
 
-        if sys.platform == "win32":
-            cmd = ["cmd.exe", "/c", str(bootstrap_script), *args]
+        # A product shim runs as itself: cmd would read its args as cmd syntax. /s keeps
+        # the script's path quoted, `&` or `^` in it included.
+        if sys.platform == "win32" and bootstrap_script.suffix != ".exe":
+            cmd = f'cmd.exe /s /c ""{bootstrap_script}" {subprocess.list2cmdline(args)}"'
         else:
             cmd = [str(bootstrap_script), *args]
 
@@ -659,6 +662,41 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 self.assertEqual(7, result.returncode, result.stderr)
                 self.assertEqual("[a b][][--]", result.stdout)
                 self.assertEqual(call == "downloads", "Downloading envy" in result.stderr)
+                self.assertEqual(1, len(self._archive_requests()))
+
+    @unittest.skipUnless(sys.platform == "win32", "the Windows product shim")
+    def test_a_product_shims_first_call_downloads_envy(self) -> None:
+        """A fresh clone's first tool call through its shim: the download's install pass
+        inherits the shim's variables and must leave the run to the installed envy."""
+        project = self._setup_test_project("simple.lua").parent.parent
+        tool, runs = self._temp_dir / "tool.py", self._temp_dir / "runs"
+        tool.write_text(f"import json, sys\nopen({str(runs)!r}, 'a').write('x')\n"
+                        "print(json.dumps(sys.argv[1:]))\nsys.exit(7)\n")
+        py, script = Path(sys.executable).as_posix(), tool.as_posix()
+        self._write_verbatim(
+            project / "t.lua",
+            'IDENTITY = "local.t@r1"\nUSER_MANAGED = true\n'
+            f'PRODUCTS = {{ tool = {{ command = {{ "{py}", "{script}" }} }} }}\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        self._write_verbatim(  # the served binary's own version, which it self-deploys as
+            project / "envy.lua",
+            f'-- @envy version "{test_config.get_envy_version()}"\n-- @envy bin "tools"\n'
+            'PACKAGES = { { spec = "local.t@r1", source = "t.lua" } }\n',
+        )
+        shim = project / "tools" / "tool.exe"
+        shutil.copy(test_config.product_shim(), shim)
+        args = ["a b", "", "--", "a&b", "%PATH%"]
+
+        for n, call in enumerate(("downloads", "cached"), 1):
+            with self.subTest(call=call):
+                result = self._run_bootstrap(shim, args)
+                self.assertEqual(7, result.returncode, result.stderr)
+                self.assertEqual(args, json.loads(result.stdout))
+                self.assertEqual("x" * n, runs.read_text(), "the tool ran in the install pass")
+                self.assertEqual(call == "downloads", "Downloading envy" in result.stderr)
+                self.assertNotIn("WARNING", result.stderr)
                 self.assertEqual(1, len(self._archive_requests()))
 
     # A loadable project: the anchor tests below run a real subcommand, so the manifest has
@@ -766,15 +804,55 @@ class BootstrapIntegrationTest(EnvyTestCase):
     def test_a_launcher_started_by_its_own_launch_refuses(self) -> None:
         """A product shim shadowing a command envy.bat runs starts envy.bat again before
         envy: the inner one stops rather than download, and so recurse, without end. The
-        flag names the script, in any case."""
+        flag names the script, in any case, and its path's cmd syntax is no syntax."""
         bootstrap = self._setup_test_project("simple.lua")
-        itself = str(bootstrap).upper()
+        caret = self._temp_dir / "R&D ^x" / "tools" / "envy.bat"
+        caret.parent.mkdir(parents=True)
+        shutil.copy(bootstrap.parent.parent / "envy.lua", caret.parent.parent)
+        shutil.copy(bootstrap, caret)
+        for launcher in (bootstrap, caret):
+            with self.subTest(launcher=launcher):
+                result = self._run_bootstrap(
+                    launcher, ["version"], env_overrides={"ENVY_LAUNCHING": str(launcher).upper()}
+                )
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("envy.bat started itself", result.stderr)
+                self.assertEqual([], self._server.request_paths)
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's System32 tools")
+    def test_products_named_like_the_launchers_tools_never_run_for_it(self) -> None:
+        """An activated shell puts the bin dir first on PATH, where products named curl, tar
+        or certutil are shims of this very launcher. envy.bat runs System32's own: a cold,
+        attested launch with PowerShell blocked still runs envy, and never itself."""
+        bootstrap = self._setup_attested_project(self._server.sums_pin)
+        blocked = self._temp_dir / "blocked"
+        blocked.mkdir()
+        for name in ("powershell.bat", "pwsh.bat"):
+            (blocked / name).write_bytes(b"@echo PowerShell blocked (test) 1>&2\r\n@exit /b 1\r\n")
+        for name in ("curl.exe", "tar.exe", "certutil.exe"):
+            shutil.copy(test_config.product_shim(), bootstrap.parent / name)
+        path = os.pathsep.join((str(bootstrap.parent), str(blocked), os.environ["PATH"]))
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides={"PATH": path})
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertNotIn("started itself", result.stderr)
+        self.assertIn("envy version", result.stderr)
+        self.assertTrue(any(p.endswith("SHA256SUMS") for p in self._server.request_paths))
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's :private_dir")
+    def test_a_temp_that_takes_no_directory_fails_the_download_plainly(self) -> None:
+        """Every name free, every mkdir refused: three tries, then a plain error."""
+        bootstrap = self._setup_test_project("simple.lua")
+        blocker = self._temp_dir / "a-file"
+        blocker.write_bytes(b"")
+        tmp = blocker / "tmp"  # under a file: nothing exists there, and nothing can
         result = self._run_bootstrap(
-            bootstrap, ["version"], env_overrides={"ENVY_LAUNCHING": itself}
+            bootstrap, ["version"], env_overrides=dict.fromkeys(("TEMP", "TMP"), str(tmp))
         )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("envy.bat started itself", result.stderr)
-        self.assertEqual([], self._server.request_paths)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(f"ERROR: Could not create a temp directory under {tmp}", result.stderr)
+        self.assertEqual([], self._archive_requests())
 
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
     def test_another_projects_launcher_runs_under_this_ones_launch(self) -> None:
