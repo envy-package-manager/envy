@@ -635,6 +635,21 @@ class TestBinDirNames(EnvyTestCase):
         self.assertNotEqual(0, r.returncode)
         self.assertIn("is a directory, but that name is a product's", r.stderr)
 
+    def test_a_new_shim_names_the_hand_written_wrapper_it_shadows(self):
+        # PATHEXT runs tool.exe before tool.bat or tool.cmd: a wrapper that ran stops, so
+        # the install that writes tool.exe says so.
+        self.bin.mkdir()
+        mine = b"@echo mine\r\n"
+        for name in ("tool.bat", "tool.cmd"):
+            (self.bin / name).write_bytes(mine)
+        r = self.sync()
+        self.assertEqual(0, r.returncode, r.stderr)
+        for name in ("tool.bat", "tool.cmd"):
+            self.assertEqual(mine, (self.bin / name).read_bytes())
+            self.assertIn(f"{self.bin / name} no longer runs: tool.exe runs first; give "
+                          'its work to COMMANDS["tool"]', r.stderr)
+        self.assertNotIn("no longer runs", self.sync().stderr)  # said as tool.exe appears
+
     def test_the_pre_shim_bat_is_pruned(self):
         self.bin.mkdir()
         legacy = self.bin / "tool.bat"

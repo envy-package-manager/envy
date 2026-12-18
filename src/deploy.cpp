@@ -137,6 +137,20 @@ script_write write_product_file(fs::path const &path,
     tui::warn("deploy: replaced %s, which envy did not write: the name is a product's",
               path.string().c_str());
   }
+  // PATHEXT puts a new <name>.exe ahead of a hand-written <name>.bat or .cmd beside it.
+  if (platform == platform_id::WINDOWS && done == script_write::CREATED) {
+    for (char const *const ext : { ".bat", ".cmd" }) {
+      fs::path const own{ fs::path{ path }.replace_extension(ext) };
+      if (fs::is_regular_file(own, ec) && !bootstrap_is_envy_managed(own)) {
+        tui::warn(
+            "deploy: %s no longer runs: %s runs first; give its work to "
+            "COMMANDS[\"%s\"]",
+            own.string().c_str(),
+            path.filename().string().c_str(),
+            path.stem().string().c_str());
+      }
+    }
+  }
   return done;
 }
 
