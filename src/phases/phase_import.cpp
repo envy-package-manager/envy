@@ -48,8 +48,13 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   try {
     tui_actions::extract_tracked(archive, staging, {}, section, identity, name);
 
-    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it.
+    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. The
+    // marker goes first: a clear stops at a held file, and a fetch/ it half-emptied must
+    // not still read as complete to the next install.
     auto const take{ [&](fs::path const &from, fs::path const &to) {
+      if (std::error_code ec; !fs::remove(to / "envy-complete", ec) && ec) {
+        throw fs::filesystem_error("import: cannot invalidate", to, ec);
+      }
       if (auto const ec{ tree_remove_insisting(to) }) {
         throw fs::filesystem_error("import: cannot clear", to, ec);
       }

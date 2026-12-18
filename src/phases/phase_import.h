@@ -19,7 +19,8 @@ enum class depot_import { PKG, FETCH, NOTHING };
 
 // Extracts a depot archive into `lock`'s entry whole or not at all: into work/import/,
 // then its pkg/ or fetch/ renamed over the entry's. Throws on any failure, leaving no
-// work/import/ and nothing of the archive in pkg/ or fetch/, both of which still exist.
+// work/import/ and nothing of the archive in pkg/ or fetch/, both of which still exist;
+// a fetch/ it began to clear is no longer marked complete.
 depot_import depot_import_archive(std::filesystem::path const &archive,
                                   cache::scoped_entry_lock const &lock,
                                   tui::section_handle section,

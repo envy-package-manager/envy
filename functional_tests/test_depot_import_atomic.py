@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import shutil
 import tarfile
 import unittest
@@ -119,6 +120,66 @@ class TestDepotImportAtomic(EnvyTestCase):
         run = self.install(self.manifest)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual(["built.txt", "file1.txt"], self.pkg_listing())
+
+
+@unittest.skipUnless(os.name == "nt", "a file held against deletion needs Windows share modes")
+class TestFetchOnlyImportOverAHeldFetch(EnvyTestCase):
+    IDENTITY = "local.depot_fetch_only@v1"
+
+    def write_fetch_spec(self, build_fails: bool) -> Path:
+        """FETCHes a.txt and b.txt; the spec text is not in the key, so both forms share
+        one entry."""
+        sources = []
+        for name in ("a.txt", "b.txt"):
+            path = self.work / name
+            path.write_bytes(f"{name}\n".encode())
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            sources.append(f'{{ source = "{self.lua_path(path)}", sha256 = "{digest}" }}')
+        spec = self.write_spec(
+            "fetchonly.lua",
+            f'IDENTITY = "{self.IDENTITY}"\n'
+            "EXPORTABLE = true\n"
+            f"FETCH = {{ {', '.join(sources)} }}\n"
+            + ('BUILD = function() error("forced build failure") end\n' if build_fails else ""),
+        )
+        return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+
+    def test_a_clear_that_fails_partway_never_leaves_fetch_marked_complete(self):
+        """A delete stops at the first held file, so fetch/ loses what sorts before it; its
+        envy-complete must go first, or the next install builds from what is left."""
+        manifest = self.write_fetch_spec(build_fails=False)
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
+        test_config.rmtree(self.cache_root / "packages")
+
+        # A failed build keeps fetch/ and its marker for the next attempt.
+        manifest = self.write_fetch_spec(build_fails=True)
+        run = self.install(manifest)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        fetch = self.pkg_entries(self.IDENTITY)[0] / "fetch"
+        self.assertTrue((fetch / "envy-complete").exists(), list(fetch.iterdir()))
+
+        archive = self.make_temp_dir("depot") / exported.name
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name in ("a.txt", "b.txt"):
+                _tar_add(tar, f"fetch/{name}", f"{name}\n".encode())
+        archive.write_bytes(buf.getvalue())  # plain tar: extraction sniffs the format
+
+        with open(fetch / "b.txt", "rb"):  # Python's open shares read and write, not delete
+            run = self.run_envy("import", archive)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("cannot clear", run.stderr)
+        self.assertFalse((fetch / "envy-complete").exists(), list(fetch.iterdir()))
+
+        run = self.install(self.write_fetch_spec(build_fails=False))
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
+        self.assertEqual(["a.txt", "b.txt"], sorted(p.name for p in pkg.iterdir()))
 
 
 @unittest.skipIf(shutil.which("git") is None, "git binary not available")
