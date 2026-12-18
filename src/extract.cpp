@@ -403,6 +403,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   archive_entry *entry{ nullptr };
   entry_parents parents{ destination };
   std::vector<std::filesystem::path> links;  // typed once all land; a target may follow
+  std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
   glob_match_flags own_matched;
@@ -473,16 +474,22 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       continue;  // Not selected: leave it compressed, never touch the disk.
     }
 
-    // Asked before libarchive tries, whose own failure names neither cause nor fix.
-    if (archive_entry_filetype(entry) == AE_IFLNK && !platform::symlinks_available()) {
-      char const *target{ archive_entry_symlink(entry) };
-      platform::throw_symlink_unavailable(
-          tui::log_ctx(),
-          std::string{ entry_path } + " -> " + (target ? target : ""));
-    }
-
     std::filesystem::path const full_path{ destination / entry_path };
     parents.create(entry_path);
+
+    // Asked before libarchive tries, whose own failure names neither cause nor fix; once
+    // per archive, which lands on one volume.
+    if (archive_entry_filetype(entry) == AE_IFLNK) {
+      if (!refusal) { refusal = platform::symlinks_refused(destination); }
+      if (*refusal != platform::symlink_refusal::NONE) {
+        char const *target{ archive_entry_symlink(entry) };
+        platform::throw_symlink_unavailable(
+            tui::log_ctx(),
+            std::string{ entry_path } + " -> " + (target ? target : ""),
+            *refusal,
+            destination);
+      }
+    }
     // May replace a directory checked before; a hard link may be one to a symlink.
     if (archive_entry_filetype(entry) == AE_IFLNK || archive_entry_hardlink(entry)) {
       parents.link_landed();

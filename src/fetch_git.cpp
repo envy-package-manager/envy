@@ -423,11 +423,15 @@ class git_tree : unmovable {
 
     // core.symlinks is pinned (init_repo), so a host that cannot make links would fail
     // partway with a message naming neither cause nor fix; refuse before writing any.
-    if (!platform::symlinks_available()) {
+    std::filesystem::path const workdir{ git_repository_workdir(job.repo.get()) };
+    if (auto const why{ platform::symlinks_refused(workdir) };
+        why != platform::symlink_refusal::NONE) {
       if (auto const link{ first_link(commit.get()) }; !link.empty()) {
         platform::throw_symlink_unavailable(
             trace_spec,
-            job.path.empty() ? link : job.path + "/" + link);
+            job.path.empty() ? link : job.path + "/" + link,
+            why,
+            workdir);
       }
     }
 

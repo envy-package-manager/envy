@@ -190,22 +190,35 @@ std::filesystem::path create_unique_temp_file(std::string_view prefix) {
   return p;
 }
 
-bool symlink_probe() {
-  // A dangling link needs the same right as any other and no target. The flag is the one
-  // libarchive and libgit2 pass: under Developer Mode it is the whole right.
-  std::error_code ec;
-  auto const dir{ std::filesystem::temp_directory_path(ec) };
-  if (ec) { return true; }
-  auto const link{ dir /
-                   ("envy-symlink-probe-" + std::to_string(::GetCurrentProcessId())) };
-  ::DeleteFileW(link.c_str());
-  if (::CreateSymbolicLinkW(link.c_str(),
-                            L"envy-symlink-probe-target",
-                            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
-    ::DeleteFileW(link.c_str());
-    return true;
+std::string volume_key(std::filesystem::path const &dir) {
+  // A directory whose volume will not say keys as itself: narrower, never wrong.
+  std::wstring root(MAX_PATH + 1, L'\0');
+  return ::GetVolumePathNameW(dir_scan_root(std::filesystem::absolute(dir)).c_str(),
+                              root.data(),
+                              static_cast<DWORD>(root.size()))
+             ? std::filesystem::path{ root.c_str() }.string()
+             : dir.string();
+}
+
+symlink_refusal symlink_probe(std::filesystem::path const &dir) {
+  // A dangling link needs the same right as any other and no target; a private directory
+  // means no name of anyone else's is touched. The flag is the one libarchive and libgit2
+  // pass: under Developer Mode it is the whole right.
+  auto const probe{ create_unique_dir(dir, ".envy-symlink-probe") };
+  auto const link{ dir_scan_root(std::filesystem::absolute(probe / "link")) };
+  DWORD const err{ ::CreateSymbolicLinkW(link.c_str(),
+                                         L"target",
+                                         SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
+                       ? ERROR_SUCCESS
+                       : ::GetLastError() };
+  if (err == ERROR_SUCCESS) { ::DeleteFileW(link.c_str()); }
+  ::RemoveDirectoryW(dir_scan_root(std::filesystem::absolute(probe)).c_str());
+  switch (err) {
+    case ERROR_PRIVILEGE_NOT_HELD: return symlink_refusal::ACCOUNT;
+    case ERROR_INVALID_FUNCTION:  // FAT and exFAT: no reparse points at all
+    case ERROR_NOT_SUPPORTED: return symlink_refusal::VOLUME;
+    default: return symlink_refusal::NONE;
   }
-  return ::GetLastError() != ERROR_PRIVILEGE_NOT_HELD;
 }
 
 void retype_symlinks(std::vector<std::filesystem::path> const &links) {
@@ -244,7 +257,8 @@ void retype_symlinks(std::vector<std::filesystem::path> const &links) {
   }
 }
 
-std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
+std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
+                                        std::string_view prefix) {
   static std::atomic<uint64_t> counter{ 0 };
   DWORD const pid{ ::GetCurrentProcessId() };
 
@@ -255,16 +269,17 @@ std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
     auto const seq{ counter.fetch_add(1, std::memory_order_seq_cst) };
     auto name{ std::string{ prefix } + "-" + std::to_string(pid) + "-" +
                std::to_string(seq) };
-    auto p{ std::filesystem::temp_directory_path() / name };
-    if (::CreateDirectoryW(p.c_str(), nullptr)) { return p; }
-    if (::GetLastError() != ERROR_ALREADY_EXISTS) {
-      throw_system_error(::GetLastError(),
+    auto p{ parent / name };
+    if (::CreateDirectoryW(dir_scan_root(std::filesystem::absolute(p)).c_str(), nullptr)) {
+      return p;
+    }
+    if (DWORD const err{ ::GetLastError() }; err != ERROR_ALREADY_EXISTS) {
+      throw_system_error(err,
                          std::system_category(),
                          { "Failed to create temp directory: ", p });
     }
   }
-  throw_runtime_error({ "Failed to create a unique temp directory under ",
-                        std::filesystem::temp_directory_path() });
+  throw_runtime_error({ "Failed to create a unique temp directory under ", parent });
 }
 
 void touch_file(std::filesystem::path const &path) {

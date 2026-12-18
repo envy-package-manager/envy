@@ -68,9 +68,12 @@ void atomic_rename(std::filesystem::path const &from, std::filesystem::path cons
 void touch_file(std::filesystem::path const &path);
 std::filesystem::path create_unique_temp_file(std::string_view prefix);
 
-// Atomically claim a new private directory under the system temp dir. Owner-only on POSIX.
-// A predictable name would let another user in a shared sticky /tmp pre-create the path
-// and see (or influence) whatever is staged into it.
+// Atomically claim a new private directory under `parent`, named `prefix`-<unique>.
+// Owner-only on POSIX. A predictable name would let another user in a shared sticky /tmp
+// pre-create the path and see (or influence) whatever is staged into it.
+std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
+                                        std::string_view prefix);
+// create_unique_dir under the system temp dir.
 std::filesystem::path create_unique_temp_dir(std::string_view prefix);
 void flush_directory(std::filesystem::path const &dir);
 bool file_exists(std::filesystem::path const &path);
@@ -183,19 +186,32 @@ class symlink_unavailable : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// False when this process cannot create symbolic links: on Windows, one neither elevated
-// nor under Developer Mode. Probed once, with a dangling link in the temp dir; any other
-// probe failure says true, leaving the real creation to report. ENVY_TEST_NO_SYMLINKS
-// answers false on every platform, so tests reach the refusal on any host.
-bool symlinks_available();
+// Why this process cannot create a symbolic link where it is about to write one.
+enum class symlink_refusal : std::uint8_t {
+  NONE,     // it can
+  ACCOUNT,  // a Windows account neither elevated nor under Developer Mode
+  VOLUME,   // a filesystem without links: FAT, exFAT, some network shares
+};
 
-// Throws symlink_unavailable naming `package` (empty: none) and the link `entry`, saying
-// why and how to fix it.
+// Whether links can be made in `dir`, an existing directory. Probed once per volume, with
+// a dangling link in a private directory made under `dir` and removed; throws if no such
+// directory can be made, and any link failure but those refusals answers NONE, leaving
+// the real creation to report.
+// ENVY_TEST_NO_SYMLINKS answers ACCOUNT on every platform, or VOLUME when set to
+// "volume", so tests reach either refusal on any host.
+symlink_refusal symlinks_refused(std::filesystem::path const &dir);
+
+// Throws symlink_unavailable naming `package` (empty: none), the link `entry`, why it
+// cannot be made in `dir`, and how to fix that.
 [[noreturn]] void throw_symlink_unavailable(std::string_view package,
-                                            std::string_view entry);
+                                            std::string_view entry,
+                                            symlink_refusal why,
+                                            std::filesystem::path const &dir);
 
-// symlinks_available()'s per-OS probe; not called directly.
-bool symlink_probe();
+// symlinks_refused()'s per-OS hooks; not called directly. volume_key names the volume
+// holding `dir`; symlink_probe tries a link there.
+std::string volume_key(std::filesystem::path const &dir);
+symlink_refusal symlink_probe(std::filesystem::path const &dir);
 
 // Windows types a link as a file or a directory and opens it only as that, yet libarchive
 // types one by its target's text and libgit2 calls a missing target a directory. Each of

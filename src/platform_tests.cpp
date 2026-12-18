@@ -401,18 +401,33 @@ TEST_CASE("file_holders: names this process while it holds the file") {
 
 TEST_CASE(
     "throw_symlink_unavailable: names the package, the link, the cause and the fix") {
-  auto const message{ [](std::string_view package) {
+  std::filesystem::path const dir{ "E:/cache/packages/arm.gcc@v2" };
+  auto const message{ [&](std::string_view package, platform::symlink_refusal why) {
     try {
-      platform::throw_symlink_unavailable(package, "bin/cc -> clang");
+      platform::throw_symlink_unavailable(package, "bin/cc -> clang", why, dir);
     } catch (platform::symlink_unavailable const &e) { return std::string{ e.what() }; }
     return std::string{};
   } };
+  auto const has{ [](std::string const &s, std::string_view part) {
+    return s.find(part) != std::string::npos;
+  } };
 
-  auto const named{ message("arm.gcc@v2") };
-  CHECK(named.starts_with("arm.gcc@v2: cannot create symbolic link bin/cc -> clang: "));
-  CHECK(named.find("Developer Mode") != std::string::npos);
-  CHECK(named.find("elevated") != std::string::npos);
-  CHECK(message("").starts_with("cannot create symbolic link bin/cc -> clang: "));
+  SUBCASE("an account without the right is told to get it") {
+    auto const named{ message("arm.gcc@v2", platform::symlink_refusal::ACCOUNT) };
+    CHECK(named.starts_with("arm.gcc@v2: cannot create symbolic link bin/cc -> clang: "));
+    CHECK(has(named, "Developer Mode"));
+    CHECK(has(named, "elevated"));
+    CHECK(message("", platform::symlink_refusal::ACCOUNT)
+              .starts_with("cannot create symbolic link bin/cc -> clang: "));
+  }
+
+  SUBCASE("a volume without links is named, and no account fix offered") {
+    auto const named{ message("arm.gcc@v2", platform::symlink_refusal::VOLUME) };
+    CHECK(named.starts_with("arm.gcc@v2: cannot create symbolic link bin/cc -> clang: "));
+    CHECK(has(named, dir.string() + " is on a volume without symbolic links"));
+    CHECK(has(named, "ENVY_CACHE_ROOT"));
+    CHECK_FALSE(has(named, "Developer Mode"));
+  }
 }
 
 }  // namespace envy

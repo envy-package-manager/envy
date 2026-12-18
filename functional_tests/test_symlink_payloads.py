@@ -6,8 +6,9 @@ link's target as a text file, so one cache key held a different tree on every ma
 Now archives and checkouts alike make real links; a host that cannot is a hard error
 naming the package, the entry and the fix, with no depot fallback and no stub.
 
-ENVY_TEST_NO_SYMLINKS makes envy answer as such a host on any platform, so the refusal
-runs everywhere; tests needing real links probe the host and skip where it cannot.
+ENVY_TEST_NO_SYMLINKS makes envy answer as such a host on any platform (`volume`: as a
+volume without links, FAT or exFAT), so the refusal runs everywhere; tests needing real
+links probe the host and skip where it cannot.
 """
 
 from __future__ import annotations
@@ -70,18 +71,24 @@ def _dir_link_tar(prefix: str) -> bytes:
     return buf.getvalue()
 
 
-def _no_symlinks_env() -> dict[str, str]:
+def _no_symlinks_env(why: str = "1") -> dict[str, str]:
+    """As a host whose account may not make links; `why="volume"`, whose volume cannot."""
     env = test_config.get_test_env()
-    env["ENVY_TEST_NO_SYMLINKS"] = "1"
+    env["ENVY_TEST_NO_SYMLINKS"] = why
     return env
 
 
 class _SymlinkCase(EnvyTestCase):
-    def assert_refused(self, run, identity: str, entry: str) -> None:
+    def assert_refused(self, run, identity: str, entry: str, volume: bool = False) -> None:
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn(f"{identity}: cannot create symbolic link {entry}", run.stderr)
-        self.assertIn("Developer Mode", run.stderr)
-        self.assertIn("elevated", run.stderr)
+        if volume:  # the volume is named, and no account fix is offered
+            self.assertIn("is on a volume without symbolic links", run.stderr)
+            self.assertIn("ENVY_CACHE_ROOT", run.stderr)
+            self.assertNotIn("Developer Mode", run.stderr)
+        else:
+            self.assertIn("Developer Mode", run.stderr)
+            self.assertIn("elevated", run.stderr)
 
     def assert_nothing_cached(self, identity: str) -> None:
         for entry in self.pkg_entries(identity):
@@ -146,16 +153,21 @@ class TestDepotArchiveSymlinks(_SymlinkCase):
 
     def test_refused_import_fails_hard_without_falling_back(self):
         """A source build makes the same links, so a refused import is the end of it."""
-        run = self.run_envy(
-            "import", self.depot, "--manifest", self.manifest, env=_no_symlinks_env()
-        )
-        self.assert_refused(run, self.IDENTITY, "pkg/sub/link.txt -> ../real.txt")
-        phases = [e.raw["phase"] for e in run.events("phase_start", self.IDENTITY)]
-        self.assertIn("import", phases)
-        self.assertNotIn("fetch", phases, "the import fell back to a source build")
-        self.assert_nothing_cached(self.IDENTITY)
-        for entry in self.pkg_entries(self.IDENTITY):
-            self.assertFalse((entry / "work").exists(), entry)
+        for why in ("1", "volume"):
+            with self.subTest(why=why):
+                run = self.run_envy(
+                    "import", self.depot, "--manifest", self.manifest,
+                    env=_no_symlinks_env(why),
+                )
+                self.assert_refused(
+                    run, self.IDENTITY, "pkg/sub/link.txt -> ../real.txt", why == "volume"
+                )
+                phases = [e.raw["phase"] for e in run.events("phase_start", self.IDENTITY)]
+                self.assertIn("import", phases)
+                self.assertNotIn("fetch", phases, "the import fell back to a source build")
+                self.assert_nothing_cached(self.IDENTITY)
+                for entry in self.pkg_entries(self.IDENTITY):
+                    self.assertFalse((entry / "work").exists(), entry)
 
     @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
     def test_imported_link_is_a_link(self):
@@ -185,6 +197,12 @@ class TestStagedArchiveSymlinks(_SymlinkCase):
     def test_refused_extraction_fails_hard(self):
         run = self.install(self.manifest, env=_no_symlinks_env())
         self.assert_refused(run, self.IDENTITY, "sub/link.txt -> ../real.txt")
+        self.assert_nothing_cached(self.IDENTITY)
+
+    def test_a_volume_without_links_is_blamed_not_the_account(self):
+        """FAT, exFAT and some network shares hold no links whatever the account."""
+        run = self.install(self.manifest, env=_no_symlinks_env("volume"))
+        self.assert_refused(run, self.IDENTITY, "sub/link.txt -> ../real.txt", volume=True)
         self.assert_nothing_cached(self.IDENTITY)
 
     @unittest.skipIf(_CAN_SYMLINK, "this host can create symlinks")
@@ -233,6 +251,8 @@ class TestDirectoryLinks(_SymlinkCase):
         run = self.run_envy("extract", self.archive, dest)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assert_dir_link(dest / "root" / "d")
+        # The link probe ran where the tree landed, and took its private directory away.
+        self.assertEqual(["root"], [p.name for p in dest.iterdir()])
 
     def test_a_depot_round_trip_keeps_a_directory_link_one(self):
         run = self.install(self.manifest)
@@ -323,6 +343,11 @@ class TestGitCheckoutSymlinks(_SymlinkCase):
     def test_refused_checkout_fails_hard_before_writing(self):
         run = self.install(self.manifest, env=_no_symlinks_env())
         self.assert_refused(run, self.IDENTITY, "sub/link.txt")
+        self.assert_nothing_cached(self.IDENTITY)
+
+    def test_a_checkout_onto_a_volume_without_links_names_the_volume(self):
+        run = self.install(self.manifest, env=_no_symlinks_env("volume"))
+        self.assert_refused(run, self.IDENTITY, "sub/link.txt", volume=True)
         self.assert_nothing_cached(self.IDENTITY)
 
     @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
