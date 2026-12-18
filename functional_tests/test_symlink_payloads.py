@@ -16,6 +16,7 @@ import hashlib
 import io
 import os
 import shutil
+import stat
 import tarfile
 import tempfile
 import unittest
@@ -55,6 +56,20 @@ def _links_tar(prefix: str) -> bytes:
     return buf.getvalue()
 
 
+def _dir_link_tar(prefix: str) -> bytes:
+    """`prefix`/d -> sub ahead of `prefix`/sub/f.txt: the link lands before its target."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        link = tarfile.TarInfo(f"{prefix}/d")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "sub"
+        tar.addfile(link)
+        info = tarfile.TarInfo(f"{prefix}/sub/f.txt")
+        info.size = 6
+        tar.addfile(info, io.BytesIO(b"inner\n"))
+    return buf.getvalue()
+
+
 def _no_symlinks_env() -> dict[str, str]:
     env = test_config.get_test_env()
     env["ENVY_TEST_NO_SYMLINKS"] = "1"
@@ -76,6 +91,18 @@ class _SymlinkCase(EnvyTestCase):
     def link_text(self, path: Path) -> str:
         self.assertTrue(path.is_symlink(), f"{path} is not a symlink")
         return os.readlink(path).replace("\\", "/")
+
+    def assert_link_type(self, path: Path, directory: bool) -> None:
+        """Windows types a link as a file or a directory and opens it only as that; a
+        dangling one is a file link, as Git for Windows makes it. POSIX has no such type."""
+        self.assertTrue(path.is_symlink(), f"{path} is not a symlink")
+        if os.name == "nt":
+            attrs = os.lstat(path).st_file_attributes
+            self.assertEqual(directory, bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY), path)
+
+    def assert_dir_link(self, link: Path) -> None:
+        self.assert_link_type(link, directory=True)
+        self.assertEqual("inner\n", (link / "f.txt").read_text(encoding="utf-8"))
 
 
 class TestDepotArchiveSymlinks(_SymlinkCase):
@@ -176,6 +203,68 @@ class TestStagedArchiveSymlinks(_SymlinkCase):
 
 
 @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+class TestDirectoryLinks(_SymlinkCase):
+    """A link to a directory opens as one wherever envy writes it: a Windows file link to
+    a directory cannot be traversed, and libarchive types a link by its text alone."""
+
+    IDENTITY = "local.dir_links@v1"
+
+    def setUp(self):
+        super().setUp()
+        self.archive = self.work / "dirlink.tar"
+        self.archive.write_bytes(_dir_link_tar("root"))
+        self.spec = self.write_spec(
+            "dirlinks.lua",
+            f'IDENTITY = "{self.IDENTITY}"\n'
+            "EXPORTABLE = true\n"
+            f'FETCH = {{ source = "{self.lua_path(self.archive)}", '
+            f'sha256 = "{hashlib.sha256(self.archive.read_bytes()).hexdigest()}" }}\n'
+            "STAGE = { strip = 1 }\n",
+        )
+        self.manifest = test_config.write_spec_manifest(
+            self.work, [(self.IDENTITY, self.spec)]
+        )
+
+    def pkg(self) -> Path:
+        return self.pkg_entries(self.IDENTITY)[0] / "pkg"
+
+    def test_extract_types_a_link_by_its_target(self):
+        dest = self.work / "dest"
+        run = self.run_envy("extract", self.archive, dest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assert_dir_link(dest / "root" / "d")
+
+    def test_a_depot_round_trip_keeps_a_directory_link_one(self):
+        run = self.install(self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assert_dir_link(self.pkg() / "d")
+
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", self.manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", exported)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assert_dir_link(self.pkg() / "d")
+
+    def test_a_vendored_directory_link_is_one(self):
+        manifest = self.work / "envy.lua"
+        manifest.write_text(
+            test_config.make_manifest(
+                'VENDOR_ROOT = "vendor"\nPACKAGES = {\n'
+                f'  {{ spec = "{self.IDENTITY}", source = "{self.lua_path(self.spec)}", '
+                "vendor = true },\n}\n"
+            ),
+            encoding="utf-8",
+        )
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assert_dir_link(self.work / "vendor" / "dir_links" / "d")
+
+
+@unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
 class TestExtractThroughALink(_SymlinkCase):
     def test_no_directory_is_made_through_the_archives_own_link(self):
         """create_directories follows a link: `d -> <outside>` then `d/sub/f.txt` once
@@ -247,6 +336,76 @@ class TestGitCheckoutSymlinks(_SymlinkCase):
         self.assertEqual(0, run.returncode, run.stderr)
         pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
         self.assertEqual("../real.txt", self.link_text(pkg / "links.git" / "sub" / "link.txt"))
+
+
+@unittest.skipIf(_GIT is None, "git binary not available")
+@unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+class TestGitLinkTypes(_SymlinkCase):
+    """libgit2 on Windows types a link whose target is not there yet as a directory: a
+    link to a later link, into a submodule, or to nothing. Every link is retyped by its
+    target once the whole tree, submodules included, is out."""
+
+    def add_link(self, repo: Path, path: str, target: str) -> None:
+        blob = test_config.run(
+            [_GIT, "hash-object", "-w", "--stdin"],
+            input=target,
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(0, blob.returncode, blob.stderr)
+        self.git(
+            "update-index", "--add", "--cacheinfo", f"120000,{blob.stdout.strip()},{path}",
+            cwd=repo,
+        )
+
+    def install_repo(self, identity: str, repo: Path, submodules: bool = False) -> Path:
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        spec = self.write_spec(
+            f"{identity}.lua",
+            f'IDENTITY = "{identity}"\n'
+            f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{sha}"'
+            + (", submodules = true" if submodules else "")
+            + " }\n",
+        )
+        run = self.install(test_config.write_spec_manifest(self.work, [(identity, spec)]))
+        self.assertEqual(0, run.returncode, run.stderr)
+        return self.pkg_entries(identity)[0] / "pkg" / repo.name
+
+    def read(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def test_chains_dangling_links_and_directory_links_are_typed_by_their_targets(self):
+        repo = self.make_git_repo({"a.txt": "real\n", "sub/f.txt": "inner\n"}, label="types")
+        for path, target in (("l1", "l2"), ("l2", "a.txt"), ("dang", "missing"), ("d", "sub")):
+            self.add_link(repo, path, target)
+        self.git("commit", "-m", "links", cwd=repo)
+
+        tree = self.install_repo("local.git_link_types@v1", repo)
+        self.assert_link_type(tree / "l1", directory=False)
+        self.assertEqual("real\n", self.read(tree / "l1"))
+        self.assert_link_type(tree / "dang", directory=False)
+        self.assert_dir_link(tree / "d")
+
+    def test_a_link_into_a_submodule_opens(self):
+        """The superproject's links are written before any submodule is checked out."""
+        inner = self.make_git_repo({"tool.txt": "tool\n"}, label="inner")
+        inner_sha = self.git("rev-parse", "HEAD", cwd=inner).stdout.strip()
+        outer = self.make_git_repo({"top.txt": "top\n"}, label="outer")
+        self.git(
+            "update-index", "--add", "--cacheinfo", f"160000,{inner_sha},deps/x", cwd=outer
+        )
+        (outer / ".gitmodules").write_text(
+            f'[submodule "deps/x"]\n\tpath = deps/x\n\turl = {inner.as_posix()}\n',
+            encoding="utf-8",
+        )
+        self.git("add", ".gitmodules", cwd=outer)
+        self.add_link(outer, "bin/tool.txt", "../deps/x/tool.txt")
+        self.git("commit", "-m", "submodule and a link into it", cwd=outer)
+
+        tree = self.install_repo("local.git_submodule_link@v1", outer, submodules=True)
+        self.assert_link_type(tree / "bin" / "tool.txt", directory=False)
+        self.assertEqual("tool\n", self.read(tree / "bin" / "tool.txt"))
 
 
 if __name__ == "__main__":

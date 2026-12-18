@@ -197,6 +197,14 @@ bool symlinks_available();
 // symlinks_available()'s per-OS probe; not called directly.
 bool symlink_probe();
 
+// Windows types a link as a file or a directory and opens it only as that, yet libarchive
+// types one by its target's text and libgit2 calls a missing target a directory. Each of
+// `links` whose type disagrees with what its target resolves to is made again, keeping
+// its target; a dangling link is a file link, as Git for Windows makes it. Call once the
+// whole tree is written: a link may target a later one. Throws if a link cannot be made
+// again. POSIX links have no type: a no-op.
+void retype_symlinks(std::vector<std::filesystem::path> const &links);
+
 [[noreturn]] void terminate_process();
 
 bool is_tty();

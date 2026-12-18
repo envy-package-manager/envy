@@ -402,6 +402,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
   archive_entry *entry{ nullptr };
   entry_parents parents{ destination };
+  std::vector<std::filesystem::path> links;  // typed once all land; a target may follow
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
   glob_match_flags own_matched;
@@ -537,6 +538,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       throw_runtime_error(
           { "Failed to write entry header: ", archive_error_string(writer.handle) });
     }
+    if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
     // Raw-format entries report size as -1 (unknown); read regardless.
     if (archive_entry_size(entry) > 0 || is_raw_stream) {
@@ -569,6 +571,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
           { "Failed to finish entry: ", archive_error_string(writer.handle) });
     }
   }
+  platform::retype_symlinks(links);
 
   if (!options.selector_matched) {
     throw_on_unmatched(glob_unmatched_selectors(selectors.include, selector_matched),

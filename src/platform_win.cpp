@@ -208,6 +208,42 @@ bool symlink_probe() {
   return ::GetLastError() != ERROR_PRIVILEGE_NOT_HELD;
 }
 
+void retype_symlinks(std::vector<std::filesystem::path> const &links) {
+  namespace fs = std::filesystem;
+  // A link resolving through a mistyped one cannot answer until that one is fixed, so
+  // passes repeat until one changes nothing; a pass per link bounds the longest chain.
+  for (std::size_t pass{ 0 }; pass <= links.size(); ++pass) {
+    bool changed{ false };
+    for (auto const &link : links) {
+      auto const native{ dir_scan_root(fs::absolute(link)) };  // \\?\: trees nest deep
+      std::error_code ec;
+      if (fs::symlink_status(native, ec).type() != fs::file_type::symlink) {
+        continue;  // gone, replaced, or a junction: no file-or-directory flag to fix
+      }
+      auto const target{ fs::read_symlink(native, ec) };
+      DWORD const attrs{ ::GetFileAttributesW(native.c_str()) };  // the link's own
+      if (ec || attrs == INVALID_FILE_ATTRIBUTES) { continue; }
+      bool const is_dir{ (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 };
+      // The target, never the link: a mistyped link will not open, whichever way it errs.
+      bool const want_dir{
+        fs::is_directory(dir_scan_root(fs::absolute(link.parent_path() / target)), ec)
+      };
+      if (is_dir == want_dir) { continue; }
+      if (!(is_dir ? ::RemoveDirectoryW(native.c_str()) : ::DeleteFileW(native.c_str())) ||
+          !::CreateSymbolicLinkW(native.c_str(),
+                                 target.c_str(),
+                                 (want_dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+                                     SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        throw_system_error(::GetLastError(),
+                           std::system_category(),
+                           { "cannot retype symbolic link ", link });
+      }
+      changed = true;
+    }
+    if (!changed) { return; }
+  }
+}
+
 std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
   static std::atomic<uint64_t> counter{ 0 };
   DWORD const pid{ ::GetCurrentProcessId() };

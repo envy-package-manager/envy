@@ -393,6 +393,8 @@ void mark_not_indexed(std::filesystem::path const &) {}
 
 bool symlink_probe() { return true; }  // no account lacks the right
 
+void retype_symlinks(std::vector<std::filesystem::path> const &) {}
+
 // SIGKILL, not abort(): both die without running destructors, but SIGABRT is a
 // Mach exception, so macOS writes a crash report and pops a "quit unexpectedly"
 // dialog for every deliberate kill the cache tests perform. A kernel kill is

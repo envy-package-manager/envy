@@ -14,6 +14,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <exception>
@@ -39,6 +40,7 @@ using repo_ptr = std::unique_ptr<git_repository, decltype(&git_repository_free)>
 using remote_ptr = std::unique_ptr<git_remote, decltype(&git_remote_free)>;
 using object_ptr = std::unique_ptr<git_object, decltype(&git_object_free)>;
 using config_ptr = std::unique_ptr<git_config, decltype(&git_config_free)>;
+using index_ptr = std::unique_ptr<git_index, decltype(&git_index_free)>;
 
 // A fetch_error from message pieces, joined out of line like throw_runtime_error's.
 [[noreturn]] void throw_fetch_error(fetch_error_kind kind,
@@ -209,6 +211,9 @@ class git_tree : unmovable {
                      .path = {},
                      .repo = std::move(repo) });
     if (!queue_.empty()) { drain(); }
+    // libgit2 types a link whose target is not out yet -- a later link, a submodule's
+    // file -- as a directory, so the links are typed once the whole tree is.
+    platform::retype_symlinks(links_);
 
     auto const *globs{ filter_ ? std::get_if<glob_filter>(&*filter_) : nullptr };
     if (!globs) { return; }
@@ -343,6 +348,7 @@ class git_tree : unmovable {
         job.url);
 
     checkout(job, sha, trace_spec_, prog);
+    note_links(job);
     progress_.finished(prog);
 
     ENVY_TRACE(git_fetch,
@@ -438,6 +444,23 @@ class git_tree : unmovable {
     }
     if (git_repository_set_head_detached(job.repo.get(), &oid)) {
       throw_git_error({ "fetch_git: cannot detach HEAD at ", sha, ": " });
+    }
+  }
+
+  // The links `job`'s checkout wrote, from the index it left: a flat scan, no tree reads.
+  void note_links(git_job const &job) {
+    git_index *raw{ nullptr };
+    if (git_repository_index(&raw, job.repo.get())) {
+      throw_git_error({ "fetch_git: cannot read the index of ", job.url, ": " });
+    }
+    index_ptr const index{ raw, git_index_free };
+    std::filesystem::path const workdir{ git_repository_workdir(job.repo.get()) };
+    std::lock_guard const lock{ mutex_ };
+    for (std::size_t i{ 0 }, n{ git_index_entrycount(index.get()) }; i < n; ++i) {
+      if (git_index_entry const *e{ git_index_get_byindex(index.get(), i) };
+          e->mode == static_cast<std::uint32_t>(GIT_FILEMODE_LINK)) {
+        links_.push_back(workdir / e->path);
+      }
     }
   }
 
@@ -551,6 +574,7 @@ class git_tree : unmovable {
   std::size_t busy_{ 0 };
   std::exception_ptr error_;
   glob_match_flags matched_;  // per include selector, across the whole tree
+  std::vector<std::filesystem::path> links_;  // every repository's, for run() to type
 };
 
 }  // namespace

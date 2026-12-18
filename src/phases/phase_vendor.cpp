@@ -160,6 +160,15 @@ std::uint64_t copy_entries(fs::path const &src_root,
   for (auto &t : pool) { t.join(); }
 
   if (error) { std::rethrow_exception(error); }
+
+  // Made in parallel, so a link may have landed before its target: typed only now.
+  std::vector<fs::path> links;
+  for (auto const *e : work) {
+    if (e->kind == tree_entry_kind::SYMLINK) {
+      links.push_back(dest / fs::path{ e->relpath });
+    }
+  }
+  platform::retype_symlinks(links);
   return done.load();
 }
 
