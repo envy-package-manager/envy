@@ -267,6 +267,8 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
            { "envy.lua", "which the upward walk takes for a manifest" },
            { "Envy.LUA", "which the upward walk takes for a manifest" },
            { "bash", "every POSIX bin script starts through PATH" },
+           { "Bash", "every POSIX bin script starts through PATH" },  // to APFS, NTFS
+           { "BASH", "every POSIX bin script starts through PATH" },
        }) {
     CAPTURE(std::string_view{ name });  // a char const * captures as a pointer
     // Each row reports on its own: an accepted name fails here, not the rows after it.
