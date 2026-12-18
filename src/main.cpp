@@ -30,7 +30,9 @@ int main(int argc, char *argv[]) {
   std::vector<std::string> shim_args;
   std::vector<char *> shim_argv;
   std::optional<std::vector<std::string>> shim;
-  try {  // before the tui: an argument the code page can't hold (pre-1903) throws here
+  // Before the tui: a shim environment with no command line throws here, as does an
+  // argument the code page can't hold (pre-1903).
+  try {
     shim = envy::product_shim_take(argc, argv);
   } catch (std::exception const &e) {
     std::fprintf(stderr, "error: product shim: %s\n", e.what());

@@ -20,12 +20,14 @@ inline constexpr char kEnvShimCwd[]{ "ENVY_SHIM_CWD" };          // the caller's
 std::vector<std::string> product_shim_split(std::string_view cmdline);
 
 // What `argv` stands for when the shim started envy: [exe, --project, <bin>, bin,
-// <name>, --, <args>...]. nullopt unless `argv` is exactly envy.bat's
-// [exe, --project, <bin>]: its own `cache --self-deploy` pass inherits the variables too.
+// <product>, --, <args>...], the args `cmdline` split, less the shim's own argv[0].
+// nullopt unless `argv` is exactly envy.bat's [exe, --project, <bin>]: its own `cache
+// --self-deploy` pass inherits the variables too. Throws when it is but `cmdline` is
+// null: a tool never runs without the arguments it was given.
 std::optional<std::vector<std::string>> product_shim_argv(
     std::vector<std::string> const &argv,
     std::string product,
-    std::vector<std::string> args);
+    std::string const *cmdline);
 
 // main's first act: takes the variables out of the environment, so nothing envy starts
 // sees them, and returns the argv main's stands for, if the shim started this envy. The

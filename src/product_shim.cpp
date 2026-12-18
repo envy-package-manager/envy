@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <iterator>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 
@@ -70,13 +72,20 @@ constexpr std::size_t kNameAt{ 4 };
 std::optional<std::vector<std::string>> product_shim_argv(
     std::vector<std::string> const &argv,
     std::string product,
-    std::vector<std::string> args) {
+    std::string const *cmdline) {
   if (argv.size() != 3 || argv[1] != "--project" || product.empty()) {
     return std::nullopt;
   }
+  if (!cmdline) {
+    throw std::runtime_error{ std::string{ kEnvShimCmdline } + " is not set: '" + product +
+                              "' would run without its arguments" };
+  }
+  auto args{ product_shim_split(*cmdline) };
   std::vector<std::string> out{ argv[0], argv[1], argv[2], "bin", {}, "--" };
   out[kNameAt] = std::move(product);
-  for (auto &a : args) { out.push_back(std::move(a)); }
+  out.insert(out.end(),  // past the shim's own name
+             std::make_move_iterator(args.begin() + 1),
+             std::make_move_iterator(args.end()));
   return out;
 }
 
@@ -101,23 +110,19 @@ std::optional<std::vector<std::string>> product_shim_take(int argc, char **argv)
   shell_env_t const env{ shell_getenv() };  // UTF-8
   std::string const *const shim{ env_get(env, kEnvShim) };
   if (!shim) { return std::nullopt; }
-  std::string const *const cmdline{ env_get(env, kEnvShimCmdline) };
-  auto args{ cmdline ? product_shim_split(*cmdline) : std::vector<std::string>{} };
   for (char const *name : { kEnvShim, kEnvShimCmdline, kEnvShimCwd }) {
     if (env_get(env, name)) { platform::env_var_unset(name); }
   }
-  if (!args.empty()) { args.erase(args.begin()); }  // the shim's own name
-
-  // main's argv is the native encoding; plan_run converts it back.
-  auto const native{ [](std::string const &utf8) {
-    return util_path_from_utf8(utf8).string();
-  } };
-  for (auto &a : args) { a = native(a); }
-  auto out{ product_shim_argv(std::vector<std::string>(argv, argv + argc),
-                              stored_name(util_path_from_utf8(*shim)).stem().string(),
-                              std::move(args)) };
+  auto out{ product_shim_argv(
+      std::vector<std::string>(argv, argv + argc),
+      util_path_to_utf8(stored_name(util_path_from_utf8(*shim)).stem()),
+      env_get(env, kEnvShimCmdline)) };
   if (!out) { return out; }
 
+  // main's argv is the native encoding; plan_run converts it back.
+  for (auto it{ out->begin() + kNameAt }; it != out->end(); ++it) {
+    *it = util_path_from_utf8(*it).string();
+  }
   if (std::string const *const cwd{ env_get(env, kEnvShimCwd) }) {
     std::error_code ec;  // gone since: the tool runs where cmd left it, as before the shim
     std::filesystem::current_path(util_path_from_utf8(*cwd), ec);

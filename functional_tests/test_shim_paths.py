@@ -71,6 +71,24 @@ class TestShimPaths(_ProductRunBase):
             self.skipTest("this volume makes no 8.3 names")
         self.runs([short], "x", "y z")
 
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_a_long_argument_arrives_whole(self):
+        # The command line reaches envy in an environment variable; cmd has no 8191-char
+        # limit on one it inherits.
+        proj = self.dumping_project("long")
+        arg = ('a&b %PATH% ^c !d! "e" f\\ ' * 1000)[:20000]
+        self.runs([self.wrapper(proj)], arg, "after")
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_the_shims_variables_without_its_command_line_fail(self):
+        # Never an empty argv in place of the caller's: the tool must not run at all.
+        proj = self.dumping_project("nocmdline")
+        r = self.call(["cmd", "/d", "/c", self.launcher(proj)],
+                      env={**self.env, "ENVY_SHIM": str(self.wrapper(proj))})
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("ENVY_SHIM_CMDLINE is not set", r.stderr)
+        self.assertEqual("", r.stdout)
+
     @unittest.skipIf(WINDOWS, "POSIX has no shim")
     def test_the_shims_variables_mean_nothing_on_posix(self):
         # `./tools/envy` alone execs `envy --project <bin>`, the argv the shim's envy.bat
