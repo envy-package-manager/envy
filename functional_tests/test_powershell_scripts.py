@@ -162,6 +162,42 @@ class TestCommandScripts(_ProductRunBase):
         self.assertIn("ENVY_RUN_COMMANDS=", r.stdout)  # the child ran, and lists ENVY_
         self.assertNotIn("ENVY_COMMAND_ARGS", r.stdout)
 
+    def test_args_variables_already_set_stop_the_command(self):
+        """Only envy sets ENVY_COMMAND_ARGS<n>, and the wrapper drops them before the script
+        runs: one already set is someone else's, which reading would corrupt the args with
+        and dropping would hide from what it was for. The command fails, running nothing."""
+        ran = self.tree / "ran"
+        proj, _ = self.with_bystander()
+        self.commands(proj, f"tool = [==[\nSet-Content '{ran}' x\n]==]")
+        # 0 envy would overwrite; 1 the wrapper would read past envy's own; in any case.
+        for name in ("ENVY_COMMAND_ARGS0", "ENVY_COMMAND_ARGS1", "envy_command_args12"):
+            with self.subTest(name=name):
+                r = self.call([self.wrapper(proj), "a"], env={**self.env, name: "x"})
+                self.assertEqual(1, r.returncode, r.stderr)
+                self.assertIn(f'COMMANDS["tool"]: the environment already sets {name}, '
+                              "which envy reserves to pass a PowerShell command its args; "
+                              "unset it", r.stderr)
+                self.assertFalse(ran.exists())
+
+    def test_only_a_powershell_command_reserves_the_args_variables(self):
+        """A name without a number past the prefix is not one; a list command and a product
+        take no args through them, and pass a stray one on."""
+        proj, _ = self.with_bystander()
+        py, dump = self.lua_path(Path(sys.executable)), self.lua_path(self.dumper)
+        self.commands(proj, "ps = [==[\n[Console]::Out.Write(\"$args|$env:ENVY_COMMAND_ARGS|"
+                            "$env:ENVY_COMMAND_ARGSX\")\n]==], "
+                            f'lst = {{ "{py}", "{dump}", "L" }}')
+        r = self.call([self.wrapper(proj, "ps"), "a"],
+                      env={**self.env, "ENVY_COMMAND_ARGS": "p", "ENVY_COMMAND_ARGSX": "q"})
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("a|p|q", r.stdout)
+        stray = {**self.env, "ENVY_COMMAND_ARGS1": "x"}
+        for name in ("lst", "tool"):
+            with self.subTest(name=name):
+                out = self.tool(proj, "a", env=stray, name=name)
+                self.assertEqual(["a"], out["argv"])
+                self.assertEqual("x", out["env"].get("ENVY_COMMAND_ARGS1"))
+
     def test_the_check_leaves_types_data_and_expressions_alone(self):
         r = self.run_script(_UNCHECKED)
         self.assertEqual(0, r.returncode, r.stderr)

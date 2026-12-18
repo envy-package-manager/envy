@@ -731,16 +731,41 @@ std::wstring ascii_lower(std::wstring s) {
 
 shell_command shell_builtin_command(shell_choice /*shell*/,
                                     std::string_view script,
-                                    std::string_view /*name*/,
+                                    std::string_view name,
                                     std::vector<std::string> const &args,
-                                    std::filesystem::path const &script_dir) {
+                                    std::filesystem::path const &script_dir,
+                                    shell_env_t const &run_env) {
+  // Only envy sets these, and the wrapper drops them before the script runs, so one set
+  // already is someone else's: reading it corrupts the args; dropping it breaks its owner.
+  constexpr std::string_view kArgsVar{ "ENVY_COMMAND_ARGS" };
+  std::vector<std::string> held;
+  for (auto const &[var, _] : run_env) {
+    std::string_view const n{ var };
+    if (n.size() > kArgsVar.size() &&
+        util_iequals_ascii(n.substr(0, kArgsVar.size()), kArgsVar) &&
+        std::ranges::all_of(n.substr(kArgsVar.size()),
+                            [](char c) { return c >= '0' && c <= '9'; })) {
+      held.push_back(var);
+    }
+  }
+  if (!held.empty()) {
+    util_sort(held);
+    throw_runtime_error(
+        { "COMMANDS[\"",
+          name,
+          "\"]: the environment already sets ",
+          util_join(held),
+          ", which envy reserves to pass a PowerShell command its args; unset ",
+          held.size() == 1 ? "it" : "them" });
+  }
+
   // _wputenv_s holds at most 32766 UTF-16 units a value, so the args come in chunks.
   constexpr size_t kChunk{ 32000 };
   std::string joined{ "a" };
   for (auto const &arg : args) { joined += ":" + base64(arg); }
   shell_env_t env;
   for (size_t i{ 0 }, at{ 0 }; at < joined.size(); ++i, at += kChunk) {
-    env["ENVY_COMMAND_ARGS" + std::to_string(i)] = joined.substr(at, kChunk);
+    env[std::string{ kArgsVar } + std::to_string(i)] = joined.substr(at, kChunk);
   }
   std::vector<std::string> argv{ wstring_to_utf8(powershell_exe()) };
   argv.insert(argv.end(), kPowershellFlags.begin(), kPowershellFlags.end());

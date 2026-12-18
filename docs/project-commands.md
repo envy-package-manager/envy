@@ -54,7 +54,8 @@ COMMANDS.cmake = { install = true }           -- no run: the product itself
 - A string is one shell's language: pick per platform in Lua, or write once under a
   portable `DEFAULT_SHELL`. sh/bash get `-c script name args…`. PowerShell (System32's
   5.1) runs `<cache>/commands/<hash>.ps1`, which reads the args from
-  `ENVY_COMMAND_ARGS0…n`, drops them, splats `$args` and stops at the first failing
+  `ENVY_COMMAND_ARGS0…n`—envy's alone: any already set, in any case, fails the command
+  before it runs—drops them, splats `$args` and stops at the first failing
   statement with its exit code; no command line re-parses the args, but 5.1 passes them
   on to a native program lossily (empty ones dropped, embedded quotes stripped), so a
   wrapper is a list. A custom file shell runs a copy at `<cache>/commands/<hash><ext>`;

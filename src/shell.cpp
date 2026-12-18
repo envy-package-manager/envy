@@ -302,27 +302,29 @@ shell_command shell_command_for(resolved_shell const &shell,
                                 std::string_view script,
                                 std::string_view name,
                                 std::vector<std::string> const &args,
-                                std::filesystem::path const &script_dir) {
+                                std::filesystem::path const &script_dir,
+                                shell_env_t const &run_env) {
   auto const with_args{ [&](std::vector<std::string> argv) {
     argv.insert(argv.end(), args.begin(), args.end());
     return shell_command{ .argv = std::move(argv), .env = {} };
   } };
   shell_check_command_shell(shell);
   return envy::visit(
-      match{ [&](shell_choice choice) {
-              return shell_builtin_command(choice, script, name, args, script_dir);
-            },
-             [&](custom_shell_inline const &s) {
-               auto argv{ s.argv };
-               argv.emplace_back(script);
-               return with_args(std::move(argv));
-             },
-             [&](custom_shell_file const &s) {
-               auto argv{ s.argv };
-               argv.push_back(
-                   util_path_to_utf8(shell_script_file(script, s.ext, script_dir)));
-               return with_args(std::move(argv));
-             } },
+      match{
+          [&](shell_choice choice) {
+            return shell_builtin_command(choice, script, name, args, script_dir, run_env);
+          },
+          [&](custom_shell_inline const &s) {
+            auto argv{ s.argv };
+            argv.emplace_back(script);
+            return with_args(std::move(argv));
+          },
+          [&](custom_shell_file const &s) {
+            auto argv{ s.argv };
+            argv.push_back(
+                util_path_to_utf8(shell_script_file(script, s.ext, script_dir)));
+            return with_args(std::move(argv));
+          } },
       shell);
 }
 

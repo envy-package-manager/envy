@@ -306,7 +306,7 @@ tool_plan plan_command(engine &eng,
           .project_bin = envy_meta_bin_dir(anchor.root, m.meta),
           .project_command = c.name }) };
     auto command{
-      shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands")
+      shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands", to)
     };
     for (auto &[k, v] : command.env) { env_put(to, k, std::move(v)); }
     argv = std::move(command.argv);
