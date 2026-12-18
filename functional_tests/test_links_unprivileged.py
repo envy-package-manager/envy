@@ -54,6 +54,7 @@ if sys.platform == "win32":
     _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _adv.OpenProcessToken.argtypes = [
         wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
     _adv.CreateRestrictedToken.argtypes = [
@@ -109,6 +110,8 @@ if sys.platform == "win32":
                 raise ctypes.WinError(error)
             try:
                 if _k32.WaitForSingleObject(pi.hProcess, int(timeout_s * 1000)) != 0:
+                    _k32.TerminateProcess(pi.hProcess, 1)  # no envy outlives its test
+                    _k32.WaitForSingleObject(pi.hProcess, 5000)
                     raise AssertionError(f"{argv} ran past {timeout_s}s")
                 code = wintypes.DWORD()
                 _k32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code))
