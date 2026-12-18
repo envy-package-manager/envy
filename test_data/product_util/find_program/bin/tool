@@ -1,0 +1,3 @@
+#!/bin/sh
+# product_util_find_program fixture: found, never run.
+exit 1
