@@ -136,9 +136,10 @@ void cmd_product::execute() {
       cfg_.product_name.empty() ? cmd_load::QUERY : cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // `$(envy product x)` wants the value, not news
-  eng.resolve_graph({ m->packages.begin(), m->packages.end() });
+  std::vector<pkg_cfg const *> const all{ m->packages.begin(), m->packages.end() };
 
   if (cfg_.product_name.empty()) {
+    eng.resolve_graph(all);
     if (cfg_.json) {
       print_products_json(eng);
     } else {
@@ -146,6 +147,7 @@ void cmd_product::execute() {
     }
     return;
   }
+  eng.resolve_graph(engine_filter_host_platform(all));  // what `envy bin --product` runs
   deploy_refresh(eng);
 
   // A path product prints as is; a command as `envy bin --product` would exec it, quoted

@@ -244,12 +244,13 @@ class TestCommandPlan(_ProductRunBase):
                 ("bin", "other", "COMMANDS[\"other\"] has no run, and no package on this "
                                  "host provides 'other'"),
                 ("bin", "uses", "COMMANDS[\"uses\"] runs '{{other}}', but no package on this "
-                                "host provides 'other'")):
+                                "host provides 'other'"),
+                # The entry is its product: no hint to run it as a command.
+                ("product", "other", "product: no package on this host provides 'other'\n")):
             with self.subTest(verb=verb, name=name):
                 r = self.run_envy(verb, "--manifest", proj / "envy.lua", name, env=self.env)
                 self.assertNotEqual(0, r.returncode)
                 self.assertIn(says, r.stderr)
-
 
     # -- what reaches the tool and its install pass ---------------------------------
 

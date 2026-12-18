@@ -391,6 +391,25 @@ class TestProductCommand(EnvyTestCase):
         line = self.ok("product", "--manifest", m, "tool", env=self.path_env()).strip()
         self.assertIn(_norm(PY.parent / PY.name), _norm(line.replace("'", "")))
 
+    def test_a_name_only_another_os_provides_is_neither_printed_nor_installed(self):
+        """As `envy bin --product` answers: the entry's `platforms` leave this host out,
+        so its INSTALL, which marks `ran`, never runs here."""
+        ran = self.work / "ran"
+        off = self.write_spec("off.lua", (
+            'IDENTITY = "local.off@v1"\nPRODUCTS = { off = "x" }\nFETCH = function() end\n'
+            "INSTALL = function() "
+            f'local h = io.open("{self.lua_path(ran)}", "w") h:close() end\n'))
+        m = self.manifest(f'  {{ spec = "local.off@v1", source = "{off.as_posix()}", '
+                          f'platforms = {{ "{"linux" if WINDOWS else "windows"}" }} }},')
+        for argv in (("product", "off"), ("bin", "--product", "off")):
+            with self.subTest(argv=argv):
+                ran.unlink(missing_ok=True)
+                r = self.run_envy(*argv, "--manifest", m)
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn(f"{argv[0]}: no package on this host provides 'off'", r.stderr)
+                self.assertEqual("", r.stdout)
+                self.assertFalse(ran.exists())
+
     def test_json_lists_a_command_as_its_predicted_argv(self):
         m = self.standard()
         data = json.loads(self.ok("product", "--manifest", m, "--json"))
