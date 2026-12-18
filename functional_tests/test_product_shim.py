@@ -345,6 +345,13 @@ class TestCommands(_ProductRunBase):
         self.assertTrue(flag.exists())
         self.assertEqual(["bystander"], self.marker(out)["installed"])
 
+    def test_an_install_list_this_host_empties_runs_no_pass(self):
+        proj, flag = self.with_bystander()
+        self.commands(proj, 'tool = { install = { "local.other" } }')
+        out = self.tool(proj)
+        self.assertNotIn("ENVY_RUN_INSTALLED", out["env"])
+        self.assertFalse(flag.exists())
+
     def test_install_queries_all_for_other_platforms_run_no_pass(self):
         proj, _ = self.with_bystander()
         self.commands(proj, 'tool = { install = { "other" } }')
