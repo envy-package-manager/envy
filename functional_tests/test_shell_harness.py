@@ -1,11 +1,13 @@
 """The harness's own platform plumbing: guards in test_config and env that must be able to
 fail. Long paths off stops the run at import, saying how to fix it; rmtree outwaits a
 Windows image still mapped after its exit, and no longer; a deployed .exe is the shim
-byte for byte.
+byte for byte; a subprocess budget never undercuts a slow runner's ENVY_TEST_TIMEOUT.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -133,3 +135,17 @@ class TestTargetNewlines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRunTimeoutFloor(unittest.TestCase):
+    _NAP = [sys.executable, "-c", "import time; time.sleep(0.5)"]
+
+    def test_a_timeout_is_floored_at_the_runners_budget(self):
+        with mock.patch.dict(os.environ, {"ENVY_TEST_TIMEOUT": "30"}):
+            self.assertEqual(0, test_config.run(self._NAP, timeout=0.05).returncode)
+
+    def test_without_a_budget_a_timeout_stands(self):
+        env = {k: v for k, v in os.environ.items() if k != "ENVY_TEST_TIMEOUT"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                test_config.run(self._NAP, timeout=0.05)

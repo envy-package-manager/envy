@@ -127,8 +127,20 @@ def _wrap_cmd(cmd):
     return cmd
 
 
+def _test_timeout_floor() -> float:
+    try:
+        return float(os.environ.get("ENVY_TEST_TIMEOUT", "0"))
+    except ValueError:
+        return 0.0
+
+
 def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-    """Wrapper for subprocess.run with UTF-8 encoding and optional command wrapping."""
+    """Wrapper for subprocess.run with UTF-8 encoding and optional command wrapping.
+
+    A `timeout` is floored at ENVY_TEST_TIMEOUT: a budget sized for a fast host must not
+    fail a slow runner (valgrind) whose watchdog would wait it out."""
+    if kwargs.get("timeout") is not None:
+        kwargs["timeout"] = max(kwargs["timeout"], _test_timeout_floor())
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     if "text" not in kwargs and "encoding" in kwargs:
