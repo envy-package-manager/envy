@@ -51,6 +51,19 @@ class TestShimPaths(_ProductRunBase):
         self.assertEqual([], [k for k in out["env"] if k.startswith("ENVY_SHIM")])
 
     @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_cmds_operators_in_the_bin_dirs_path_stay_literal(self):
+        # Quoted, as the shim's command quotes it, `&` runs nothing and `^` escapes nothing.
+        proj = self.dumping_project("R&D ^x (y)")
+        self.runs([self.wrapper(proj)], "x", "a&b")
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
+    def test_a_non_ascii_bin_dir_runs_the_product(self):
+        # The path crosses the environment as UTF-16 and reaches envy as UTF-8; no ANSI
+        # code page holds all of it.
+        proj = self.dumping_project("pr\u00f6jekt \u20ac \u65e5\u672c")
+        self.runs([self.wrapper(proj)], "h\u00e9llo")
+
+    @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
     def test_a_verbatim_unc_path_runs_the_product(self):
         # What a canonicalizing caller (Rust's fs::canonicalize) makes of a share's path.
         proj = self.dumping_project("unc")
@@ -86,7 +99,8 @@ class TestShimPaths(_ProductRunBase):
         r = self.call(["cmd", "/d", "/c", self.launcher(proj)],
                       env={**self.env, "ENVY_SHIM": str(self.wrapper(proj))})
         self.assertNotEqual(0, r.returncode)
-        self.assertIn("ENVY_SHIM_CMDLINE is not set", r.stderr)
+        self.assertIn("error: product shim: ENVY_SHIM_CMDLINE is not set: 'tool' would run "
+                      "without its arguments", r.stderr)
         self.assertEqual("", r.stdout)
 
     @unittest.skipIf(WINDOWS, "POSIX has no shim")
