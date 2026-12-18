@@ -401,8 +401,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
     # first on PATH that logs its argv and serves objects from a local tree. The log is the
     # proof the mock (and not a real aws) ran.
 
-    def _install_mock_aws(self) -> tuple[Path, Path, Path]:
-        """Create the mock aws CLI. Returns (bindir, s3root, logfile)."""
+    def _install_mock_aws(self, prelude: str = "") -> tuple[Path, Path, Path]:
+        """Create the mock aws CLI; on Windows it runs the batch lines `prelude` first.
+        Returns (bindir, s3root, logfile)."""
         bindir = self._temp_dir / "mockbin"
         s3root = self._temp_dir / "s3root"
         logfile = self._temp_dir / "aws-invocations.log"
@@ -426,6 +427,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
         (bindir / "aws.bat").write_text(
             "@echo off\r\n"
+            + prelude +
             "setlocal EnableDelayedExpansion\r\n"
             '>>"%MOCK_AWS_LOG%" echo %*\r\n'
             'if not "%~1"=="s3" (echo mock aws: unexpected argv: %* >&2 & exit /b 64)\r\n'
@@ -763,14 +765,40 @@ class BootstrapIntegrationTest(EnvyTestCase):
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
     def test_a_launcher_started_by_its_own_launch_refuses(self) -> None:
         """A product shim shadowing a command envy.bat runs starts envy.bat again before
-        envy: the inner one stops rather than download, and so recurse, without end."""
+        envy: the inner one stops rather than download, and so recurse, without end. The
+        flag names the script, in any case."""
         bootstrap = self._setup_test_project("simple.lua")
+        itself = str(bootstrap).upper()
         result = self._run_bootstrap(
-            bootstrap, ["version"], env_overrides={"ENVY_LAUNCHING": "1"}
+            bootstrap, ["version"], env_overrides={"ENVY_LAUNCHING": itself}
         )
         self.assertEqual(1, result.returncode)
         self.assertIn("envy.bat started itself", result.stderr)
         self.assertEqual([], self._server.request_paths)
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
+    def test_another_projects_launcher_runs_under_this_ones_launch(self) -> None:
+        """`aws` may be another project's product, whose shim starts that project's
+        envy.bat with this launch's flag inherited: it is not this script, so it runs. Its
+        manifest stops it at the pin check, past the guard, before any envy binary."""
+        other = self._temp_dir / "other"
+        (other / "tools").mkdir(parents=True)
+        self._write_verbatim(
+            other / "envy.lua", '-- @envy version "other-project"\n\nPACKAGES = {}\n'
+        )
+        launcher = self._stamp_bootstrap(other / "tools" / "envy.bat")
+        manifest = (
+            '-- @envy version "5.6.7"\n'
+            '-- @envy mirror "s3://fake-bucket/releases"\n\nPACKAGES = {}\n'
+        )
+        result, logfile = self._run_s3_bootstrap(
+            manifest, aws_prelude=f'"%ComSpec%" /d /c ""{launcher}" version"\r\n'
+        )
+        self.assertNotIn("started itself", result.stderr)
+        self.assertIn("got 'other-project'", result.stderr)
+        log = self._mock_log(logfile)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}\nlog: {log}")
+        self.assertIn("envy version", result.stderr)
 
     def test_bootstrap_caches_binary(self) -> None:
         """Test that bootstrap uses cached binary when present."""
@@ -1598,8 +1626,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
         prefix: str = "releases",
         seed: bool = True,
         extra_env: dict[str, str] | None = None,
+        aws_prelude: str = "",
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        bindir, s3root, logfile = self._install_mock_aws()
+        bindir, s3root, logfile = self._install_mock_aws(aws_prelude)
         if seed:
             self._seed_s3_release(s3root, prefix, version)
 

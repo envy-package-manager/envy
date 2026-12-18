@@ -3,13 +3,14 @@ REM envy-managed bootstrap script - do not edit
 setlocal EnableDelayedExpansion
 
 REM A product shim earlier on PATH than a command this script runs starts this script again,
-REM ahead of envy; `endlocal` drops the flag before envy runs. System32's own by path: a
+REM ahead of envy; `endlocal` drops the flag before envy runs. The flag names this script:
+REM another project's launcher, started by its own product, runs. System32's own by path: a
 REM product named curl is bin\curl.exe, and an activated shell puts the bin dir first.
-if defined ENVY_LAUNCHING (
+if /i "!ENVY_LAUNCHING!"=="%~f0" (
     echo ERROR: envy.bat started itself: a product shadows a command it runs on PATH >&2
     exit /b 1
 )
-set "ENVY_LAUNCHING=1"
+set "ENVY_LAUNCHING=%~f0"
 set "ENVY_CURL=%SystemRoot%\System32\curl.exe"
 set "ENVY_TAR=%SystemRoot%\System32\tar.exe"
 set "ENVY_CERTUTIL=%SystemRoot%\System32\certutil.exe"
