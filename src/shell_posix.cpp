@@ -382,7 +382,8 @@ class inherited_fds {
 shell_command shell_builtin_command(shell_choice shell,
                                     std::string_view script,
                                     std::string_view name,
-                                    std::vector<std::string> const &args) {
+                                    std::vector<std::string> const &args,
+                                    std::filesystem::path const & /*script_dir*/) {
   if (shell != shell_choice::bash && shell != shell_choice::sh) {
     throw_runtime_error({ "a COMMANDS string's shell, ",
                           shell == shell_choice::cmd ? "cmd" : "powershell",

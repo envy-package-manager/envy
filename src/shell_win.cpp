@@ -19,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <variant>
@@ -198,63 +199,76 @@ std::vector<std::wstring> split_script_lines(std::wstring_view script) {
   return lines;
 }
 
-bool is_powershell_line_empty_or_comment(std::wstring_view line) {
-  for (wchar_t const ch : line) {
-    if (ch == L' ' || ch == L'\t') { continue; }
-    if (ch == L'#') { return true; }
-    return false;
+std::string base64(std::string_view bytes) {
+  constexpr char kDigits[]{
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  };
+  auto const byte{ [&](size_t i) -> std::uint32_t {
+    return i < bytes.size() ? static_cast<unsigned char>(bytes[i]) : 0u;
+  } };
+  std::string out;
+  out.reserve((bytes.size() + 2) / 3 * 4);
+  for (size_t i{ 0 }; i < bytes.size(); i += 3) {
+    std::uint32_t const n{ byte(i) << 16 | byte(i + 1) << 8 | byte(i + 2) };
+    out.push_back(kDigits[n >> 18 & 63]);
+    out.push_back(kDigits[n >> 12 & 63]);
+    out.push_back(i + 1 < bytes.size() ? kDigits[n >> 6 & 63] : '=');
+    out.push_back(i + 2 < bytes.size() ? kDigits[n & 63] : '=');
   }
-  return true;
+  return out;
 }
 
-// Build script contents for PowerShell with optional fail-fast behavior.
-// When check=true, wraps each line with $LASTEXITCODE check to exit immediately on
-// failure.
-std::wstring build_powershell_script_contents(std::string_view script, bool check) {
-  std::wstring user_script{ utf8_to_wstring(script) };
-  auto lines{ split_script_lines(user_script) };
-
-  std::wstring wrapper;
-  wrapper.reserve(user_script.size() * 2 + 256);
-
+// The one PowerShell wrapper, for phases and COMMANDS. The script rides in base64 and
+// runs whole as a scriptblock, so here-strings, `else` lines and backtick continuations
+// stay intact. `check` stops at a cmdlet error ('Stop') and, through PowerShell's own
+// parser, after any statement leaving $LASTEXITCODE nonzero, except inside class and data
+// blocks, which forbid `exit`. `command` splats args from ENVY_COMMAND_ARGS0..n (joined:
+// "a" then ":<base64>" per arg, so never empty) and drops them first.
+std::string build_powershell_script_contents(std::string_view script,
+                                             bool check,
+                                             bool command) {
+  std::string out{ check ? "using namespace System.Management.Automation.Language\r\n"
+                           "$ErrorActionPreference='Stop'\r\n"
+                         : "" };
+  out +=
+      "$envy_script=&{\r\n$t=[Text.Encoding]::UTF8.GetString([Convert]::"
+      "FromBase64String('" +
+      base64(script) + "'))\r\n";
   if (check) {
-    // Stop on PowerShell cmdlet errors immediately
-    wrapper.append(L"$ErrorActionPreference = 'Stop'\r\n");
-    wrapper.append(L"$Error.Clear()\r\n");
-
-    // For PowerShell 7.3+, native commands also respect ErrorActionPreference
-    wrapper.append(
-        L"if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSVersionTable.PSVersion.Minor "
-        L"-ge "
-        L"3) {\r\n");
-    wrapper.append(L"  $PSNativeCommandUseErrorActionPreference = $true\r\n");
-    wrapper.append(L"}\r\n");
+    out +=
+        "$e=$null;$n=[Parser]::ParseInput($t,[ref]$null,[ref]$e)\r\n"
+        "if(!$e.Count){\r\n"
+        "  $o=[Collections.Generic.List[int]]::new()\r\n"
+        "  foreach($s in $n.FindAll({param($x)$q=$x.Parent\r\n"
+        "    if(!($x -is [StatementAst]-and($q -is [NamedBlockAst]-or "
+        "$q -is [StatementBlockAst]))){return $false}\r\n"
+        "    for(;$q;$q=$q.Parent){if($q -is [TypeDefinitionAst]-or "
+        "$q -is [DataStatementAst]){return $false}}\r\n"
+        "    $true},$true)){$o.Add($s.Extent.EndOffset)}\r\n"
+        "  $o.Sort()\r\n"
+        "  for($i=$o.Count-1;$i -ge 0;$i--){\r\n"
+        "    $t=$t.Insert($o[$i],';if($global:LASTEXITCODE){exit "
+        "$global:LASTEXITCODE}')}\r\n"
+        "}\r\n";
   }
-
-  // Emit each line, optionally followed by exit-code check for native commands
-  for (auto const &line : lines) {
-    if (is_powershell_line_empty_or_comment(line)) {
-      wrapper.append(line);
-      wrapper.append(L"\r\n");
-    } else {
-      wrapper.append(line);
-      wrapper.append(L"\r\n");
-      if (check) {
-        // Check $LASTEXITCODE after each non-empty line for native command failures.
-        // $LASTEXITCODE is only set by native commands, not by PowerShell cmdlets.
-        wrapper.append(
-            L"if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE "
-            L"}\r\n");
-      }
-    }
+  out += "[scriptblock]::Create($t)\r\n}\r\nif(!$envy_script){exit 1}\r\n";
+  if (command) {
+    out +=
+        "$envy_args=&{\r\n"
+        "$v='';for($i=0;$null -ne($c=[Environment]::GetEnvironmentVariable("
+        "'ENVY_COMMAND_ARGS'+$i));$i++){\r\n"
+        "  $v+=$c;[Environment]::SetEnvironmentVariable('ENVY_COMMAND_ARGS'+$i,$null)}\r\n"
+        "$p=$v.Split(':');$a=[string[]]::new([Math]::Max(0,$p.Count-1))\r\n"
+        "for($i=1;$i -lt $p.Count;$i++){\r\n"
+        "  "
+        "$a[$i-1]=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[$i]))}"
+        "\r\n"
+        ",$a}\r\n"
+        "& $envy_script @envy_args\r\n";
+  } else {
+    out += "& $envy_script\r\n";
   }
-
-  if (check) {
-    // Final error check for any accumulated PowerShell errors
-    wrapper.append(L"if ($Error.Count -gt 0) { exit 1 }\r\n");
-  }
-  wrapper.append(L"exit 0\r\n");
-  return wrapper;
+  return out + "exit 0\r\n";
 }
 
 // Build script contents for cmd.exe with optional fail-fast behavior.
@@ -376,93 +390,26 @@ std::filesystem::path create_temp_script(std::string_view script,
   }
   handle_closer file_guard{ file };
 
+  // cmd.exe reads UTF-8 natively from Windows 10 build 17134; custom shells get the
+  // script's bytes as is.
+  std::string const content{ envy::visit(
+      match{ [&](shell_choice const &shell_cfg) {
+              return shell_cfg == shell_choice::powershell
+                         ? build_powershell_script_contents(script, inv.check, false)
+                         : build_cmd_script_contents(script, inv.check);
+            },
+             [&](custom_shell_file const &) { return std::string{ script }; },
+             [&](custom_shell_inline const &) { return std::string{ script }; } },
+      inv.shell) };
   DWORD written{ 0 };
-
-  envy::visit(
-      match{
-          [&](shell_choice const &shell_cfg) {
-            if (shell_cfg == shell_choice::powershell) {
-              // UTF-16 BOM + UTF-16 LE content
-              std::wstring const content{ build_powershell_script_contents(script,
-                                                                           inv.check) };
-              wchar_t const bom{ 0xFEFF };
-              if (!::WriteFile(file_guard.get(), &bom, sizeof(bom), &written, nullptr) ||
-                  written != sizeof(bom)) {
-                throw_system_error(::GetLastError(),
-                                   std::system_category(),
-                                   { "WriteFile failed" });
-              }
-              if (!content.empty()) {
-                DWORD const byte_count{ static_cast<DWORD>(content.size() *
-                                                           sizeof(wchar_t)) };
-                if (!::WriteFile(file_guard.get(),
-                                 content.data(),
-                                 byte_count,
-                                 &written,
-                                 nullptr) ||
-                    written != byte_count) {
-                  throw_system_error(::GetLastError(),
-                                     std::system_category(),
-                                     { "WriteFile failed" });
-                }
-              }
-            } else {  // cmd
-              // cmd.exe UTF-8 support: Windows 10 build 17134+ supports UTF-8 (CP_UTF8)
-              // natively. Older versions use system codepage (CP1252, CP932, etc.) which
-              // breaks non-ASCII. This implementation requires Windows 10+; non-ASCII on
-              // older versions will fail.
-              std::string const content{ build_cmd_script_contents(script, inv.check) };
-              if (!content.empty()) {
-                DWORD const byte_count{ static_cast<DWORD>(content.size()) };
-                if (!::WriteFile(file_guard.get(),
-                                 content.data(),
-                                 byte_count,
-                                 &written,
-                                 nullptr) ||
-                    written != byte_count) {
-                  throw_system_error(::GetLastError(),
-                                     std::system_category(),
-                                     { "WriteFile failed" });
-                }
-              }
-            }
-          },
-          [&](custom_shell_file const &) {
-            // Write UTF-8 without BOM for custom shells
-            std::string content{ script };
-            if (!content.empty()) {
-              DWORD const byte_count{ static_cast<DWORD>(content.size()) };
-              if (!::WriteFile(file_guard.get(),
-                               content.data(),
-                               byte_count,
-                               &written,
-                               nullptr) ||
-                  written != byte_count) {
-                throw_system_error(::GetLastError(),
-                                   std::system_category(),
-                                   { "WriteFile failed" });
-              }
-            }
-          },
-          [&](custom_shell_inline const &) {
-            // Write UTF-8 without BOM for custom shells
-            std::string content{ script };
-            if (!content.empty()) {
-              DWORD const byte_count{ static_cast<DWORD>(content.size()) };
-              if (!::WriteFile(file_guard.get(),
-                               content.data(),
-                               byte_count,
-                               &written,
-                               nullptr) ||
-                  written != byte_count) {
-                throw_system_error(::GetLastError(),
-                                   std::system_category(),
-                                   { "WriteFile failed" });
-              }
-            }
-          },
-      },
-      inv.shell);
+  if (!content.empty() && (!::WriteFile(file_guard.get(),
+                                        content.data(),
+                                        static_cast<DWORD>(content.size()),
+                                        &written,
+                                        nullptr) ||
+                           written != content.size())) {
+    throw_system_error(::GetLastError(), std::system_category(), { "WriteFile failed" });
+  }
 
   if (!::FlushFileBuffers(file_guard.get())) {
     throw_system_error(::GetLastError(),
@@ -676,25 +623,36 @@ std::wstring quote_arg(std::wstring_view arg) {
   return result;
 }
 
+std::wstring system_dir() {
+  std::wstring dir(MAX_PATH, L'\0');
+  UINT const n{ ::GetSystemDirectoryW(dir.data(), MAX_PATH) };
+  dir.resize(n);
+  return dir;
+}
+
+// Windows PowerShell 5.1 by full path, which every phase and COMMANDS string runs under.
+std::wstring powershell_exe() {
+  return system_dir() + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+}
+
+// -NoProfile: skip user profiles for consistent, fast startup. The script path follows.
+constexpr std::array<std::string_view, 6> kPowershellFlags{
+  "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"
+};
+
 std::wstring build_command_line_builtin(shell_choice shell,
                                         std::filesystem::path const &script_path) {
-  std::wstring quoted{ L"\"" };
-  quoted.append(script_path.wstring());
-  quoted.push_back(L'"');
-
-  if (shell == shell_choice::powershell) {
-    // -NoProfile: Skip user profile for consistent, fast startup (intentionally breaks
-    // profile-dependent scripts)
-    return L"powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-           L"-File " +
-           quoted;
+  // By full path: a bare name would search the cwd, which may be a project's bin dir.
+  std::wstring const quoted{ L"\"" + script_path.wstring() + L"\"" };
+  if (shell != shell_choice::powershell) {
+    return L"\"" + system_dir() + L"\\cmd.exe\" /D /V:ON /S /C \"" + quoted + L"\"";
   }
-
-  // cmd shell requires nested quotes: ""C:\path\script.cmd""
-  std::wstring command{ L"cmd.exe /D /V:ON /S /C \"" };
-  command.append(quoted);
-  command.push_back(L'"');
-  return command;
+  std::wstring line{ L"\"" + powershell_exe() + L"\"" };
+  for (std::string_view const flag : kPowershellFlags) {
+    line.push_back(L' ');
+    line.append(flag.begin(), flag.end());
+  }
+  return line + L" " + quoted;
 }
 
 std::wstring build_command_line_custom(custom_shell_file const &shell,
@@ -768,30 +726,13 @@ std::wstring ascii_lower(std::wstring s) {
   return s;
 }
 
-std::wstring system_dir() {
-  std::wstring dir(MAX_PATH, L'\0');
-  UINT const n{ ::GetSystemDirectoryW(dir.data(), MAX_PATH) };
-  dir.resize(n);
-  return dir;
-}
-
-// Reads the script and args a COMMANDS string's run left in its env, drops both, and runs
-// the script as a scriptblock: splatting hands `$args` each argument verbatim, `-x` and
-// `--` included. The args are base64 behind a leading "a", so the value is never empty --
-// Windows deletes a variable set to nothing.
-constexpr char kPwshCommandBootstrap[]{
-  "$a=@($env:ENVY_COMMAND_ARGS.Split(':') | Select-Object -Skip 1 | ForEach-Object { "
-  "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); "
-  "$s=[scriptblock]::Create($env:ENVY_COMMAND_SCRIPT); "
-  "Remove-Item Env:ENVY_COMMAND_SCRIPT, Env:ENVY_COMMAND_ARGS; & $s @a"
-};
-
 }  // namespace
 
 shell_command shell_builtin_command(shell_choice shell,
                                     std::string_view script,
                                     std::string_view /*name*/,
-                                    std::vector<std::string> const &args) {
+                                    std::vector<std::string> const &args,
+                                    std::filesystem::path const &script_dir) {
   if (shell == shell_choice::cmd) {
     throw_runtime_error(
         { "a COMMANDS string cannot run in cmd, which re-parses its "
@@ -804,39 +745,21 @@ shell_command shell_builtin_command(shell_choice shell,
                           ", runs only on POSIX" });
   }
 
-  constexpr char kDigits[]{
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  };
-  auto const byte{ [](std::string const &s, size_t i) -> std::uint32_t {
-    return i < s.size() ? static_cast<unsigned char>(s[i]) : 0u;
-  } };
-  std::string encoded{ "a" };
-  for (auto const &arg : args) {
-    encoded.push_back(':');
-    for (size_t i{ 0 }; i < arg.size(); i += 3) {
-      std::uint32_t const n{ byte(arg, i) << 16 | byte(arg, i + 1) << 8 |
-                             byte(arg, i + 2) };
-      encoded.push_back(kDigits[n >> 18 & 63]);
-      encoded.push_back(kDigits[n >> 12 & 63]);
-      encoded.push_back(i + 1 < arg.size() ? kDigits[n >> 6 & 63] : '=');
-      encoded.push_back(i + 2 < arg.size() ? kDigits[n & 63] : '=');
-    }
-  }
-
+  // _wputenv_s holds at most 32766 UTF-16 units a value, so the args come in chunks.
+  constexpr size_t kChunk{ 32000 };
+  std::string joined{ "a" };
+  for (auto const &arg : args) { joined += ":" + base64(arg); }
   shell_env_t env;
-  env["ENVY_COMMAND_SCRIPT"] =
-      wstring_to_utf8(build_powershell_script_contents(script, true));
-  env["ENVY_COMMAND_ARGS"] = std::move(encoded);
-  return { .argv = { wstring_to_utf8(system_dir() +
-                                     L"\\WindowsPowerShell\\v1.0\\powershell.exe"),
-                     "-NoLogo",
-                     "-NoProfile",
-                     "-NonInteractive",
-                     "-ExecutionPolicy",
-                     "Bypass",
-                     "-Command",
-                     kPwshCommandBootstrap },
-           .env = std::move(env) };
+  for (size_t i{ 0 }, at{ 0 }; at < joined.size(); ++i, at += kChunk) {
+    env["ENVY_COMMAND_ARGS" + std::to_string(i)] = joined.substr(at, kChunk);
+  }
+  std::vector<std::string> argv{ wstring_to_utf8(powershell_exe()) };
+  argv.insert(argv.end(), kPowershellFlags.begin(), kPowershellFlags.end());
+  argv.push_back(util_path_to_utf8(
+      shell_script_file(build_powershell_script_contents(script, true, true),
+                        ".ps1",
+                        script_dir)));
+  return { .argv = std::move(argv), .env = std::move(env) };
 }
 
 int shell_exec(std::vector<std::string> const &argv) {

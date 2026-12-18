@@ -244,22 +244,22 @@ void validate_shell_config(T const &shell_cfg) {
   // (doesn't account for ACLs, setuid, etc.). Better to fail at execution time.
 }
 
-// A custom file shell's copy of `script`, named by content: an exec leaves no one to
-// delete it, and the next run of the same script finds it in place.
-std::filesystem::path command_script_file(custom_shell_file const &shell,
-                                          std::string_view script,
-                                          std::filesystem::path const &script_dir) {
-  std::string keyed{ shell.ext };
+}  // namespace
+
+std::filesystem::path shell_script_file(std::string_view content,
+                                        std::string_view ext,
+                                        std::filesystem::path const &dir) {
+  std::string keyed{ ext };
   keyed.push_back('\0');
-  keyed.append(script);
+  keyed.append(content);
   auto const digest{ blake3_hash(keyed.data(), keyed.size()) };
-  std::filesystem::path const file{ script_dir /
-                                    (util_bytes_to_hex(digest.data(), 8) + shell.ext) };
+  std::filesystem::path const file{ dir / (util_bytes_to_hex(digest.data(), 8) +
+                                           std::string{ ext }) };
   std::error_code ec;
   if (std::filesystem::exists(file, ec)) { return file; }
-  std::filesystem::create_directories(script_dir);
+  std::filesystem::create_directories(dir);
   try {
-    util_write_file(file, script);
+    util_write_file(file, content);
   } catch (std::exception const &) {
     // A concurrent run renamed the same bytes in first, and Windows refuses to replace
     // the copy its shell has open.
@@ -267,8 +267,6 @@ std::filesystem::path command_script_file(custom_shell_file const &shell,
   }
   return file;
 }
-
-}  // namespace
 
 shell_command shell_command_for(resolved_shell const &shell,
                                 std::string_view script,
@@ -279,21 +277,22 @@ shell_command shell_command_for(resolved_shell const &shell,
     argv.insert(argv.end(), args.begin(), args.end());
     return shell_command{ .argv = std::move(argv), .env = {} };
   } };
-  return envy::visit(match{ [&](shell_choice choice) {
-                             return shell_builtin_command(choice, script, name, args);
-                           },
-                            [&](custom_shell_inline const &s) {
-                              auto argv{ s.argv };
-                              argv.emplace_back(script);
-                              return with_args(std::move(argv));
-                            },
-                            [&](custom_shell_file const &s) {
-                              auto argv{ s.argv };
-                              argv.push_back(util_path_to_utf8(
-                                  command_script_file(s, script, script_dir)));
-                              return with_args(std::move(argv));
-                            } },
-                     shell);
+  return envy::visit(
+      match{ [&](shell_choice choice) {
+              return shell_builtin_command(choice, script, name, args, script_dir);
+            },
+             [&](custom_shell_inline const &s) {
+               auto argv{ s.argv };
+               argv.emplace_back(script);
+               return with_args(std::move(argv));
+             },
+             [&](custom_shell_file const &s) {
+               auto argv{ s.argv };
+               argv.push_back(
+                   util_path_to_utf8(shell_script_file(script, s.ext, script_dir)));
+               return with_args(std::move(argv));
+             } },
+      shell);
 }
 
 void shell_validate_custom(custom_shell const &cfg) {

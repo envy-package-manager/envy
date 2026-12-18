@@ -73,12 +73,23 @@ std::wstring env_wide(char const *s) {
 }  // namespace
 
 // _wputenv_s writes the CRT's copy and the OS block both, so getenv and children agree.
-// An empty value removes the name: the CRT cannot hold one.
+// An empty value removes the name: the CRT cannot hold one. A value of 32767 UTF-16 units
+// or more fast-fails the process inside the CRT, so it throws here instead.
 void env_var_set(char const *name, char const *value) {
   if (name == nullptr || value == nullptr) {
     throw std::invalid_argument("env_var_set: null name or value");
   }
-  if (::_wputenv_s(env_wide(name).c_str(), env_wide(value).c_str()) != 0) {
+  constexpr size_t kValueMax{ 32766 };
+  std::wstring const wide{ env_wide(value) };
+  if (wide.size() > kValueMax) {
+    throw_runtime_error({ "env_var_set: ",
+                          name,
+                          " is ",
+                          std::to_string(wide.size()),
+                          " UTF-16 units long; Windows holds at most ",
+                          std::to_string(kValueMax) });
+  }
+  if (::_wputenv_s(env_wide(name).c_str(), wide.c_str()) != 0) {
     throw_runtime_error({ "env_var_set: failed to set ", name });
   }
 }
