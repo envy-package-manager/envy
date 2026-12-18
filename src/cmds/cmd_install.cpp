@@ -4,10 +4,12 @@
 #include "cache.h"
 #include "deploy.h"
 #include "engine.h"
+#include "env_ops.h"
 #include "luarc.h"
 #include "manifest.h"
 #include "pkg_state.h"
 #include "product_util.h"
+#include "run_chain.h"
 #include "tui.h"
 #include "util.h"
 
@@ -19,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -99,15 +102,28 @@ bool install_project(cmd_install::cfg const &cfg,
                      manifest const &m,
                      cache &c,
                      bool for_run) {
-  auto const lock{ c.lock_install(m.manifest_path, !for_run, [&] {
+  // An install of this manifest above this call -- a SETUP pair's command is its child --
+  // holds the lock for good: never wait on it. Any other holder finishes first.
+  std::string const key{ run_chain_key(m.manifest_path) };
+  std::string const *const above{ env_get(env_pristine(), kEnvInstalling) };
+  std::string_view const chain{ above ? std::string_view{ *above } : std::string_view{} };
+  auto const lock{ c.lock_install(m.manifest_path, !run_chain_installing(chain, key), [&] {
     tui::info("install: waiting for another envy installing %s",
               m.manifest_path.string().c_str());
   }) };
   if (!lock) {
-    tui::debug("install: another envy is installing %s; the run installs its closure only",
-               m.manifest_path.string().c_str());
+    if (!for_run) {
+      throw_runtime_error({ "install: ",
+                            m.manifest_path,
+                            " is installing above this call, which would wait on it" });
+    }
+    tui::debug(
+        "install: an install above this run holds %s; the run installs its "
+        "closure only",
+        m.manifest_path.string().c_str());
     return false;
   }
+  env_installing_scope const installing{ run_chain_with_installing(chain, key) };
   // A run's packages bump the generation themselves when they do work (phase_completion).
   std::optional<activation_refresh_guard> refresh;
   if (!for_run) { refresh.emplace(c.root(), m.manifest_path); }

@@ -18,6 +18,7 @@
 #include "product_run.h"
 #include "product_util.h"
 #include "reexec.h"
+#include "run_chain.h"
 #include "shell.h"
 #include "tui.h"
 #include "util.h"
@@ -71,10 +72,9 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
                                               shell_env_t const &live) {
   std::string const *const raw{ env_get(live, kEnvPhase) };
   if (!raw || !cfg.project_dir || cfg.manifest_path) { return std::nullopt; }
-  picojson::value at;
-  if (!picojson::parse(at, *raw).empty() || !at.is<picojson::object>()) {
-    return std::nullopt;
-  }
+  auto const parsed{ run_chain_parse(*raw) };
+  if (!parsed || !parsed->is<picojson::object>()) { return std::nullopt; }
+  picojson::value const &at{ *parsed };
   auto const text{ [&](char const *key) {
     auto const &v{ at.get(key) };
     return v.is<std::string>() ? v.get<std::string>() : std::string{};
@@ -153,59 +153,19 @@ cmd_install::cfg install_cfg_of(cmd_bin::cfg const &cfg,
   return install;
 }
 
-// What an install pass covered: all of `envy install`, or these queries.
-struct run_marker {
-  bool all{ false };
-  std::vector<std::string> queries;
-};
-
-// The manifest's bytes, digested: a tool that outlives an edit -- a shell or an IDE a
-// command started -- installs again.
-std::string manifest_digest(manifest const &m) {
-  auto const bytes{ util_read_file_or_empty(m.manifest_path) };
-  auto const digest{ blake3_hash(bytes.data(), bytes.size()) };
+// What an install pass's marker answers to: every manifest file the load ran, and the
+// cache it installed into. A tool that outlives an edit -- a shell or an IDE a command
+// started -- or that points at another cache installs again.
+std::string marker_digest(manifest const &m, cache const &c) {
+  std::string const inputs{ m.inputs_digest + '\0' + run_chain_key(c.root()) };
+  auto const digest{ blake3_hash(inputs.data(), inputs.size()) };
   return util_bytes_to_hex(digest.data(), 8);
 }
 
-// kEnvRunInstalled as `live` carries it for `m` unchanged; nullopt if absent, another
-// manifest's, or from bytes since edited.
-std::optional<run_marker> inherited_marker(shell_env_t const &live, manifest const &m) {
-  std::string const *const raw{ env_get(live, kEnvRunInstalled) };
-  picojson::value v;
-  if (!raw || !picojson::parse(v, *raw).empty() || !v.is<picojson::object>() ||
-      !v.get("manifest").is<std::string>() || !v.get("digest").is<std::string>()) {
-    return std::nullopt;
-  }
-  std::error_code ec;
-  if (v.get("digest").get<std::string>() != manifest_digest(m) ||
-      !std::filesystem::equivalent(
-          util_path_from_utf8(v.get("manifest").get<std::string>()),
-          m.manifest_path,
-          ec)) {
-    return std::nullopt;
-  }
-  run_marker r{ .all = v.get("installed").is<bool>() && v.get("installed").get<bool>(),
-                .queries = {} };
-  if (v.get("installed").is<picojson::array>()) {
-    for (auto const &q : v.get("installed").get<picojson::array>()) {
-      if (q.is<std::string>()) { r.queries.push_back(q.get<std::string>()); }
-    }
-  }
-  return r;
-}
-
-std::string marker_json(manifest const &m, run_marker const &r) {
-  picojson::object o;
-  o["manifest"] = picojson::value{ util_path_to_utf8(m.manifest_path) };
-  o["digest"] = picojson::value{ manifest_digest(m) };
-  if (r.all) {
-    o["installed"] = picojson::value{ true };
-  } else {
-    picojson::array qs;
-    for (auto const &q : r.queries) { qs.emplace_back(q); }
-    o["installed"] = picojson::value{ std::move(qs) };
-  }
-  return picojson::value{ std::move(o) }.serialize();
+// The env value `name` holds in `env`; empty when absent.
+std::string env_text(shell_env_t const &env, char const *name) {
+  std::string const *const v{ env_get(env, name) };
+  return v ? *v : std::string{};
 }
 
 // What `c` installs first on this host; nullopt: its closure alone. A query whose package
@@ -231,50 +191,6 @@ std::optional<run_marker> install_scope(project_command const &c, manifest const
                return r.queries.empty() ? std::nullopt : std::optional{ std::move(r) };
              } },
       c.install);
-}
-
-bool covers(std::optional<run_marker> const &have, run_marker const &want) {
-  return have &&
-         (have->all || (!want.all && std::ranges::all_of(want.queries, [&](auto &q) {
-            return std::ranges::find(have->queries, q) != have->queries.end();
-          })));
-}
-
-run_marker merged(std::optional<run_marker> have, run_marker const &want) {
-  if (!have) { return want; }
-  have->all = have->all || want.all;
-  for (auto const &q : want.queries) {
-    if (std::ranges::find(have->queries, q) == have->queries.end()) {
-      have->queries.push_back(q);
-    }
-  }
-  return *have;
-}
-
-// kEnvRunCommands: { "<manifest>": ["name", ...] } -- the COMMANDS names running above.
-picojson::object running_commands(shell_env_t const &live) {
-  std::string const *const raw{ env_get(live, kEnvRunCommands) };
-  picojson::value v;
-  if (!raw || !picojson::parse(v, *raw).empty() || !v.is<picojson::object>()) {
-    return {};
-  }
-  return v.get<picojson::object>();
-}
-
-bool is_running(picojson::object const &running,
-                manifest const &m,
-                std::string const &name) {
-  for (auto const &[path, names] : running) {
-    std::error_code ec;
-    if (!names.is<picojson::array>() ||
-        !std::filesystem::equivalent(util_path_from_utf8(path), m.manifest_path, ec)) {
-      continue;
-    }
-    for (auto const &n : names.get<picojson::array>()) {
-      if (n.is<std::string>() && n.get<std::string>() == name) { return true; }
-    }
-  }
-  return false;
 }
 
 // A COMMANDS entry as `envy bin` execs it: rendered against the host graph `eng` resolved,
@@ -399,10 +315,13 @@ std::optional<exec_request> plan_run(
   }
   std::string const &name{ cfg.name };
 
-  auto running{ running_commands(live) };
+  std::string const key{ run_chain_key(m->manifest_path) };
+  std::string const digest{ marker_digest(*m, *c) };
+  std::string const installed_above{ env_text(live, kEnvRunInstalled) };
+  std::string const running_above{ env_text(live, kEnvRunCommands) };
   project_command const *const declared{ at || cfg.product ? nullptr
                                                            : m->find_command(name) };
-  bool const nested{ declared && is_running(running, *m, name) };
+  bool const nested{ declared && run_chain_running(running_above, key, name) };
   std::string const above{ "COMMANDS[\"" + name + "\"] already runs above this call" };
   if (cfg.command) {  // asked for the command: wherever the name means a product, fail
     if (at) { throw_runtime_error({ "bin: a phase runs products, never COMMANDS" }); }
@@ -423,13 +342,14 @@ std::optional<exec_request> plan_run(
     return std::nullopt;
   }
 
-  auto marker{ inherited_marker(live, *m) };
+  auto marker{ run_chain_installed(installed_above, key, digest) };
   if (command) {
-    // Not while another install of it runs: a phase of that install may be our caller.
+    // Not under an install of this manifest: a SETUP pair of that install may be our
+    // caller.
     if (auto const want{ install_scope(*command, *m) };
-        want && !covers(marker, *want) &&
+        want && !run_marker_covers(marker, *want) &&
         install_project(install_cfg_of(cfg, want->queries), *m, *c, true)) {
-      marker = merged(marker, *want);
+      marker = run_marker_merged(marker, *want);
     }
   }
 
@@ -467,17 +387,15 @@ std::optional<exec_request> plan_run(
   }() };
   if (!command) { plan.argv.insert(plan.argv.end(), args.begin(), args.end()); }
   if (!at) {
-    if (marker) { env_put(plan.to, kEnvRunInstalled, marker_json(*m, *marker)); }
-    if (command) {
-      picojson::array &names{ [&]() -> picojson::array & {
-        auto &v{ running[util_path_to_utf8(m->manifest_path)] };
-        if (!v.is<picojson::array>()) { v = picojson::value{ picojson::array{} }; }
-        return v.get<picojson::array>();
-      }() };
-      names.emplace_back(name);
+    if (marker) {
+      env_put(plan.to,
+              kEnvRunInstalled,
+              run_chain_with_installed(installed_above, key, digest, *marker));
     }
-    if (!running.empty()) {
-      env_put(plan.to, kEnvRunCommands, picojson::value{ running }.serialize());
+    if (command) {
+      env_put(plan.to, kEnvRunCommands, run_chain_with_running(running_above, key, name));
+    } else if (!running_above.empty()) {
+      env_put(plan.to, kEnvRunCommands, running_above);
     }
   }
   return exec_request{ .argv = std::move(plan.argv),

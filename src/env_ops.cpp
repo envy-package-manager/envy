@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -323,6 +325,31 @@ shell_env_t const &env_pristine() {
     return env;
   }() };
   return pristine;
+}
+
+namespace {
+
+// Set while an install holds its lock; read by workers building a phase's env.
+std::mutex g_installing_mutex;
+std::optional<std::string> g_installing;
+
+}  // namespace
+
+shell_env_t env_for_children() {
+  shell_env_t env{ env_pristine() };
+  std::lock_guard const lock{ g_installing_mutex };
+  if (g_installing) { env_put(env, kEnvInstalling, *g_installing); }
+  return env;
+}
+
+env_installing_scope::env_installing_scope(std::string value) {
+  std::lock_guard const lock{ g_installing_mutex };
+  prev_ = std::exchange(g_installing, std::move(value));
+}
+
+env_installing_scope::~env_installing_scope() {
+  std::lock_guard const lock{ g_installing_mutex };
+  g_installing = std::move(prev_);
 }
 
 std::vector<std::string> env_changed_names(shell_env_t const &a, shell_env_t const &b) {

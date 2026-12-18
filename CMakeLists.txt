@@ -402,6 +402,7 @@ set(ENVY_BASE_SOURCES
     src/product_shim.cpp
     src/product_util.cpp
     src/reexec.cpp
+    src/run_chain.cpp
     src/self_deploy.cpp
     src/phases/phase_build.cpp
     src/phases/phase_check.cpp
@@ -659,6 +660,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/product_shim_tests.cpp
     src/product_util_tests.cpp
     src/reexec_tests.cpp
+    src/run_chain_tests.cpp
     src/semver_tests.cpp
     src/sha256_tests.cpp
     src/sol_util_tests.cpp

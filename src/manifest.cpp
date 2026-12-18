@@ -955,9 +955,11 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
   auto const project_root{ manifest_path.empty()
                                ? std::filesystem::path{}
                                : util_canonical_path(manifest_path).parent_path() };
+  auto const inputs{ std::make_shared<blake3_stream>() };
+  inputs->update(content.data(), content.size());
   auto state{ sol_util_make_lua_state() };
   lua_envy_install(*state, project_root);
-  lua_envy_subproject_install(*state, meta.version, manifest_path);
+  lua_envy_subproject_install(*state, meta.version, manifest_path, inputs);
   // Replaces the refusal every other Lua state carries: this is manifest scope.
   lua_envy_loadenv_bundle_install(*state, c, manifest_path, project_root);
 
@@ -976,6 +978,8 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
   m->manifest_path = manifest_path;
   m->project_root = project_root;
   m->meta = std::move(meta);
+  auto const digest{ inputs->finalize() };
+  m->inputs_digest = util_bytes_to_hex(digest.data(), digest.size());
   m->lua_ = std::move(state);  // Keep lua state alive for DEFAULT_SHELL access
 
   auto const bundles{ bundle::parse_aliases((*m->lua_)["BUNDLES"], manifest_path) };

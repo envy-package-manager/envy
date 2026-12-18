@@ -186,7 +186,9 @@ class TestCommands(_ProductRunBase):
              '{ spec = "local.flag@r1", source = "flag.lua", setup = { "main" } }'])
 
     def marker(self, out: dict) -> dict:
-        return json.loads(out["env"]["ENVY_RUN_INSTALLED"])
+        """The run marker's one entry, keyed by its manifest: that key folded in."""
+        [(manifest, entry)] = json.loads(out["env"]["ENVY_RUN_INSTALLED"]).items()
+        return {**entry, "manifest": manifest}
 
     # -- forms ----------------------------------------------------------------
 

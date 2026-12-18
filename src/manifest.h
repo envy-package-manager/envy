@@ -132,6 +132,9 @@ struct manifest : unmovable {
   std::filesystem::path manifest_path;
   std::filesystem::path project_root;  // canonical; root's envy.PROJECT_ROOT, SETUP cwd
   envy_meta meta;
+  // Hex digest of every file the load ran: these bytes, then each envy.subproject's path
+  // and bytes in load order.
+  std::string inputs_digest;
 
   // Where `vendor = true` entries land, relative to this manifest. No default: an entry
   // that needs it and does not find it is an error naming that entry.
