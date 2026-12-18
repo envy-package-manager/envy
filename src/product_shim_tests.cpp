@@ -1,9 +1,11 @@
 #include "product_shim.h"
 
+#include "bootstrap.h"
 #include "doctest.h"
 
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -99,6 +101,8 @@ TEST_CASE("product_shim_argv: any other argv is not the shim's") {
   CHECK_FALSE(
       envy::product_shim_argv({ "envy.exe", "--project", "bin", "cache" }, "gn", nullptr)
           .has_value());  // nor needs its command line
+  CHECK_FALSE(envy::product_shim_argv({ "envy.exe", "--project", "bin" }, "", nullptr)
+                  .has_value());  // no name, no shim: nothing would run without its args
 }
 
 TEST_CASE("product_shim_argv: the shim's argv without its command line is an error") {
@@ -107,4 +111,46 @@ TEST_CASE("product_shim_argv: the shim's argv without its command line is an err
       envy::product_shim_argv({ "envy.exe", "--project", "bin" }, "gn", nullptr),
       "ENVY_SHIM_CMDLINE is not set: 'gn' would run without its arguments",
       std::runtime_error);
+}
+
+// What marks a bin-dir file envy's, the shim included: install replaces only those.
+
+TEST_CASE("bootstrap_head_is_envy_managed: the shim's line follows MZ in its DOS header") {
+  std::string shim{ "MZ\n# envy-managed schema \"8\" source \"0123456789ab\"\n" };
+  shim.resize(0x3C, '\0');
+  shim.append(std::string_view{ "\x80\0\0\0PE\0\0", 8 });
+  CHECK(envy::bootstrap_head_is_envy_managed(shim));
+
+  std::string other{ "MZ\x90\0\x03\0\0\0\x04\0\0\0\xff\xff", 14 };
+  other += "This program cannot be run in DOS mode.\r\r\n$";
+  CHECK_FALSE(envy::bootstrap_head_is_envy_managed(other));  // anyone else's exe
+}
+
+TEST_CASE("bootstrap_head_is_envy_managed: a comment in the first three lines claims") {
+  for (char const *head : { "# envy-managed\n",
+                            "@echo off\r\nrem envy-managed schema \"7\"\r\n",
+                            "@echo off\r\nREM envy-managed\r\n",
+                            "\t:: envy-managed\n",
+                            "@rem envy-managed\n",
+                            "#!/bin/sh\n#\n  # envy-managed\n" }) {
+    CAPTURE(head);
+    CHECK(envy::bootstrap_head_is_envy_managed(head));
+  }
+  for (char const *head : { "#!/bin/sh\n#\n#\n# envy-managed\n",  // the fourth line
+                            "local marker = 'envy-managed'\n",    // no comment
+                            "echo envy-managed\n",
+                            "remark envy-managed\n" }) {
+    CAPTURE(head);
+    CHECK_FALSE(envy::bootstrap_head_is_envy_managed(head));
+  }
+}
+
+TEST_CASE("bootstrap_head_is_envy_managed: nothing past the bounded head counts") {
+  // As bootstrap_is_envy_managed reads a file: a marker it would cut off is no claim.
+  auto const head_with_marker_at{ [](std::size_t at) {
+    return std::string(at - 1, 'x') + "\n# envy-managed\n";
+  } };
+  std::size_t const fits{ envy::kBootstrapManagedHead - sizeof "# envy-managed" + 1 };
+  CHECK(envy::bootstrap_head_is_envy_managed(head_with_marker_at(fits)));
+  CHECK_FALSE(envy::bootstrap_head_is_envy_managed(head_with_marker_at(fits + 1)));
 }
