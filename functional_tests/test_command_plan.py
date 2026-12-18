@@ -8,12 +8,14 @@ fails the install instead.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
 import unittest
 from pathlib import Path
 
+from . import test_product_shim
 from .test_product_run import WINDOWS, _ProductRunBase
 
 EXT = '(envy.PLATFORM == "windows" and ".bat" or "")'
@@ -253,6 +255,53 @@ class TestPhaseRunsACommandName(_ProductRunBase):
         r = self.run_envy("install", "--manifest", proj / "envy.lua", env=self.env)
         self.assertNotEqual(0, r.returncode)
         self.assertIn("it is a COMMANDS entry, which a phase never runs", r.stderr)
+
+
+_HOST_OS = "windows" if WINDOWS else ("darwin" if sys.platform == "darwin" else "linux")
+
+
+class TestAProductAskNeverRunsACommand(_ProductRunBase):
+    """`envy product x` and `envy bin --product x` name a product: a COMMANDS entry of that
+    name never answers, and one alone says how it runs."""
+
+    NON_HOST = test_product_shim.TestCommands.NON_HOST
+    with_bystander = test_product_shim.TestCommands.with_bystander
+    commands = test_product_shim.TestCommands.commands
+
+    def ask(self, proj: Path, verb: str, *argv: str):
+        return self.run_envy(verb, "--manifest", proj / "envy.lua", *argv, env=self.env)
+
+    def test_a_name_both_answers_with_the_product(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'tool = { "{{tool}}", "from-command" }')
+        r = self.ask(proj, "product", "tool")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("from-command", r.stdout)
+        r = self.ask(proj, "bin", "--product", "tool", "--", "a")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["a"], json.loads(r.stdout)["argv"])
+
+    def test_a_command_alone_is_no_product(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, 'hello = { "{{tool}}", "x" }')
+        for argv in (("product", "hello"), ("bin", "--product", "hello")):
+            with self.subTest(argv=argv):
+                r = self.ask(proj, *argv)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn("no package on this host provides 'hello'; "
+                              'COMMANDS["hello"] is a command, not a product: run it with '
+                              "envy bin hello -- <args>", r.stderr)
+
+    def test_a_command_alone_off_its_platforms_says_so(self):
+        proj, _ = self.with_bystander()
+        self.commands(proj, f'hello = {{ run = {{ "{{{{tool}}}}" }}, '
+                            f'platforms = {{ "{self.NON_HOST}" }} }}')
+        for argv in (("product", "hello"), ("bin", "--product", "hello")):
+            with self.subTest(argv=argv):
+                r = self.ask(proj, *argv)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn('COMMANDS["hello"] is a command, not a product, and doesn\'t '
+                              f"run on {_HOST_OS}-", r.stderr)
 
 
 if __name__ == "__main__":

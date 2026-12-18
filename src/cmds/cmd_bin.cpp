@@ -103,11 +103,13 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
 
 // The tool as that phase runs it, in the caller's env and cwd; nothing installs, so a
 // package mid-build runs its own products without re-entering its lock. A name the phase
-// may not run is whatever PATH holds past the bin dir, as if the script weren't there.
+// may not run is whatever PATH holds past the bin dir, as if the script weren't there --
+// unless `product_only`: asked for the product, it fails.
 tool_plan plan_phase_tool(engine &eng,
                           manifest const &m,
                           calling_phase const &at,
                           std::string const &name,
+                          bool product_only,
                           shell_env_t live) {
   pkg *const p{ eng.find_exact(pkg_key{ at.pkg }) };
   if (!p || pkg_cache_hash(*p) != at.hash) {
@@ -123,6 +125,16 @@ tool_plan plan_phase_tool(engine &eng,
   auto argv{ [&] {
     if (auto own{ product_phase_argv(p, at.phase, name, at.root, path, cwd) }) {
       return std::move(*own);
+    }
+    if (product_only) {  // asked for the product: never the host's tool of its name
+      throw_runtime_error({ "bin: the ",
+                            pkg_phase_name(at.phase),
+                            " phase of ",
+                            at.pkg,
+                            " may not run product '",
+                            name,
+                            "': it runs its dependencies' products, and its own once "
+                            "installed" });
     }
     auto found{ product_util_find_program(name, { name }, at.root, path, cwd, &at.bin) };
     return std::vector<std::string>{ found ? std::move(*found) : name };
@@ -391,7 +403,7 @@ std::optional<exec_request> plan_run(
         }
       }
       eng.resolve_graph(roots);
-      return plan_phase_tool(eng, *m, *at, name, std::move(live));
+      return plan_phase_tool(eng, *m, *at, name, cfg.product, std::move(live));
     }
     eng.resolve_graph(
         engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
@@ -414,7 +426,8 @@ std::optional<exec_request> plan_run(
                             nested ? above + ", and " : std::string{},
                             "no package on this host provides '",
                             name,
-                            "'" });
+                            "'",
+                            cfg.product ? product_run_command_hint(*m, name) : "" });
     }
     product_run_install(eng, { provider });
     return product_run_plan(eng, *m, provider, name, "bin");

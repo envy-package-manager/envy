@@ -32,6 +32,11 @@ std::string product_run_program(std::string const &value,
                                 envy_meta const &meta,
                                 std::string const *path_list);
 
+// Appended to "no package on this host provides 'name'" when COMMANDS runs `name`: a
+// product ask never runs a command, so this says how that one runs, or that it doesn't
+// here. Empty if COMMANDS has no `run` for `name`.
+std::string product_run_command_hint(manifest const &m, std::string const &name);
+
 // A tool as it execs: its argv, and the env it was planned from and runs in.
 struct tool_plan {
   std::vector<std::string> argv;  // UTF-8, as shell_exec reads it

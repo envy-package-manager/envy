@@ -4,11 +4,13 @@
 #include "env_ops.h"
 #include "manifest.h"
 #include "pkg.h"
+#include "platform.h"
 #include "product_util.h"
 #include "util.h"
 
 #include <filesystem>
 #include <system_error>
+#include <variant>
 
 namespace envy {
 
@@ -32,6 +34,18 @@ std::string product_run_program(std::string const &value,
                                         bin.empty() ? nullptr : &bin) };
   if (!found) { throw_runtime_error({ what, " runs '", value, "', not found on PATH" }); }
   return std::move(*found);
+}
+
+std::string product_run_command_hint(manifest const &m, std::string const &name) {
+  project_command const *const c{ m.find_command(name) };
+  if (!c || std::holds_alternative<project_command::product>(c->run)) { return {}; }
+  std::string const is{ "; COMMANDS[\"" + name + "\"] is a command, not a product" };
+  auto const os{ platform::os_name() };
+  auto const arch{ platform::arch_name() };
+  return util_platform_matches(c->platforms, os, arch)
+             ? is + ": run it with envy bin " + name + " -- <args>"
+             : is + ", and doesn't run on " + std::string{ os } + "-" +
+                   std::string{ arch };
 }
 
 tool_plan product_run_plan(engine &eng,

@@ -152,13 +152,10 @@ void cmd_product::execute() {
   // for the platform's shell.
   pkg *const provider{ eng.find_product_provider(cfg_.product_name) };
   if (!provider) {
-    throw_runtime_error(
-        { "product: no package on this host provides '",
-          cfg_.product_name,
-          "'",
-          m->find_command(cfg_.product_name)
-              ? "; it is a COMMANDS entry: run `envy bin " + cfg_.product_name + "`"
-              : std::string{} });
+    throw_runtime_error({ "product: no package on this host provides '",
+                          cfg_.product_name,
+                          "'",
+                          product_run_command_hint(*m, cfg_.product_name) });
   }
   product_run_install(eng, { provider });
   std::string const rendered_value{

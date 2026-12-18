@@ -189,8 +189,9 @@ bundle bump moves no entry.
 and prints the rendered value to stdout — a command quoted for the platform's shell, for
 `eval`/`Invoke-Expression`, its program resolved as `envy bin` resolves it; scripts wanting
 an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs at DEBUG, so
-`$(envy product x)` stays quiet; a lazy install still reports. It never reads `COMMANDS`:
-naming the product asks for it. Running is `envy bin`'s, what deployed scripts call (see
+`$(envy product x)` stays quiet; a lazy install still reports. A name `COMMANDS`
+also declares still answers with the product: naming the product asks for it. A name only
+`COMMANDS` runs fails, saying how it runs, or that it doesn't on this host. Running is `envy bin`'s, what deployed scripts call (see
 `docs/commands.md`). With no argument it lists every product:
 aligned `name  value  provider (user-managed)` rows on stderr (a command as declared; a function's result, or `(function)` off its platforms), or
 with `--json` a `{ name: resolved_value }` object on stdout, a command as its argv array

@@ -512,6 +512,35 @@ class TestPhaseProducts(EnvyTestCase):
                           header='COMMANDS = { rec = { "{{py}}", "-c", "pass" } }\n')
         self.fails(m, "a phase runs products, never COMMANDS")
 
+    def test_a_phase_asking_for_a_product_runs_it(self):
+        c = self.consumer('BUILD = "envy bin --product rec out.json a b"\n')
+        m = self.manifest(("local.c@v1", c), deploy=True,
+                          header='COMMANDS = { rec = { "{{py}}", "-c", "raise SystemExit(9)" } }\n')
+        self.assertEqual(["a", "b"], self.recorded(m))
+
+    def test_a_phase_asking_for_a_product_it_may_not_run_fails(self):
+        """Not the host's `zz`, which a bare name would run: --product asked for the
+        project's, which is no dependency of c's."""
+        out = self.work / "zz.json"
+        c = self.consumer(f'BUILD = "envy bin --product zz {out.as_posix()} h"\n')
+        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
+                          deploy=True)
+        r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("bin: the build phase of local.c@v1 may not run product 'zz'",
+                      r.stderr)
+        self.assertFalse(out.exists(), "the host's zz ran")
+
+    def test_a_phase_asking_for_its_own_unbuilt_product_fails(self):
+        out = self.work / "own.json"
+        c = self.consumer(f'BUILD = "envy bin --product zown {out.as_posix()} o"\n'
+                          'PRODUCTS = { zown = "bin/zown" }\n')
+        m = self.manifest(("local.c@v1", c), deploy=True)
+        r = self.install(m, env=self.host_tool("zown"), timeout=TIMEOUT)
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("may not run product 'zown'", r.stderr)
+        self.assertFalse(out.exists(), "the host's zown ran")
+
     def test_package_stamps_the_scripts_its_phases_run(self):
         """No install ever ran: `package` stamps the bin dir before c's BUILD needs `rec`."""
         c = self.consumer('BUILD = "rec out.json a b"\n')
