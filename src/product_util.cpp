@@ -536,8 +536,8 @@ std::vector<std::string> product_util_parse_command(sol::object const &obj,
         { "PRODUCTS entry '", key, "' ", what, " ", why, " in spec '", id, "'" });
   } };
   auto out{ product_util_parse_argv(obj, fail) };
-  // A literal relative program names nothing every surface agrees on: `bin` anchors it
-  // at the project root, a phase at its run dir. A cache-managed spec's own are pkg_dir's.
+  // A literal relative program anchors at the project root, in `bin` and phases alike, but
+  // a cache-managed spec's own programs are pkg_dir's: it must join them to pkg_dir.
   std::filesystem::path const program{ out.front() };
   if (!user_managed &&
       std::ranges::all_of(product_util_placeholders(out.front()),
