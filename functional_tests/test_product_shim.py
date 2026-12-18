@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -514,6 +515,51 @@ class TestBinDirNames(EnvyTestCase):
 
     def sync(self, *flags):
         return self.run_envy("install", "--sync-only", *flags, "--manifest", self.manifest)
+
+    def stale_read_only_shim(self) -> Path:
+        """tool.exe from another product_shim.c, read-only, as a Perforce checkout has it."""
+        self.assertEqual(0, self.sync().returncode)
+        exe = self.bin / "tool.exe"
+        stale = bytearray(exe.read_bytes())
+        stale[0x30] ^= 1
+        exe.write_bytes(bytes(stale))
+        exe.chmod(stat.S_IREAD)
+        return exe
+
+    def assertRestamped(self, exe: Path) -> None:
+        self.assertEqual(test_config.product_shim().read_bytes(), exe.read_bytes())
+        self.assertFalse(exe.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+        self.assertEqual([], [p.name for p in self.bin.iterdir()
+                              if p.is_file() and p.name.startswith(".envy-tmp-")])
+
+    @unittest.skipUnless(WINDOWS, "Windows refuses to replace a read-only file")
+    def test_a_read_only_stale_shim_is_restamped(self):
+        # Moved aside, which Windows allows, then dropped once the new one is in place.
+        exe = self.stale_read_only_shim()
+        r = self.sync()
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertRestamped(exe)
+
+    @unittest.skipUnless(WINDOWS, "Windows reuses pids, and won't replace a running image")
+    @unittest.skipIf(os.environ.get("ENVY_TEST_WRAPPER"), "the wrapper's pid is not envy's")
+    def test_an_aside_name_a_dead_envy_left_is_passed_over(self):
+        # An earlier envy with this pid left asides whose images still run, which Windows
+        # won't replace: directories stand in for them. Made as envy starts, well before
+        # it loads, resolves and reaches the write; were it first, it would only pass.
+        exe = self.stale_read_only_shim()
+        p = subprocess.Popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), "install", "--sync-only",
+             "--manifest", str(self.manifest)],
+            cwd=self.project_root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace")
+        for seq in range(16):
+            try:
+                (self.bin / f".envy-tmp-old-{p.pid}.{seq}").mkdir()
+            except FileExistsError:
+                pass
+        _, err = p.communicate(timeout=60)
+        self.assertEqual(0, p.returncode, err)
+        self.assertRestamped(exe)
 
     def test_every_host_stamps_the_embedded_shim(self):
         self.assertEqual(0, self.sync().returncode)

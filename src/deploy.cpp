@@ -13,11 +13,11 @@
 #include "tui.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -70,25 +70,34 @@ fs::path product_script_path(fs::path const &bin_dir,
 }
 
 // Names a file moved aside: still a temp name, so prune and product keys keep off it.
-std::string const kAsidePrefix{ std::string{ kUtilTempPrefix } + "old-" };
+constexpr std::string_view kAsideTag{ "old-" };
+std::string const kAsidePrefix{ std::string{ kUtilTempPrefix } +
+                                std::string{ kAsideTag } };
 
 // Windows refuses to replace or delete a running image, or a read-only file, but renames
-// either. Moved aside, it goes now if it can and at a later prune if not (running).
-bool move_aside(fs::path const &path) {
-  static std::atomic<std::uint64_t> s_seq{ 0 };
+// either. Passes over an aside a dead envy with this pid left, whose image may still run:
+// Windows would not replace that either. Where it went; empty if it stayed.
+std::optional<fs::path> move_aside(fs::path const &path) {
   std::error_code ec;
-  if (fs::symlink_status(path, ec).type() != fs::file_type::regular) { return false; }
-  fs::path const aside{ path.parent_path() /
-                        (kAsidePrefix + std::to_string(platform::get_process_id()) + "." +
-                         std::to_string(s_seq++)) };
-  fs::rename(path, aside, ec);
-  if (ec) { return false; }
+  if (fs::symlink_status(path, ec).type() != fs::file_type::regular) { return {}; }
+  for (int attempt{ 0 }; attempt < 64; ++attempt) {
+    fs::path aside{ util_temp_sibling(path, kAsideTag) };
+    if (fs::symlink_status(aside, ec).type() != fs::file_type::not_found) { continue; }
+    fs::rename(path, aside, ec);
+    return ec ? std::nullopt : std::optional{ std::move(aside) };
+  }
+  return {};
+}
+
+// Goes now if nothing runs it, else at a later prune.
+void drop_aside(fs::path const &aside) {
+  std::error_code ec;
   fs::remove(aside, ec);
-  return true;
 }
 
 // A POSIX script gets LF and +x; the shim's bytes are written as they are, unless the
-// file holds them already. Whatever file holds the path goes.
+// file holds them already. Whatever file holds the path goes: one Windows won't replace
+// moves aside, and back if the write still fails.
 script_write write_product_file(fs::path const &path,
                                 std::string content,
                                 platform_id platform) {
@@ -108,9 +117,18 @@ script_write write_product_file(fs::path const &path,
   script_write const done{ [&] {
     try {
       return write();
-    } catch (std::system_error const &) {
-      if (!move_aside(path)) { throw; }
-      write();
+    } catch (std::system_error const &e) {
+      // A refusal to replace; a full disk would fail again, with the old file gone.
+      auto const aside{ e.code() == std::errc::permission_denied ? move_aside(path)
+                                                                 : std::nullopt };
+      if (!aside) { throw; }
+      try {
+        write();
+      } catch (...) {
+        fs::rename(*aside, path, ec);
+        throw;
+      }
+      drop_aside(*aside);
       return script_write::UPDATED;
     }
   }() };
@@ -314,7 +332,7 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
       std::error_code type_ec;  // symlink_status: a user's link to a script is not envy's
       if (it->symlink_status(type_ec).type() != fs::file_type::regular) { continue; }
       if (name.starts_with(kAsidePrefix)) {  // move_aside's, once nothing runs it
-        fs::remove(it->path(), type_ec);
+        drop_aside(it->path());
         continue;
       }
       if (name.starts_with(kUtilTempPrefix)) { continue; }  // another writer's, mid-write
@@ -348,7 +366,10 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
   for (auto const &f : stale) {
     std::error_code ec;
     fs::remove(f.path, ec);
-    if (ec && move_aside(f.path)) { ec.clear(); }  // running: it goes once it exits
+    if (auto const aside{ ec ? move_aside(f.path) : std::nullopt }) {  // running
+      drop_aside(*aside);
+      ec.clear();
+    }
     if (ec) {
       tui::warn("Failed to remove obsolete script %s: %s",
                 f.path.string().c_str(),

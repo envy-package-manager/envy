@@ -185,18 +185,23 @@ std::vector<unsigned char> util_load_file(std::filesystem::path const &path) {
   return buffer;
 }
 
+std::filesystem::path util_temp_sibling(std::filesystem::path const &target,
+                                        std::string_view tag) {
+  static std::atomic<std::uint64_t> s_seq{ 0 };
+  return target.parent_path() /
+         (std::string{ kUtilTempPrefix } + std::string{ tag } +
+          std::to_string(platform::get_process_id()) + "." + std::to_string(s_seq++));
+}
+
 void util_write_file(std::filesystem::path const &path,
                      std::string_view content,
                      util_file_mode mode) {
   namespace fs = std::filesystem;
   // Exclusive create: a file or symlink already at the temp name is skipped, never
   // truncated or followed. The name omits the destination's, so it never nears NAME_MAX.
-  static std::atomic<std::uint64_t> s_seq{ 0 };
   auto [temp_path, file]{ [&] {
-    std::string const pid{ std::to_string(platform::get_process_id()) };
     for (int attempt{ 0 }; attempt < 64; ++attempt) {
-      fs::path p{ path.parent_path() /
-                  (std::string{ kUtilTempPrefix } + pid + "." + std::to_string(s_seq++)) };
+      fs::path p{ util_temp_sibling(path) };
       if (file_ptr_t f{ util_open_file(p, "wbx") }) {
         return std::pair{ p, std::move(f) };
       }
