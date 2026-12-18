@@ -145,6 +145,45 @@ class TestCommandPlan(_ProductRunBase):
         self.assertEqual("set", seen["env"].get("DEP_SHELL"))
 
 
+    # -- what reaches the tool and its install pass ---------------------------------
+
+    def test_the_exit_code_is_the_tools_or_its_shells(self):
+        py = self.lua_path(Path(sys.executable))
+        proj = self.project("exit", {}, [])
+        self.commands(proj, f'listed = {{ {self.dump_argv("X")} }}, '
+                            'scripted = "import sys; sys.exit(7)"',
+                      tail=f'DEFAULT_SHELL = {{ inline = {{ "{py}", "-c" }} }}')
+        listed = self.call([self.wrapper(proj, "listed")], env=dict(self.env, DUMP_EXIT="7"))
+        self.assertEqual(7, listed.returncode, listed.stderr)
+        scripted = self.call([self.wrapper(proj, "scripted")])
+        self.assertEqual(7, scripted.returncode, scripted.stderr)
+
+    def test_an_install_pass_hides_the_run_markers_from_its_phases(self):
+        """A SETUP pair the pass runs, and its envy.run child, see neither marker: they
+        would skip installs and run products in place of commands."""
+        seen = self.tree / "seen.txt"
+        probe = ('"[$env:ENVY_RUN_INSTALLED][$env:ENVY_RUN_COMMANDS]"' if WINDOWS
+                 else 'echo "[$ENVY_RUN_INSTALLED][$ENVY_RUN_COMMANDS]"')
+        pair = ('IDENTITY = "local.pair@r1"\nUSER_MANAGED = true\n'
+                "SETUP = { main = {\n"
+                "  CHECK = function()\n"
+                f'    local f = io.open("{self.lua_path(seen)}", "w")\n'
+                '    f:write(tostring(os.getenv("ENVY_RUN_INSTALLED")), " ",\n'
+                '            tostring(os.getenv("ENVY_RUN_COMMANDS")), " ",\n'
+                f"            envy.run([[{probe}]], {{ capture = true }}).stdout)\n"
+                "    f:close() return true end,\n"
+                "  INSTALL = function() end } }\n")
+        proj = self.project("markers", {"pair.lua": pair},
+                            ['{ spec = "local.pair@r1", source = "pair.lua", '
+                             'setup = { "main" } }'])
+        self.commands(proj, f'probe = {{ run = {{ {self.dump_argv("M")} }}, install = true }}')
+        env = dict(self.env, ENVY_RUN_INSTALLED='{"/elsewhere/envy.lua":{"digest":"0",'
+                                                '"installed":true}}',
+                   ENVY_RUN_COMMANDS='{"/elsewhere/envy.lua":["probe"]}')
+        self.assertEqual("M", self.tool(proj, name="probe", env=env)["marker"])
+        self.assertEqual("nil nil [][]", seen.read_text(encoding="utf-8").strip())
+
+
 class TestCommandChecks(_ProductRunBase):
     """`envy install` refuses what every run of a command would."""
 
@@ -183,6 +222,13 @@ class TestCommandChecks(_ProductRunBase):
     @unittest.skipUnless(WINDOWS, "elsewhere a fixed CMD fails the manifest's load")
     def test_a_script_in_cmd(self):
         self.refused('s = "echo hi"', "cannot run in cmd", tail="DEFAULT_SHELL = ENVY_SHELL.CMD")
+
+    @unittest.skipUnless(WINDOWS, "cmd is Windows'")
+    def test_a_script_in_cmd_as_a_custom_shell(self):
+        """cmd re-parses its args as code however it is reached."""
+        self.refused('s = "echo hi"', "cannot run in cmd",
+                     tail='DEFAULT_SHELL = { file = { "C:/Windows/System32/CMD.EXE", "/d", '
+                          '"/c" }, ext = ".cmd" }')
 
     def test_a_path_product_inside_an_element_or_env_is_fine(self):
         proj = self.project("ok", {"um.lua": self.user_spec("local.um@r1", '{ pathp = "p" }')},

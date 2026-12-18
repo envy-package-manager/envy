@@ -2110,7 +2110,7 @@ TEST_CASE("manifest::load errors on non-string platforms entry") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("platforms entries must be strings"));
+                    doctest::Contains("platforms must be a list of strings"));
 }
 
 TEST_CASE("manifest::load platforms on os-arch constraint") {
@@ -2139,7 +2139,7 @@ TEST_CASE("manifest::load errors on non-table platforms value") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("platforms must be a table"));
+                    doctest::Contains("platforms must be a list of strings"));
 }
 
 // --- @envy sha256sums ---
@@ -2672,14 +2672,14 @@ TEST_CASE("COMMANDS: a function's result is checked as an argv; args reach it") 
   auto const m{ load_super(R"(
     PACKAGES = {}
     COMMANDS = {
-      echo = function(args) return { "{{gn}}", table.unpack(args) } end,
+      pick = function(args) return { "{{gn}}", args[1] == "-v" and "-d" or "-q" } end,
       bare = { run = function(args) return { "x", #args .. "" } end },
       bad = function() return { 1 } end,
       empty = function() return {} end,
       boom = function() error("nope") end,
     })") };
-  CHECK(m->call_command_fn("echo", { "a b", "-x" }) ==
-        std::vector<std::string>{ "{{gn}}", "a b", "-x" });
+  CHECK(m->call_command_fn("pick", { "-v", "x" }) ==
+        std::vector<std::string>{ "{{gn}}", "-d" });  // a prefix: the args follow it
   CHECK(m->call_command_fn("bare", { "1", "2" }) == std::vector<std::string>{ "x", "2" });
   CHECK_THROWS_WITH(m->call_command_fn("bad", {}),
                     doctest::Contains("COMMANDS[\"bad\"].run's result must be a list"));
@@ -2711,7 +2711,15 @@ TEST_CASE("COMMANDS: malformed entries are refused, naming the entry") {
            { R"({ x = { env = { envy_x = "v" } } })", "reserved for envy" },
            { R"({ x = { env = { A = 1 } } })", "must map variable names to strings" },
            { R"({ x = { cwd = "" } })", "must be a directory" },
-           { R"({ x = { platforms = "linux" } })", "must be a list of platforms" },
+           { R"({ x = { platforms = "linux" } })", "must be a list of strings" },
+           { R"({ x = { run = { "a" }, platforms = { "Windows" } } })",
+             "COMMANDS[\"x\"].platforms: unknown platform 'Windows'" },
+           { R"({ x = { run = { "a" }, platforms = { "posix" } } })",
+             "'posix' is @envy platforms' word" },
+           { R"({ x = { run = { "a" }, platforms = { "all" } } })",
+             "leave platforms out" },
+           { R"({ x = { run = { "a" }, platforms = { "linux-x64" } } })",
+             "unknown platform 'linux-x64'" },
        }) {
     CAPTURE(value);
     CHECK_THROWS_WITH(load_super(std::string{ "PACKAGES = {}\nCOMMANDS = " } + value),

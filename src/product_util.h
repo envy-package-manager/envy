@@ -73,6 +73,12 @@ pkg *product_util_closure_provider(pkg *root, std::string const &name);
 // throws "not found in provider" when a pin names a package that does not declare it.
 pkg *product_util_owner(pkg *consumer, std::string const &name);
 
+// An argv as Lua holds one -- a list of strings, a program first, placeholders parsed --
+// for PRODUCTS commands and COMMANDS alike; else calls `fail` (which throws) with why.
+std::vector<std::string> product_util_parse_argv(
+    sol::object const &obj,
+    function_ref<void(std::string_view why)> fail);
+
 // A PRODUCTS command as argv: strings, a program first, placeholders parsed; `what` names
 // it in errors. A table is held to this at load, a function's result at each call.
 std::vector<std::string> product_util_parse_command(sol::object const &obj,

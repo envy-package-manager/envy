@@ -106,8 +106,9 @@ shell_command shell_command_for(resolved_shell const &shell,
                                 std::vector<std::string> const &args,
                                 std::filesystem::path const &script_dir);
 
-// Throws unless built-in `shell` runs a COMMANDS string on this host.
-void shell_check_command_shell(shell_choice shell);
+// Throws unless `shell` runs a COMMANDS string on this host: never cmd, built in or a
+// custom shell's program, which re-parses the args as code.
+void shell_check_command_shell(resolved_shell const &shell);
 
 // shell_command_for's built-in shells, per platform, once shell_check_command_shell
 // passes.

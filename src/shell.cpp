@@ -268,20 +268,31 @@ std::filesystem::path shell_script_file(std::string_view content,
   return file;
 }
 
-void shell_check_command_shell(shell_choice shell) {
-  if (shell == shell_choice::cmd) {
+void shell_check_command_shell(resolved_shell const &shell) {
+  auto const is_cmd{ [](std::vector<std::string> const &argv) {
+    if (argv.empty()) { return false; }
+    auto const file{ util_path_from_utf8(argv.front()).filename().string() };
+    return util_iequals_ascii(file, "cmd") || util_iequals_ascii(file, "cmd.exe");
+  } };
+  auto const *const builtin{ std::get_if<shell_choice>(&shell) };
+  if (envy::visit(match{ [](shell_choice c) { return c == shell_choice::cmd; },
+                         [&](custom_shell_inline const &s) { return is_cmd(s.argv); },
+                         [&](custom_shell_file const &s) { return is_cmd(s.argv); } },
+                  shell)) {
     throw_runtime_error(
-        { "a COMMANDS string cannot run in cmd, which re-parses its arguments; set "
-          "DEFAULT_SHELL to ENVY_SHELL.POWERSHELL or a custom shell" });
+        { "a COMMANDS string cannot run in cmd, which re-parses its arguments as code; "
+          "set DEFAULT_SHELL to ENVY_SHELL.POWERSHELL, or to a file shell that binds "
+          "them, e.g. { file = { \"pwsh\", \"-NoProfile\", \"-File\" }, ext = \".ps1\" "
+          "}" });
   }
 #ifdef _WIN32
-  if (shell != shell_choice::powershell) {
+  if (builtin && *builtin != shell_choice::powershell) {
     throw_runtime_error({ "a COMMANDS string's shell, ",
-                          shell == shell_choice::bash ? "bash" : "sh",
+                          *builtin == shell_choice::bash ? "bash" : "sh",
                           ", runs only on POSIX" });
   }
 #else
-  if (shell == shell_choice::powershell) {
+  if (builtin && *builtin == shell_choice::powershell) {
     throw_runtime_error({ "a COMMANDS string's shell, powershell, runs only on Windows" });
   }
 #endif
@@ -296,9 +307,9 @@ shell_command shell_command_for(resolved_shell const &shell,
     argv.insert(argv.end(), args.begin(), args.end());
     return shell_command{ .argv = std::move(argv), .env = {} };
   } };
+  shell_check_command_shell(shell);
   return envy::visit(
       match{ [&](shell_choice choice) {
-              shell_check_command_shell(choice);
               return shell_builtin_command(choice, script, name, args, script_dir);
             },
              [&](custom_shell_inline const &s) {

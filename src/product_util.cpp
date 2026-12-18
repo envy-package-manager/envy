@@ -447,15 +447,9 @@ pkg *product_util_owner(pkg *consumer, std::string const &name) {
       { "Product '", name, "' not found in provider '", pinned->cfg->identity, "'" });
 }
 
-std::vector<std::string> product_util_parse_command(sol::object const &obj,
-                                                    std::string const &key,
-                                                    std::string const &id,
-                                                    bool user_managed,
-                                                    std::string_view what) {
-  auto const fail{ [&](std::string_view why) {
-    throw_runtime_error(
-        { "PRODUCTS entry '", key, "' ", what, " ", why, " in spec '", id, "'" });
-  } };
+std::vector<std::string> product_util_parse_argv(
+    sol::object const &obj,
+    function_ref<void(std::string_view why)> fail) {
   if (obj.get_type() != sol::type::table) { fail("must be a list of strings"); }
   sol::table const t{ obj.as<sol::table>() };
   std::size_t entries{ 0 };
@@ -479,6 +473,19 @@ std::vector<std::string> product_util_parse_command(sol::object const &obj,
   if (out.empty() || out.front().empty()) {
     fail("must be a non-empty list starting with a program");
   }
+  return out;
+}
+
+std::vector<std::string> product_util_parse_command(sol::object const &obj,
+                                                    std::string const &key,
+                                                    std::string const &id,
+                                                    bool user_managed,
+                                                    std::string_view what) {
+  auto const fail{ [&](std::string_view why) {
+    throw_runtime_error(
+        { "PRODUCTS entry '", key, "' ", what, " ", why, " in spec '", id, "'" });
+  } };
+  auto out{ product_util_parse_argv(obj, fail) };
   // A literal relative program names nothing every surface agrees on: `bin` anchors it
   // at the project root, a phase at its run dir. A cache-managed spec's own are pkg_dir's.
   std::filesystem::path const program{ out.front() };

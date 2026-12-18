@@ -18,6 +18,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -233,6 +234,52 @@ constexpr std::string_view kBundlePackageKeys[]{
   "platforms",  "product",       "setup",  "spec",      "vendor"
 };
 
+// A sequence of strings and nothing else; nullopt for anything more.
+std::optional<std::vector<std::string>> string_sequence(sol::object const &obj) {
+  if (obj.get_type() != sol::type::table) { return std::nullopt; }
+  sol::table const t{ obj.as<sol::table>() };
+  size_t entries{ 0 };
+  for (auto const &[k, v] : t) {
+    if (k.get_type() != sol::type::number || v.get_type() != sol::type::string) {
+      return std::nullopt;
+    }
+    ++entries;
+  }
+  if (entries != t.size()) { return std::nullopt; }  // holes, or keys past them
+  std::vector<std::string> out;
+  for (size_t i{ 1 }; i <= entries; ++i) { out.push_back(t.get<std::string>(i)); }
+  return out;
+}
+
+// An optional `platforms` list, each entry one util_platform_matches knows: darwin, linux
+// or windows, optionally -x86_64 or -arm64. A typo would match no host and say nothing.
+std::vector<std::string> platforms_of(sol::object const &obj, std::string const &what) {
+  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return {}; }
+  auto list{ string_sequence(obj) };
+  if (!list) { throw_runtime_error({ what, " must be a list of strings" }); }
+  constexpr std::array<std::string_view, 3> kOs{ "darwin", "linux", "windows" };
+  constexpr std::array<std::string_view, 2> kArch{ "x86_64", "arm64" };
+  for (auto const &p : *list) {
+    std::string_view const v{ p };
+    std::size_t const dash{ v.find('-') };
+    if (std::ranges::find(kOs, v.substr(0, dash)) != kOs.end() &&
+        (dash == std::string_view::npos ||
+         std::ranges::find(kArch, v.substr(dash + 1)) != kArch.end())) {
+      continue;
+    }
+    throw_runtime_error({ what,
+                          ": unknown platform '",
+                          p,
+                          "'; one is darwin, linux or windows, optionally with -x86_64 "
+                          "or -arm64",
+                          p == "posix" ? " ('posix' is @envy platforms' word: list darwin "
+                                         "and linux)"
+                          : p == "all" ? " (for all of them, leave platforms out)"
+                                       : "" });
+  }
+  return std::move(*list);
+}
+
 // Parse a single package entry that may reference a bundle
 pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) {
   // For non-table entries (strings) - use standard parsing (no platforms possible)
@@ -248,20 +295,7 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   if (!bundle_obj.valid() || bundle_obj.get_type() == sol::type::lua_nil) {
     // No bundle field - use standard pkg_cfg::parse, then add platforms
     pkg_cfg *cfg{ pkg_cfg::parse(entry, origin, pkg_entry_shape::MANIFEST_PACKAGE) };
-    sol::object platforms_obj{ table["platforms"] };
-    if (platforms_obj.valid() && platforms_obj.get_type() != sol::type::lua_nil) {
-      if (platforms_obj.get_type() != sol::type::table) {
-        throw_runtime_error({ "platforms must be a table" });
-      }
-      sol::table plat_table{ platforms_obj.as<sol::table>() };
-      for (size_t j{ 1 }; j <= plat_table.size(); ++j) {
-        auto elem{ plat_table[j] };
-        if (!elem.template is<std::string>()) {
-          throw_runtime_error({ "platforms entries must be strings" });
-        }
-        cfg->platforms.push_back(elem.template get<std::string>());
-      }
-    }
+    cfg->platforms = platforms_of(table["platforms"], "platforms");
     parse_setup_field(table, cfg);
     parse_vendor_field(table, cfg);
     return cfg;
@@ -344,41 +378,11 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   cfg->bundle_identity = bundle_identity;
 
   // Parse optional platforms field
-  sol::object platforms_obj{ table["platforms"] };
-  if (platforms_obj.valid() && platforms_obj.get_type() != sol::type::lua_nil) {
-    if (platforms_obj.get_type() != sol::type::table) {
-      throw_runtime_error({ "platforms must be a table" });
-    }
-    sol::table plat_table{ platforms_obj.as<sol::table>() };
-    for (size_t j{ 1 }; j <= plat_table.size(); ++j) {
-      auto elem{ plat_table[j] };
-      if (!elem.template is<std::string>()) {
-        throw_runtime_error({ "platforms entries must be strings" });
-      }
-      cfg->platforms.push_back(elem.template get<std::string>());
-    }
-  }
+  cfg->platforms = platforms_of(table["platforms"], "platforms");
 
   parse_setup_field(table, cfg);
   parse_vendor_field(table, cfg);
   return cfg;
-}
-
-// A table holding a sequence of strings and nothing else; nullopt for anything more.
-std::optional<std::vector<std::string>> string_sequence(sol::object const &obj) {
-  if (obj.get_type() != sol::type::table) { return std::nullopt; }
-  sol::table const t{ obj.as<sol::table>() };
-  size_t entries{ 0 };
-  for (auto const &[k, v] : t) {
-    if (k.get_type() != sol::type::number || v.get_type() != sol::type::string) {
-      return std::nullopt;
-    }
-    ++entries;
-  }
-  if (entries != t.size()) { return std::nullopt; }  // holes, or keys past them
-  std::vector<std::string> out;
-  for (size_t i{ 1 }; i <= entries; ++i) { out.push_back(t.get<std::string>(i)); }
-  return out;
 }
 
 // A sequence of non-empty strings, or throws "<what> <why>".
@@ -394,17 +398,9 @@ std::vector<std::string> string_list_of(sol::object const &obj,
 
 // A COMMANDS argv: a list of strings starting with a program, placeholders parsed.
 std::vector<std::string> command_argv_of(sol::object const &obj, std::string const &what) {
-  auto argv{ string_sequence(obj) };
-  if (!argv) { throw_runtime_error({ what, " must be a list of strings" }); }
-  if (argv->empty() || argv->front().empty()) {
-    throw_runtime_error({ what, " must be a non-empty list starting with a program" });
-  }
-  for (auto const &e : *argv) {
-    try {
-      product_util_placeholders(e);
-    } catch (std::exception const &ex) { throw_runtime_error({ what, " ", ex.what() }); }
-  }
-  return std::move(*argv);
+  return product_util_parse_argv(obj, [&](std::string_view why) {
+    throw_runtime_error({ what, " ", why });
+  });
 }
 
 project_command::run_t command_run_of(sol::object const &obj, std::string const &what) {
@@ -525,7 +521,7 @@ project_command command_of(std::string name,
       }
       c.cwd = v.as<std::string>();
     } else {
-      c.platforms = string_list_of(v, at, "must be a list of platforms");
+      c.platforms = platforms_of(v, at);
     }
   }
   return c;

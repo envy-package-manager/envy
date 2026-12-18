@@ -104,9 +104,9 @@ void check_commands(manifest const &m, std::vector<product_info> const &products
       product_util_check_text(value, is_command, what + ".env." + name);
     }
     if (auto const *script{ std::get_if<std::string>(&c.run) }) {
-      if (auto const *choice{ shell ? std::get_if<shell_choice>(&*shell) : nullptr }) {
+      if (shell) {
         try {
-          shell_check_command_shell(*choice);
+          shell_check_command_shell(*shell);
         } catch (std::exception const &e) {
           throw_runtime_error({ what, ": ", e.what() });
         }
