@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Check the committed Windows product shim, for envy to embed; x64 MSVC also rebuilds it.
 
-  stamp_product_shim.py check <out.exe> --schema N --source C --committed EXE
+  stamp_product_shim.py check <out.exe> --schema N --source C --recipe R --committed EXE
   stamp_product_shim.py stamp <linked.exe> <built.exe> <out.exe> --schema N --source C
-                              --committed EXE
+                              --recipe R --committed EXE
 
 The loader reads only e_magic and e_lfanew from the DOS header, so bytes 2..0x3B carry the
 line bootstrap_is_envy_managed looks for: `# envy-managed schema "N" source "<digest>"`, a
-digest of product_shim.c's text. That line is the shim's identity: install keeps a bin dir's
-shim whose line matches, whichever MSVC built it, so hosts never trade bytes. Every build
+digest of product_shim.c's text and R, the flags that compile and link it. That line is the
+shim's identity: install keeps a bin dir's shim whose line matches, whichever MSVC built it,
+so hosts never trade bytes, and a new text or flag replaces every one. Every build
 embeds the committed copy, so one release ships one shim: `check` fails unless that copy
 carries the current line and is a whole PE. `stamp` also writes x64 MSVC's rebuild to
 <built.exe>, and fails as well when the rebuild is larger: every product in every bin dir
@@ -24,10 +25,11 @@ from pathlib import Path
 STAMP_END = 0x3C  # e_lfanew
 
 
-def stamp_slot(schema: str, source: bytes) -> bytes:
-    """Bytes 2..0x3B of a shim built from `source` under `schema`: one line, NUL-padded."""
+def stamp_slot(schema: str, source: bytes, recipe: str) -> bytes:
+    """Bytes 2..0x3B of a shim built from `source` by `recipe` under `schema`: one line,
+    NUL-padded."""
     text = source.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    digest = hashlib.sha256(text).hexdigest()[:12]
+    digest = hashlib.sha256(text + b"\0" + recipe.encode()).hexdigest()[:12]
     line = f'\n# envy-managed schema "{schema}" source "{digest}"\n'.encode()
     if 2 + len(line) > STAMP_END:
         raise ValueError("marker line does not fit the DOS header")
@@ -81,18 +83,19 @@ def main() -> int:
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--schema", required=True)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--recipe", required=True)
     parser.add_argument("--committed", type=Path, required=True)
     args = parser.parse_args()
     if len(args.paths) != (3 if args.mode == "stamp" else 1):
         parser.error("stamp takes <linked.exe> <built.exe> <out.exe>; check takes <out.exe>")
     out = args.paths[-1]
 
-    slot = stamp_slot(args.schema, args.source.read_bytes())
+    slot = stamp_slot(args.schema, args.source.read_bytes(), args.recipe)
     committed = args.committed.read_bytes() if args.committed.exists() else b""
     problems = []
     if committed[2:STAMP_END] != slot or pe_problem(committed):
         problems.append(f"{args.committed} is not the shim of {args.source.name} "
-                        f"under schema {args.schema}")
+                        f"and its flags under schema {args.schema}")
 
     if args.mode == "check":
         if problems:
