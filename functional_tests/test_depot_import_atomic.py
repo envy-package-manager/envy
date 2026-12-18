@@ -98,7 +98,8 @@ class TestDepotImportAtomic(EnvyTestCase):
         self.assertEqual(0, run.returncode, run.stderr)
 
         results = [e.raw["result"] for e in run.events("depot_check", IDENTITY)]
-        self.assertIn("import_failed", results, run.stderr)
+        self.assertEqual(["hit", "import_failed"], results, run.stderr)  # the sha matched
+        self.assertIn("depot: failed to import archive", run.stderr)
         self.assertTrue(self.pkg_complete(IDENTITY))
         # The source build's tree, and none of the archive's partial one.
         self.assertEqual(["built.txt", "file1.txt"], self.pkg_listing())
