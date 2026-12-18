@@ -160,6 +160,27 @@ std::vector<std::string> call_command_fn(pkg *provider,
   return call(sol::state_view{ *lua_acc });
 }
 
+std::string product_what(pkg *provider, std::string const &name) {
+  return "Product '" + name + "' in spec '" + provider->cfg->identity + "'";
+}
+
+// Whether `holes`, those of `e`, are one `{{name}}` filling it.
+bool fills(std::vector<product_placeholder> const &holes, std::string const &e) {
+  return holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
+         holes[0].end == e.size();
+}
+
+[[noreturn]] void throw_embedded(std::string_view what,
+                                 std::string const &name,
+                                 std::string const &text) {
+  throw_runtime_error({ what,
+                        " embeds command product '",
+                        name,
+                        "' in '",
+                        text,
+                        "'; a command can only fill a whole element" });
+}
+
 struct argv_builder {
   product_render const &render;
   std::unordered_set<std::string> *validated;        // set: check only, each command once
@@ -167,14 +188,12 @@ struct argv_builder {
   std::vector<std::string> out;
   std::string program;  // the product that rendered out[0]
 
-  void push(std::string arg, pkg *provider, std::string const &from) {
+  // `from`: the product whose text `arg` is; empty for a COMMANDS literal.
+  void push(std::string arg, std::string_view what, std::string const &from) {
     if (arg.find('\0') != std::string::npos) {
-      throw_runtime_error({ "Product '",
-                            from,
-                            "' in spec '",
-                            provider->cfg->identity,
-                            "' renders an argument holding a NUL, which no program "
-                            "receives intact" });
+      throw_runtime_error(
+          { what,
+            " renders an argument holding a NUL, which no program receives intact" });
     }
     if (out.empty()) { program = from; }
     out.push_back(std::move(arg));
@@ -203,23 +222,61 @@ struct argv_builder {
   }
 
   void append(pkg *provider, std::string const &name) {
-    envy::visit(
-        match{ [&](std::string const &) { push(leaf(provider, name), provider, name); },
-               [&](std::vector<std::string> const &argv) {
-                 walk(provider, name, [&] { return argv; });
-               },
-               [&](product_command_fn) {
-                 walk(provider, name, [&] {
-                   lua_State *const held{ provider == render.held_pkg ? render.held
-                                                                      : nullptr };
-                   return call_command_fn(provider,
-                                          name,
-                                          render.pkg_path,
-                                          render.state_root,
-                                          held);
-                 });
-               } },
-        entry_of(provider, name).value);
+    envy::visit(match{ [&](std::string const &) {
+                        push(leaf(provider, name), product_what(provider, name), name);
+                      },
+                       [&](std::vector<std::string> const &argv) {
+                         walk(provider, name, [&] { return argv; });
+                       },
+                       [&](product_command_fn) {
+                         walk(provider, name, [&] {
+                           lua_State *const held{ provider == render.held_pkg ? render.held
+                                                                              : nullptr };
+                           return call_command_fn(provider,
+                                                  name,
+                                                  render.pkg_path,
+                                                  render.state_root,
+                                                  held);
+                         });
+                       } },
+                entry_of(provider, name).value);
+  }
+
+  // One argv element: exactly `{{x}}` splices x (a command's argv, a path's value);
+  // anything else is text(). `owner_of` throws for a name nothing provides.
+  void element(std::string const &e,
+               function_ref<pkg *(std::string const &name)> owner_of,
+               std::string_view what,
+               std::string const &from) {
+    auto const holes{ product_util_placeholders(e) };
+    if (fills(holes, e)) {
+      append(owner_of(holes[0].name), holes[0].name);
+      return;
+    }
+    text(e, holes, owner_of, what, from);
+  }
+
+  // `e` with each hole a path product's value, pushed as one argument.
+  void text(std::string const &e,
+            std::vector<product_placeholder> const &holes,
+            function_ref<pkg *(std::string const &name)> owner_of,
+            std::string_view what,
+            std::string const &from) {
+    std::string rendered;
+    std::size_t at{ 0 };
+    for (auto const &h : holes) {
+      rendered.append(e, at, h.begin - at);
+      at = h.end;
+      if (h.escape()) {
+        rendered += h.literal;
+        continue;
+      }
+      pkg *const q{ owner_of(h.name) };
+      if (entry_of(q, h.name).is_command()) { throw_embedded(what, h.name, e); }
+      rendered += leaf(q, h.name);
+    }
+    rendered.append(e, at);
+    push(std::move(rendered), what, from);
   }
 
   // A command's elements, asked of `argv_of` only once the walk is known to be needed.
@@ -242,40 +299,9 @@ struct argv_builder {
     }
     stack.push_back(std::move(self));
 
-    for (auto const &element : argv_of()) {
-      auto const holes{ product_util_placeholders(element) };
-      if (holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
-          holes[0].end == element.size()) {
-        append(owner(provider, name, holes[0].name), holes[0].name);  // splices
-        continue;
-      }
-
-      std::string rendered;
-      std::size_t at{ 0 };
-      for (auto const &h : holes) {
-        rendered.append(element, at, h.begin - at);
-        at = h.end;
-        if (h.escape()) {
-          rendered += h.literal;
-          continue;
-        }
-        pkg *const q{ owner(provider, name, h.name) };
-        if (entry_of(q, h.name).is_command()) {
-          throw_runtime_error({ "Product '",
-                                name,
-                                "' in spec '",
-                                provider->cfg->identity,
-                                "' embeds command product '",
-                                h.name,
-                                "' in '",
-                                element,
-                                "'; a command can only fill a whole element" });
-        }
-        rendered += leaf(q, h.name);
-      }
-      rendered.append(element, at);
-      push(std::move(rendered), provider, name);
-    }
+    std::string const what{ product_what(provider, name) };
+    auto const owner_of{ [&](std::string const &n) { return owner(provider, name, n); } };
+    for (auto const &e : argv_of()) { element(e, owner_of, what, name); }
     stack.pop_back();
     if (validated) { validated->insert(validated_key(provider, name)); }
   }
@@ -517,66 +543,50 @@ std::vector<std::string> product_util_argv(pkg *provider,
 
 std::optional<std::string> product_util_whole_element(std::string const &element) {
   auto holes{ product_util_placeholders(element) };
-  return holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
-                 holes[0].end == element.size()
-             ? std::optional{ std::move(holes[0].name) }
-             : std::nullopt;
+  return fills(holes, element) ? std::optional{ std::move(holes[0].name) } : std::nullopt;
 }
 
 void product_util_check_text(std::string const &text,
                              function_ref<bool(std::string const &name)> is_command,
                              std::string_view what) {
   for (auto const &h : product_util_placeholders(text)) {
-    if (!h.escape() && is_command(h.name)) {
-      throw_runtime_error({ what,
-                            " embeds command product '",
-                            h.name,
-                            "' in '",
-                            text,
-                            "'; a command can only fill a whole element" });
-    }
+    if (!h.escape() && is_command(h.name)) { throw_embedded(what, h.name, text); }
   }
   if (text.find('\0') != std::string::npos) {
     throw_runtime_error({ what, " holds a NUL" });
   }
 }
 
+namespace {
+
+// A COMMANDS owner: the host graph's provider of a name, or an error naming `what`.
+auto project_owner(function_ref<pkg *(std::string const &name)> owner,
+                   std::string_view what) {
+  return [=](std::string const &name) {
+    if (pkg *const q{ owner(name) }) { return q; }
+    throw_runtime_error({ what,
+                          " runs '{{",
+                          name,
+                          "}}', but no package on this host provides '",
+                          name,
+                          "'" });
+  };
+}
+
+}  // namespace
+
 std::string product_util_render_text(std::string const &text,
                                      function_ref<pkg *(std::string const &name)> owner,
                                      product_render const &render,
                                      std::string_view what) {
-  product_util_check_text(
-      text,
-      [&](std::string const &name) {
-        pkg *const q{ owner(name) };
-        return q && entry_of(q, name).is_command();
-      },
-      what);
-  std::string out;
-  std::size_t at{ 0 };
-  for (auto const &h : product_util_placeholders(text)) {
-    out.append(text, at, h.begin - at);
-    at = h.end;
-    if (h.escape()) {
-      out += h.literal;
-      continue;
-    }
-    pkg *const q{ owner(h.name) };
-    if (!q) {
-      throw_runtime_error({ what,
-                            " runs '{{",
-                            h.name,
-                            "}}', but no package on this host provides '",
-                            h.name,
-                            "'" });
-    }
-    out += path_value(q, h.name, render.pkg_path, utf8_preferred);
-  }
-  out.append(text, at);
-  if (out.find('\0') != std::string::npos) {
-    throw_runtime_error({ what, " renders '", text, "' holding a NUL" });
-  }
-  return out;
+  argv_builder b{ .render = render,
+                  .validated = nullptr,
+                  .stack = {},
+                  .out = {},
+                  .program = {} };
+  auto const owner_of{ project_owner(owner, what) };
+  b.text(text, product_util_placeholders(text), owner_of, what, {});
+  return std::move(b.out.front());
 }
 
 std::vector<std::string> product_util_render_elements(
@@ -590,22 +600,8 @@ std::vector<std::string> product_util_render_elements(
                   .stack = {},
                   .out = {},
                   .program = {} };
-  for (auto const &element : elements) {
-    if (auto const whole{ product_util_whole_element(element) }) {
-      pkg *const q{ owner(*whole) };
-      if (!q) {
-        throw_runtime_error({ what,
-                              " runs '",
-                              element,
-                              "', but no package on this host provides '",
-                              *whole,
-                              "'" });
-      }
-      b.append(q, *whole);  // splices a command; a path is one element
-      continue;
-    }
-    b.out.push_back(product_util_render_text(element, owner, render, what));
-  }
+  auto const owner_of{ project_owner(owner, what) };
+  for (auto const &e : elements) { b.element(e, owner_of, what, {}); }
   if (program) { *program = std::move(b.program); }
   return std::move(b.out);
 }
