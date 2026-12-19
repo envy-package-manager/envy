@@ -49,11 +49,12 @@ class CtxRunTestBase(EnvyTestCase):
         self.archive_hash = create_test_archive(self.archive_path)
         self.archive_lua_path = self.archive_path.as_posix()
 
-    def write_spec(self, name: str, content: str) -> None:
+    def write_spec(self, name: str, content: str, **subs: str) -> None:
         """Write spec to temp dir with placeholder substitution."""
         spec_content = content.format(
             ARCHIVE_PATH=self.archive_lua_path,
             ARCHIVE_HASH=self.archive_hash,
+            **subs,
         )
         (self.specs_dir / name).write_text(spec_content, encoding="utf-8")
 
