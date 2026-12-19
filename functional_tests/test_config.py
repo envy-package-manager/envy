@@ -1,6 +1,7 @@
 """Shared configuration for functional tests."""
 
 import atexit
+import errno
 import functools
 import os
 import select
@@ -17,7 +18,7 @@ import time
 import unittest
 from pathlib import Path
 
-def rmtree(path: Path) -> None:
+def rmtree(path: Path, sleep=time.sleep) -> None:
     """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine.
 
     Windows on ARM64 keeps an x64 image -- a product shim -- mapped for a moment after it
@@ -40,7 +41,7 @@ def rmtree(path: Path) -> None:
             except PermissionError:
                 if delay is None:
                     raise
-                time.sleep(delay)
+                sleep(delay)
 
     if os.path.lexists(path):
         shutil.rmtree(path, onexc=retry_writable)
@@ -105,8 +106,18 @@ def _require_long_paths(platform: str = sys.platform, enabled=_long_paths_enable
             "-Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force")
 
 
+def _no_background_git() -> None:
+    """Every git commit forks a detached `maintenance run --auto`; one still writing into a
+    fixture's .git when the test deletes it fails the cleanup."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+    os.environ[f"GIT_CONFIG_KEY_{n}"] = "maintenance.auto"
+    os.environ[f"GIT_CONFIG_VALUE_{n}"] = "false"
+    os.environ["GIT_CONFIG_COUNT"] = str(n + 1)
+
+
 _require_long_paths()
 RUN_TEMP_ROOT = _contain_temp()
+_no_background_git()
 
 # Subprocess text mode kwargs - use UTF-8 to avoid cp1252 decode errors on Windows
 SUBPROCESS_TEXT_MODE = {"text": True, "encoding": "utf-8", "errors": "replace"}
@@ -127,11 +138,26 @@ def _wrap_cmd(cmd):
     return cmd
 
 
-def _test_timeout_floor() -> float:
+def _floored_timeout(timeout: float, env=os.environ) -> float:
     try:
-        return float(os.environ.get("ENVY_TEST_TIMEOUT", "0"))
+        return max(timeout, float(env.get("ENVY_TEST_TIMEOUT", "0")))
     except ValueError:
-        return 0.0
+        return timeout
+
+
+_TEXT_FILE_BUSY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)
+
+
+def _outwait_text_file_busy(spawn, sleep=time.sleep):
+    """`spawn()`, retried on ETXTBSY: a child a sibling thread forks while a test writes an
+    executable holds its write fd until exec; Linux won't run it till then."""
+    for delay in (*_TEXT_FILE_BUSY_DELAYS, None):
+        try:
+            return spawn()
+        except OSError as e:
+            if e.errno != errno.ETXTBSY or delay is None:
+                raise
+            sleep(delay)
 
 
 def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
@@ -140,7 +166,7 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     A `timeout` is floored at ENVY_TEST_TIMEOUT: a budget sized for a fast host must not
     fail a slow runner (valgrind) whose watchdog would wait it out."""
     if kwargs.get("timeout") is not None:
-        kwargs["timeout"] = max(kwargs["timeout"], _test_timeout_floor())
+        kwargs["timeout"] = _floored_timeout(kwargs["timeout"])
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     if "text" not in kwargs and "encoding" in kwargs:
@@ -148,7 +174,7 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     args = list(args)
     if args and not kwargs.get("shell"):
         args[0] = _wrap_cmd(args[0])
-    return subprocess.run(*args, **kwargs)
+    return _outwait_text_file_busy(lambda: subprocess.run(*args, **kwargs))
 
 
 def serve_in_thread(server: socketserver.BaseServer) -> threading.Thread:
@@ -255,7 +281,7 @@ def popen(*args, **kwargs) -> subprocess.Popen[str]:
     args = list(args)
     if args and not kwargs.get("shell"):
         args[0] = _wrap_cmd(args[0])
-    return subprocess.Popen(*args, **kwargs)
+    return _outwait_text_file_busy(lambda: subprocess.Popen(*args, **kwargs))
 
 
 # Popen can start a session but not hand it a terminal: a fresh, single-threaded

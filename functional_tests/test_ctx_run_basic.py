@@ -7,7 +7,6 @@ CWD options, and shell-specific behavior.
 import os
 import sys
 import unittest
-from pathlib import Path
 
 from .test_ctx_run_base import CtxRunTestBase
 
@@ -445,7 +444,7 @@ end
 
     def test_cwd_absolute(self):
         """envy.run() supports absolute cwd paths."""
-        # Absolute cwd path handling
+        cwd = self.make_temp_dir("cwd")  # this test's own: concurrent runs share /tmp
         spec = """-- Test envy.run() with absolute cwd path
 IDENTITY = "local.ctx_run_cwd_absolute@v1"
 
@@ -458,36 +457,16 @@ STAGE = function(fetch_dir, stage_dir, tmp_dir, options)
   envy.extract_all(fetch_dir, stage_dir, {{strip = 1}})
 
   if envy.PLATFORM == "windows" then
-    local temp = os.getenv("TEMP") or "C:\\\\Temp"
-    local needs_sep = temp:match("[/\\\\]$") == nil
-    local target = temp .. (needs_sep and "\\\\" or "") .. "envy_ctx_run_test.txt"
-    envy.run(string.format([[
-      Set-Content -Path pwd_absolute.txt -Value (Get-Location).Path
-      # Use Out-File with -Force to ensure file is created and flushed
-      "Running in TEMP" | Out-File -FilePath "%s" -Force -Encoding ascii
-      # Verify file was created
-      if (-Not (Test-Path "%s")) {{
-        throw "Failed to create test file"
-      }}
-    ]], target, target), {{cwd = temp, shell = ENVY_SHELL.POWERSHELL}})
+    envy.run([[Set-Content -Path marker.txt -Value "ran here"]],
+             {{cwd = "{CWD}", shell = ENVY_SHELL.POWERSHELL}})
   else
-    envy.run([[
-      pwd > pwd_absolute.txt
-      echo "Running in /tmp" > /tmp/envy_ctx_run_test.txt
-      # Verify file was created
-      test -f /tmp/envy_ctx_run_test.txt || exit 1
-    ]], {{cwd = "/tmp"}})
+    envy.run([[echo "ran here" > marker.txt]], {{cwd = "{CWD}"}})
   end
 end
 """
-        self.write_spec("ctx_run_cwd_absolute.lua", spec)
+        self.write_spec("ctx_run_cwd_absolute.lua", spec, CWD=self.lua_path(cwd))
         self.run_spec("local.ctx_run_cwd_absolute@v1", "ctx_run_cwd_absolute.lua")
-        if os.name == "nt":
-            target = Path(os.environ.get("TEMP", "C:/Temp")) / "envy_ctx_run_test.txt"
-        else:
-            target = Path("/tmp/envy_ctx_run_test.txt")
-        self.assertTrue(target.exists())
-        target.unlink(missing_ok=True)
+        self.assertTrue((cwd / "marker.txt").exists())
 
     def test_cwd_parent(self):
         """envy.run() handles parent directory (..) in cwd."""

@@ -1,21 +1,21 @@
 """The harness's own platform plumbing: guards in test_config and env that must be able to
 fail. Long paths off stops the run at import, saying how to fix it; rmtree outwaits a
-Windows image still mapped after its exit, and no longer; a deployed .exe is the shim
-byte for byte; a subprocess budget never undercuts a slow runner's ENVY_TEST_TIMEOUT.
+Windows image still mapped after its exit, and no longer; a spawn outwaits an executable a
+sibling's child still holds open for writing, and no longer; a fixture's git leaves nothing
+running in its repo; a deployed .exe is the shim byte for byte; a subprocess budget never
+undercuts a slow runner's ENVY_TEST_TIMEOUT.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
-from unittest import mock
 
 from . import test_config
 from .env import EnvyTestCase
@@ -66,23 +66,6 @@ class TestLongPathsCheck(unittest.TestCase):
         test_config._require_long_paths("linux", lambda: False)
 
 
-class _ThisThreadsSleep:
-    """test_config's `time`, whose sleep this thread alone hands to `on_sleep`: tests
-    running beside it keep the real one."""
-
-    def __init__(self, on_sleep):
-        self._thread, self._on_sleep = threading.get_ident(), on_sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-    def sleep(self, delay: float) -> None:
-        if threading.get_ident() == self._thread:
-            self._on_sleep(delay)
-        else:
-            time.sleep(delay)
-
-
 @unittest.skipUnless(sys.platform == "win32", "Windows refuses to delete an open file")
 class TestRmtreeRetries(unittest.TestCase):
     DELAYS = [0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2]
@@ -95,11 +78,6 @@ class TestRmtreeRetries(unittest.TestCase):
         self.handle = open(held, "rb")  # no FILE_SHARE_DELETE: unlinking it is denied
         self.addCleanup(lambda: (self.handle.close(), test_config.rmtree(self.root)))
 
-    @contextmanager
-    def sleeps(self, on_sleep):
-        with mock.patch.object(test_config, "time", _ThisThreadsSleep(on_sleep)):
-            yield
-
     def test_a_file_released_while_it_waits_is_removed(self):
         slept = []
 
@@ -108,16 +86,63 @@ class TestRmtreeRetries(unittest.TestCase):
             if len(slept) == 3:
                 self.handle.close()
 
-        with self.sleeps(sleep):
-            test_config.rmtree(self.root)
+        test_config.rmtree(self.root, sleep)
         self.assertFalse(self.root.exists())
         self.assertEqual(self.DELAYS[:3], slept)
 
     def test_a_file_held_past_every_delay_fails(self):
         slept = []
-        with self.sleeps(slept.append), self.assertRaises(PermissionError):
-            test_config.rmtree(self.root)
+        with self.assertRaises(PermissionError):
+            test_config.rmtree(self.root, slept.append)
         self.assertEqual(self.DELAYS, slept)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux refuses to exec a file open for writing")
+class TestSpawnOutwaitsTextFileBusy(unittest.TestCase):
+    DELAYS = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64]
+
+    def setUp(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="busy-", dir=test_config.RUN_TEMP_ROOT))
+        self.addCleanup(test_config.rmtree, root)
+        self.exe = root / "tool"
+        self.exe.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        self.exe.chmod(0o755)
+        self.writer = open(self.exe, "ab")  # the fd a sibling's child holds until its exec
+        self.addCleanup(self.writer.close)
+
+    def test_a_file_released_while_it_waits_runs(self):
+        slept = []
+
+        def sleep(delay: float) -> None:
+            slept.append(delay)
+            if len(slept) == 3:
+                self.writer.close()
+
+        ran = test_config._outwait_text_file_busy(lambda: subprocess.run([self.exe]), sleep)
+        self.assertEqual(7, ran.returncode)
+        self.assertEqual(self.DELAYS[:3], slept[:3])  # the race under test may add one
+
+    def test_a_file_held_past_every_delay_fails(self):
+        slept = []
+        with self.assertRaises(OSError) as raised:
+            test_config._outwait_text_file_busy(lambda: subprocess.Popen([self.exe]),
+                                                slept.append)
+        self.assertEqual(errno.ETXTBSY, raised.exception.errno)
+        self.assertEqual(self.DELAYS, slept)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git binary not available")
+class TestFixtureGitLeavesNothingRunning(unittest.TestCase):
+    def test_a_commit_starts_no_background_maintenance(self):
+        repo = Path(tempfile.mkdtemp(prefix="git-", dir=test_config.RUN_TEMP_ROOT))
+        self.addCleanup(test_config.rmtree, repo)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+               "-c", "commit.gpgsign=false"]
+        self.assertEqual(0, test_config.run([*git, "init", "-q"], cwd=repo).returncode)
+        commit = test_config.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], cwd=repo,
+                                 capture_output=True, env={**os.environ, "GIT_TRACE": "1"})
+        self.assertEqual(0, commit.returncode, commit.stderr)
+        self.assertNotIn("maintenance run", commit.stderr)  # detached; outlives the fixture
 
 
 class TestTargetNewlines(unittest.TestCase):
@@ -133,19 +158,13 @@ class TestTargetNewlines(unittest.TestCase):
             EnvyTestCase.assertTargetNewlines(self, exe)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRunTimeoutFloor(unittest.TestCase):
-    _NAP = [sys.executable, "-c", "import time; time.sleep(0.5)"]
-
     def test_a_timeout_is_floored_at_the_runners_budget(self):
-        with mock.patch.dict(os.environ, {"ENVY_TEST_TIMEOUT": "30"}):
-            self.assertEqual(0, test_config.run(self._NAP, timeout=0.05).returncode)
+        self.assertEqual(30, test_config._floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))
 
     def test_without_a_budget_a_timeout_stands(self):
-        env = {k: v for k, v in os.environ.items() if k != "ENVY_TEST_TIMEOUT"}
-        with mock.patch.dict(os.environ, env, clear=True):
-            with self.assertRaises(subprocess.TimeoutExpired):
-                test_config.run(self._NAP, timeout=0.05)
+        self.assertEqual(0.05, test_config._floored_timeout(0.05, {}))
+
+
+if __name__ == "__main__":
+    unittest.main()
