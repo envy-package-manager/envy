@@ -3,8 +3,8 @@
 These scripts hand their environment to a child: the launchers exec the envy binary, and a
 product script execs its payload. The leak mechanism differs per shell --
 
-  - envy.bat and product_script.bat run the child *inside* their `setlocal` scope, so every
-    `set` is in the child's environment unconditionally.
+  - envy.bat runs the child *inside* its `setlocal` scope, so every `set` is in the
+    child's environment unconditionally; so is every variable the Windows shim sets.
   - The bash scripts' plain assignments are not exported, so they reach a child only when
     the caller had already exported that name -- and then the assignment silently replaces
     the caller's value for the child and everything under it.
@@ -82,11 +82,17 @@ class TestGeneratedScriptEnvHygiene(unittest.TestCase):
     def test_batch_scripts(self) -> None:
         # Every `set` counts here: the child runs inside the setlocal scope, so function
         # scoping is not a thing that saves a name the way `local` does in bash.
-        for name in ("envy.bat", "product_script.bat"):
+        for name in ("envy.bat",):
             with self.subTest(script=name):
                 script = (_RESOURCES / name).read_text(encoding="utf-8")
                 found = set(_BAT_ASSIGN.findall(script)) | set(_BAT_SET_PA.findall(script))
                 self.assertEqual(set(), _offenders(found))
+
+    def test_windows_product_shim(self) -> None:
+        source = (_RESOURCES / "product_shim.c").read_text(encoding="utf-8")
+        found = set(re.findall(r'SetEnvironmentVariableW\(L"(\w+)"', source))
+        self.assertEqual({"ENVY_SHIM", "ENVY_SHIM_CMDLINE", "ENVY_SHIM_CWD"}, found)
+        self.assertEqual(set(), _offenders(found))
 
     def test_the_check_can_fail(self) -> None:
         """A guard that cannot fail guards nothing."""

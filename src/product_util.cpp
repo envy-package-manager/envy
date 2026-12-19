@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -160,6 +161,27 @@ std::vector<std::string> call_command_fn(pkg *provider,
   return call(sol::state_view{ *lua_acc });
 }
 
+std::string product_what(pkg *provider, std::string const &name) {
+  return "Product '" + name + "' in spec '" + provider->cfg->identity + "'";
+}
+
+// Whether `holes`, those of `e`, are one `{{name}}` filling it.
+bool fills(std::vector<product_placeholder> const &holes, std::string const &e) {
+  return holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
+         holes[0].end == e.size();
+}
+
+[[noreturn]] void throw_embedded(std::string_view what,
+                                 std::string const &name,
+                                 std::string const &text) {
+  throw_runtime_error({ what,
+                        " embeds command product '",
+                        name,
+                        "' in '",
+                        text,
+                        "'; a command can only fill a whole element" });
+}
+
 struct argv_builder {
   product_render const &render;
   std::unordered_set<std::string> *validated;        // set: check only, each command once
@@ -167,14 +189,12 @@ struct argv_builder {
   std::vector<std::string> out;
   std::string program;  // the product that rendered out[0]
 
-  void push(std::string arg, pkg *provider, std::string const &from) {
+  // `from`: the product whose text `arg` is; empty for a COMMANDS literal.
+  void push(std::string arg, std::string_view what, std::string const &from) {
     if (arg.find('\0') != std::string::npos) {
-      throw_runtime_error({ "Product '",
-                            from,
-                            "' in spec '",
-                            provider->cfg->identity,
-                            "' renders an argument holding a NUL, which no program "
-                            "receives intact" });
+      throw_runtime_error(
+          { what,
+            " renders an argument holding a NUL, which no program receives intact" });
     }
     if (out.empty()) { program = from; }
     out.push_back(std::move(arg));
@@ -203,23 +223,61 @@ struct argv_builder {
   }
 
   void append(pkg *provider, std::string const &name) {
-    envy::visit(
-        match{ [&](std::string const &) { push(leaf(provider, name), provider, name); },
-               [&](std::vector<std::string> const &argv) {
-                 walk(provider, name, [&] { return argv; });
-               },
-               [&](product_command_fn) {
-                 walk(provider, name, [&] {
-                   lua_State *const held{ provider == render.held_pkg ? render.held
-                                                                      : nullptr };
-                   return call_command_fn(provider,
-                                          name,
-                                          render.pkg_path,
-                                          render.state_root,
-                                          held);
-                 });
-               } },
-        entry_of(provider, name).value);
+    envy::visit(match{ [&](std::string const &) {
+                        push(leaf(provider, name), product_what(provider, name), name);
+                      },
+                       [&](std::vector<std::string> const &argv) {
+                         walk(provider, name, [&] { return argv; });
+                       },
+                       [&](product_command_fn) {
+                         walk(provider, name, [&] {
+                           lua_State *const held{ provider == render.held_pkg ? render.held
+                                                                              : nullptr };
+                           return call_command_fn(provider,
+                                                  name,
+                                                  render.pkg_path,
+                                                  render.state_root,
+                                                  held);
+                         });
+                       } },
+                entry_of(provider, name).value);
+  }
+
+  // One argv element: exactly `{{x}}` splices x (a command's argv, a path's value);
+  // anything else is text(). `owner_of` throws for a name nothing provides.
+  void element(std::string const &e,
+               function_ref<pkg *(std::string const &name)> owner_of,
+               std::string_view what,
+               std::string const &from) {
+    auto const holes{ product_util_placeholders(e) };
+    if (fills(holes, e)) {
+      append(owner_of(holes[0].name), holes[0].name);
+      return;
+    }
+    text(e, holes, owner_of, what, from);
+  }
+
+  // `e` with each hole a path product's value, pushed as one argument.
+  void text(std::string const &e,
+            std::vector<product_placeholder> const &holes,
+            function_ref<pkg *(std::string const &name)> owner_of,
+            std::string_view what,
+            std::string const &from) {
+    std::string rendered;
+    std::size_t at{ 0 };
+    for (auto const &h : holes) {
+      rendered.append(e, at, h.begin - at);
+      at = h.end;
+      if (h.escape()) {
+        rendered += h.literal;
+        continue;
+      }
+      pkg *const q{ owner_of(h.name) };
+      if (entry_of(q, h.name).is_command()) { throw_embedded(what, h.name, e); }
+      rendered += leaf(q, h.name);
+    }
+    rendered.append(e, at);
+    push(std::move(rendered), what, from);
   }
 
   // A command's elements, asked of `argv_of` only once the walk is known to be needed.
@@ -242,53 +300,26 @@ struct argv_builder {
     }
     stack.push_back(std::move(self));
 
-    for (auto const &element : argv_of()) {
-      auto const holes{ product_util_placeholders(element) };
-      if (holes.size() == 1 && !holes[0].escape() && holes[0].begin == 0 &&
-          holes[0].end == element.size()) {
-        append(owner(provider, name, holes[0].name), holes[0].name);  // splices
-        continue;
-      }
-
-      std::string rendered;
-      std::size_t at{ 0 };
-      for (auto const &h : holes) {
-        rendered.append(element, at, h.begin - at);
-        at = h.end;
-        if (h.escape()) {
-          rendered += h.literal;
-          continue;
-        }
-        pkg *const q{ owner(provider, name, h.name) };
-        if (entry_of(q, h.name).is_command()) {
-          throw_runtime_error({ "Product '",
-                                name,
-                                "' in spec '",
-                                provider->cfg->identity,
-                                "' embeds command product '",
-                                h.name,
-                                "' in '",
-                                element,
-                                "'; a command can only fill a whole element" });
-        }
-        rendered += leaf(q, h.name);
-      }
-      rendered.append(element, at);
-      push(std::move(rendered), provider, name);
-    }
+    std::string const what{ product_what(provider, name) };
+    auto const owner_of{ [&](std::string const &n) { return owner(provider, name, n); } };
+    for (auto const &e : argv_of()) { element(e, owner_of, what, name); }
     stack.pop_back();
     if (validated) { validated->insert(validated_key(provider, name)); }
   }
 };
 
-bool same_program(std::string_view a, std::string_view b) {
+// Whether `program` names `supplier`'s own bin-dir file, which runs the product again:
+// on Windows its shim answers to 'python' and 'python.exe' alike, in any case.
+bool names_own_file(std::string_view program, std::string_view supplier) {
 #ifdef _WIN32
-  auto const lower{ [](char c) {
-    return (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
-  } };
-  return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
+  constexpr std::string_view kExe{ ".exe" };
+  if (program.size() == supplier.size() + kExe.size() &&
+      util_iequals_ascii(program.substr(supplier.size()), kExe)) {
+    program.remove_suffix(kExe.size());
+  }
+  return util_iequals_ascii(program, supplier);
 #else
-  return a == b;
+  return program == supplier;
 #endif
 }
 
@@ -321,6 +352,54 @@ bool product_util_is_command(pkg *provider, std::string const &name) {
 bool product_util_key_char(char c) {
   return c > 0x20 && c < 0x7f && c != '"' && c != '\'' && c != '$' && c != '`' &&
          c != '%' && c != '\\' && c != '!' && c != '{' && c != '}';
+}
+
+std::optional<std::string> product_util_bin_name_error(std::string_view name) {
+  if (name.empty()) { return "is empty"; }
+  if (!std::ranges::all_of(name, product_util_key_char)) {
+    return "contains shell-unsafe character";
+  }
+  // On every host: a bin dir is committed, and Windows checks it out. ':' names a stream
+  // or, after one letter, a drive -- a path out of the dir.
+  if (name.find_first_of(":<>|?*") != std::string_view::npos) {
+    return "contains a character Windows file names forbid";
+  }
+  // A device whatever follows its first '.': 'nul.txt' opens NUL too.
+  std::string_view const stem{ name.substr(0, name.find('.')) };
+  auto const is{ [&](std::string_view dev) {
+    return util_iequals_ascii(stem.substr(0, 3), dev);
+  } };
+  if ((stem.size() == 3 && (is("con") || is("prn") || is("aux") || is("nul"))) ||
+      (stem.size() == 4 && stem[3] >= '0' && stem[3] <= '9' && (is("com") || is("lpt")))) {
+    return "is the Windows device '" + std::string{ stem } + "'";
+  }
+  // tool.exe is tool's Windows shim; tool.bat its script before the shim, which install
+  // prunes. A POSIX script so named would be taken for either.
+  for (std::string_view const ext : { ".exe", ".bat" }) {
+    if (name.size() > ext.size() &&
+        util_iequals_ascii(name.substr(name.size() - ext.size()), ext)) {
+      return "ends in '" + std::string{ ext } +
+             "', the bin-dir name of another product's Windows file";
+    }
+  }
+  if (name.find('/') != std::string_view::npos) { return "names a path"; }
+  if (name.ends_with('.')) { return "ends in '.', which Windows drops"; }
+  if (util_iequals_ascii(name, "envy")) { return "is the launcher's name"; }
+  if (util_iequals_ascii(name, "envy.lua")) {  // replacing it, or ahead of it
+    return "is envy.lua, which the upward walk takes for a manifest";
+  }
+  // POSIX bin scripts, the launcher and a bash COMMANDS string all start `env bash`, which
+  // the bin dir ahead on PATH would answer with this entry, forever -- spelled any way
+  // where the file system folds case, as macOS's and Windows' do.
+  if (util_iequals_ascii(name, "bash")) {
+    return "is bash, which every POSIX bin script starts through PATH; declare it with "
+           "script = false and run it as {{bash}}";
+  }
+  if (name.starts_with(kUtilTempPrefix)) {  // the sweep never touches these
+    return "starts with '" + std::string{ kUtilTempPrefix } +
+           "', reserved for envy's temp files";
+  }
+  return std::nullopt;
 }
 
 std::vector<product_placeholder> product_util_placeholders(std::string_view text) {
@@ -419,15 +498,9 @@ pkg *product_util_owner(pkg *consumer, std::string const &name) {
       { "Product '", name, "' not found in provider '", pinned->cfg->identity, "'" });
 }
 
-std::vector<std::string> product_util_parse_command(sol::object const &obj,
-                                                    std::string const &key,
-                                                    std::string const &id,
-                                                    bool user_managed,
-                                                    std::string_view what) {
-  auto const fail{ [&](std::string_view why) {
-    throw_runtime_error(
-        { "PRODUCTS entry '", key, "' ", what, " ", why, " in spec '", id, "'" });
-  } };
+std::vector<std::string> product_util_parse_argv(
+    sol::object const &obj,
+    function_ref<void(std::string_view why)> fail) {
   if (obj.get_type() != sol::type::table) { fail("must be a list of strings"); }
   sol::table const t{ obj.as<sol::table>() };
   std::size_t entries{ 0 };
@@ -451,8 +524,21 @@ std::vector<std::string> product_util_parse_command(sol::object const &obj,
   if (out.empty() || out.front().empty()) {
     fail("must be a non-empty list starting with a program");
   }
-  // A literal relative program names nothing every surface agrees on: `--run` anchors it
-  // at the project root, a phase at its run dir. A cache-managed spec's own are pkg_dir's.
+  return out;
+}
+
+std::vector<std::string> product_util_parse_command(sol::object const &obj,
+                                                    std::string const &key,
+                                                    std::string const &id,
+                                                    bool user_managed,
+                                                    std::string_view what) {
+  auto const fail{ [&](std::string_view why) {
+    throw_runtime_error(
+        { "PRODUCTS entry '", key, "' ", what, " ", why, " in spec '", id, "'" });
+  } };
+  auto out{ product_util_parse_argv(obj, fail) };
+  // A literal relative program anchors at the project root, in `bin` and phases alike, but
+  // a cache-managed spec's own programs are pkg_dir's: it must join them to pkg_dir.
   std::filesystem::path const program{ out.front() };
   if (!user_managed &&
       std::ranges::all_of(product_util_placeholders(out.front()),
@@ -476,6 +562,71 @@ std::vector<std::string> product_util_argv(pkg *provider,
                   .out = {},
                   .program = {} };
   b.append(provider, name);
+  if (program) { *program = std::move(b.program); }
+  return std::move(b.out);
+}
+
+std::optional<std::string> product_util_whole_element(std::string const &element) {
+  auto holes{ product_util_placeholders(element) };
+  return fills(holes, element) ? std::optional{ std::move(holes[0].name) } : std::nullopt;
+}
+
+void product_util_check_text(std::string const &text,
+                             function_ref<bool(std::string const &name)> is_command,
+                             std::string_view what) {
+  for (auto const &h : product_util_placeholders(text)) {
+    if (!h.escape() && is_command(h.name)) { throw_embedded(what, h.name, text); }
+  }
+  if (text.find('\0') != std::string::npos) {
+    throw_runtime_error({ what, " holds a NUL" });
+  }
+}
+
+namespace {
+
+// A COMMANDS owner: the host graph's provider of a name, or an error naming `what`.
+auto project_owner(function_ref<pkg *(std::string const &name)> owner,
+                   std::string_view what) {
+  return [=](std::string const &name) {
+    if (pkg *const q{ owner(name) }) { return q; }
+    throw_runtime_error({ what,
+                          " runs '{{",
+                          name,
+                          "}}', but no package on this host provides '",
+                          name,
+                          "'" });
+  };
+}
+
+}  // namespace
+
+std::string product_util_render_text(std::string const &text,
+                                     function_ref<pkg *(std::string const &name)> owner,
+                                     product_render const &render,
+                                     std::string_view what) {
+  argv_builder b{ .render = render,
+                  .validated = nullptr,
+                  .stack = {},
+                  .out = {},
+                  .program = {} };
+  auto const owner_of{ project_owner(owner, what) };
+  b.text(text, product_util_placeholders(text), owner_of, what, {});
+  return std::move(b.out.front());
+}
+
+std::vector<std::string> product_util_render_elements(
+    std::vector<std::string> const &elements,
+    function_ref<pkg *(std::string const &name)> owner,
+    product_render const &render,
+    std::string_view what,
+    std::string *program) {
+  argv_builder b{ .render = render,
+                  .validated = nullptr,
+                  .stack = {},
+                  .out = {},
+                  .program = {} };
+  auto const owner_of{ project_owner(owner, what) };
+  for (auto const &e : elements) { b.element(e, owner_of, what, {}); }
   if (program) { *program = std::move(b.program); }
   return std::move(b.out);
 }
@@ -524,10 +675,15 @@ std::vector<std::string> product_util_predict_function(
 
 std::optional<std::string> product_util_find_program(
     std::string const &program,
-    std::string const &supplier,
+    std::initializer_list<std::string_view> owners,
+    std::filesystem::path const &root,
     std::string const &path_list,
     std::filesystem::path const &base,
     std::filesystem::path const *bin_dir) {
+  if (std::filesystem::path const named{ util_path_from_utf8(program) };
+      named.has_parent_path()) {
+    return named.is_absolute() ? program : util_path_to_utf8(root / named);
+  }
 #ifdef _WIN32
   constexpr char kSep{ ';' };
 #else
@@ -545,7 +701,9 @@ std::optional<std::string> product_util_find_program(
     anchored += kSep;
     at = end + 1;
   }
-  bool const own{ bin_dir && same_program(program, supplier) };
+  bool const own{ bin_dir && std::ranges::any_of(owners, [&](std::string_view o) {
+                    return names_own_file(program, o);
+                  }) };
   auto const found{ shell_find_executable(util_path_from_utf8(program).string(),
                                           anchored,
                                           own ? bin_dir : nullptr) };

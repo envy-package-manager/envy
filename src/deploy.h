@@ -14,10 +14,18 @@ namespace envy {
 class engine;
 struct product_info;
 
-// 7 sources the launcher; 6 finds it without a subshell; 5 is one `envy product --run`
-// line owning PATH, ENVY_PROJECT_ROOT and activation; 4 strict bash; 3 prefixed ENVY_.
-inline constexpr int kProductScriptVersion = 7;
+// 9 is `envy bin <name>`, a command or product; 8 is a native shim on Windows
+// (src/resources/product_shim.c); 7 sources the launcher; 6 finds it without a subshell;
+// 5 is one `envy product --run` line owning PATH, ENVY_PROJECT_ROOT and activation; 4
+// strict bash; 3 prefixed ENVY_.
+inline constexpr int kProductScriptVersion = 9;
 
+// The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
+// script's bump leaves Windows bin dirs alone. Bump it to restamp shims of one source.
+inline constexpr int kProductShimVersion = 8;
+
+// The file install writes for `product_name`: a bash script on POSIX, the shim's bytes
+// (the same for every product) on Windows.
 std::string deploy_stamp_product_script(std::string_view product_name,
                                         platform_id platform);
 
@@ -39,12 +47,18 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
                             std::filesystem::path const &manifest_path,
                             envy_meta const &meta);
 
+// What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
+// platform -- the product's file where one shares its name. Throws for two whose names
+// differ by case alone on an OS '@envy platforms' declares: NTFS and APFS hold one file.
+// Throws for one whose file would be the manifest itself ('@envy bin "."').
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+                                             manifest const &m);
+
 // install's bin-dir step: stamp declared launchers, product scripts per '@envy deploy';
 // then delete envy's own for undeclared OSs and, with `prune`, scripts no product names.
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
-                     bool strict,
                      std::filesystem::path const &manifest_path,
                      envy_meta const &meta,
                      bool prune);

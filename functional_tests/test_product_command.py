@@ -2,7 +2,7 @@
 
 `yarn = { command = { "{{node}}", "{{yarn.cjs}}" } }` runs a script through another
 product's interpreter. Every `{{name}}` is a product of the provider or its dependency
-closure, rendered at each use -- `envy product --run`, `{{name}}` in phase text, `envy
+closure, rendered at each use -- `envy bin`, `{{name}}` in phase text, `envy
 product` -- so nothing lands in the payload. These pin that.
 """
 
@@ -133,29 +133,34 @@ class TestProductCommand(EnvyTestCase):
     def bare_python(self) -> Path:
         """local.um@v1: `<python name>` names this Python bare; `tool` runs tool.py by it."""
         name = PY.name
+        key = PY.stem if WINDOWS else name  # python.exe is product python's bin-dir shim
         products = '{ ["%s"] = "%s", tool = { command = { "{{%s}}", "%s", "--fixed" } } }'
         return self.write_spec("um.lua", self.user_spec(
-            "local.um@v1", products % (name, name, name, self.lua_path(self.tool_py))))
+            "local.um@v1", products % (key, name, key, self.lua_path(self.tool_py))))
 
     def decoy(self) -> Path:
-        """A wrapper in the bin dir named like this Python: reaching it is the bug."""
+        """A wrapper in the bin dir named like this Python: reaching it is the bug. On
+        Windows, product python's shim answers to python.exe: the same name."""
         decoy = self.work / "envy-bin" / PY.name
         decoy.parent.mkdir()
-        decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
-        decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
+        if WINDOWS:
+            decoy.write_bytes(test_config.product_shim().read_bytes())
+        else:
+            decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
+            decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
         return decoy.parent
 
     # -- running ------------------------------------------------------------
 
     def test_run_renders_command_and_appends_args(self):
         m = self.standard()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool", "--",
                                   "a", "b c"))
         self.assert_tool_argv(m, argv, ["--fixed", "a", "b c"])
 
     def test_run_splices_a_whole_element_command(self):
         m = self.standard()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "wrapped", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "wrapped", "--",
                                   "z"))
         self.assert_tool_argv(m, argv, ["--fixed", "--extra", "z"])
 
@@ -163,15 +168,14 @@ class TestProductCommand(EnvyTestCase):
         """The interpreter's package named by spec, no `product =`: still the closure."""
         deps = f'{{ spec = "local.py@v1", source = "{self.lua_path(self.py_spec)}" }}'
         m = self.manifest(("local.tool@v1", self.tool_spec(_PRODUCTS, deps)))
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool"))
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool"))
         self.assert_tool_argv(m, argv, ["--fixed"])
 
-    @unittest.skipIf(WINDOWS, "the decoy wrapper is a POSIX script")
     def test_run_skips_the_wrapper_of_the_product_that_supplied_the_program(self):
         """`{{python3}}` renders bare; the bin dir's `python3` wrapper is not it."""
         m = self.manifest(("local.um@v1", self.bare_python()))
         self.decoy()
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool",
                                   env=self.path_env()))
         self.assertEqual(argv[1:], ["--fixed"])
 
@@ -180,7 +184,7 @@ class TestProductCommand(EnvyTestCase):
         tool = self.tool_spec('{ ["tool.py"] = { value = "lib/tool.py", script = false },\n'
                               '  tool = { command = { "{{py}}", "{{tool.py}}", "caf\u00e9" } } }')
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", tool))
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "tool", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "tool", "--",
                                   "na\u00efve"))
         self.assert_tool_argv(m, argv, ["caf\u00e9", "na\u00efve"])
 
@@ -191,7 +195,7 @@ class TestProductCommand(EnvyTestCase):
             f'{{ py = {json.dumps(PY.as_posix())}, '
             'hi = { command = { "{{py}}", "-c", "print(42)" } } }'))
         m = self.manifest(("local.um@v1", um))
-        self.assertEqual(self.ok("product", "--manifest", m, "--run", "hi").strip(), "42")
+        self.assertEqual(self.ok("bin", "--product", "--manifest", m, "hi").strip(), "42")
 
     # -- {{name}} in a phase / envy.product -----------------------------------
 
@@ -277,7 +281,6 @@ class TestProductCommand(EnvyTestCase):
         else:
             self.assert_tool_argv(m, out, ["", 'say "hi"'])
 
-    @unittest.skipIf(WINDOWS, "the decoy wrapper is a POSIX script")
     def test_a_command_skips_the_products_wrapper_on_path(self):
         """A bin dir already on PATH (CI adds it) holds the product's own wrapper."""
         consumer = self.consumer_spec(
@@ -388,6 +391,25 @@ class TestProductCommand(EnvyTestCase):
         line = self.ok("product", "--manifest", m, "tool", env=self.path_env()).strip()
         self.assertIn(_norm(PY.parent / PY.name), _norm(line.replace("'", "")))
 
+    def test_a_name_only_another_os_provides_is_neither_printed_nor_installed(self):
+        """As `envy bin --product` answers: the entry's `platforms` leave this host out,
+        so its INSTALL, which marks `ran`, never runs here."""
+        ran = self.work / "ran"
+        off = self.write_spec("off.lua", (
+            'IDENTITY = "local.off@v1"\nPRODUCTS = { off = "x" }\nFETCH = function() end\n'
+            "INSTALL = function() "
+            f'local h = io.open("{self.lua_path(ran)}", "w") h:close() end\n'))
+        m = self.manifest(f'  {{ spec = "local.off@v1", source = "{off.as_posix()}", '
+                          f'platforms = {{ "{"linux" if WINDOWS else "windows"}" }} }},')
+        for argv in (("product", "off"), ("bin", "--product", "off")):
+            with self.subTest(argv=argv):
+                ran.unlink(missing_ok=True)
+                r = self.run_envy(*argv, "--manifest", m)
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn(f"{argv[0]}: no package on this host provides 'off'", r.stderr)
+                self.assertEqual("", r.stdout)
+                self.assertFalse(ran.exists())
+
     def test_json_lists_a_command_as_its_predicted_argv(self):
         m = self.standard()
         data = json.loads(self.ok("product", "--manifest", m, "--json"))
@@ -433,7 +455,7 @@ class TestProductCommand(EnvyTestCase):
             '           "--opts=" .. type(options) }')))
         predicted = json.loads(self.ok("product", "--manifest", m, "--json"))
         self.assertNotIn("tool.py", predicted)
-        argv = json.loads(self.ok("product", "--manifest", m, "--run", "wrapped", "--",
+        argv = json.loads(self.ok("bin", "--product", "--manifest", m, "wrapped", "--",
                                   "z"))
         self.assert_tool_argv(m, argv, [argv[1], "--opts=table", "--extra", "z"])
         self.assertEqual(_real(argv[1].removeprefix("--state=")),
@@ -454,7 +476,7 @@ class TestProductCommand(EnvyTestCase):
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.state_spec()),
                           ("local.consumer@v1", consumer))
         project = self.work / ".envy" / "state" / "local.tool"
-        shell = json.loads(self.ok("product", "--manifest", m, "--run", "state"))
+        shell = json.loads(self.ok("bin", "--product", "--manifest", m, "state"))
         self.assertEqual(_real(shell[0]), _real(shell[1]))
         self.assertEqual(_real(shell[0]), _real(project))
 
@@ -471,7 +493,7 @@ class TestProductCommand(EnvyTestCase):
             '     return { "{{py}}", "-c", "print(\'" .. tostring(pkg_dir) .. "\')" }\n'
             "   end } }"))
         m = self.manifest(("local.um@v1", um))
-        self.assertEqual(self.ok("product", "--manifest", m, "--run", "hi").strip(), "nil")
+        self.assertEqual(self.ok("bin", "--product", "--manifest", m, "hi").strip(), "nil")
 
     def test_command_function_result_is_checked_at_resolution(self):
         """Before any payload phase: what a declared table would fail, and the call."""

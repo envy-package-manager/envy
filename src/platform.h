@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,10 +49,18 @@ class file_lock : uncopyable {
   file_lock(file_lock &&) noexcept;
   file_lock &operator=(file_lock &&) noexcept;
 
+  // Never waits: empty (false) while another holder has it.
+  static file_lock try_acquire(std::filesystem::path const &path);
+
   explicit operator bool() const;
 
  private:
   struct impl;
+  file_lock() = default;
+  // Held, or null when another holder has it and `wait` is false.
+  static std::unique_ptr<impl> acquire(std::filesystem::path const &path,
+                                       bool wait,
+                                       contended_cb_t const &on_contended);
   std::unique_ptr<impl> impl_;
 };
 
@@ -59,9 +68,12 @@ void atomic_rename(std::filesystem::path const &from, std::filesystem::path cons
 void touch_file(std::filesystem::path const &path);
 std::filesystem::path create_unique_temp_file(std::string_view prefix);
 
-// Atomically claim a new private directory under the system temp dir. Owner-only on POSIX.
-// A predictable name would let another user in a shared sticky /tmp pre-create the path
-// and see (or influence) whatever is staged into it.
+// Atomically claim a new private directory under `parent`, named `prefix`-<unique>.
+// Owner-only on POSIX. A predictable name would let another user in a shared sticky /tmp
+// pre-create the path and see (or influence) whatever is staged into it.
+std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
+                                        std::string_view prefix);
+// create_unique_dir under the system temp dir.
 std::filesystem::path create_unique_temp_dir(std::string_view prefix);
 void flush_directory(std::filesystem::path const &dir);
 bool file_exists(std::filesystem::path const &path);
@@ -165,6 +177,49 @@ std::vector<file_holder> file_holders(std::filesystem::path const &path);
 // (FILE_ATTRIBUTE_NOT_CONTENT_INDEXED).  Children inherit the attribute.
 // POSIX: no-op.
 void mark_not_indexed(std::filesystem::path const &dir);
+
+// A payload holds a symlink this process cannot create. envy never writes a stub or drops
+// the entry in its place -- the tree would differ by machine -- and no fallback does
+// better on the same host, so a depot import rethrows this rather than fetching.
+class symlink_unavailable : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+// Why this process cannot create a symbolic link where it is about to write one.
+enum class symlink_refusal : std::uint8_t {
+  NONE,     // it can
+  ACCOUNT,  // a Windows account neither elevated nor under Developer Mode
+  VOLUME,   // a filesystem without links: FAT, exFAT, some network shares
+};
+
+// Whether links can be made in `dir`, an existing directory. Probed once per volume, with
+// a dangling link in a private directory made under `dir` and removed; throws if no such
+// directory can be made, and any link failure but those refusals answers NONE, leaving
+// the real creation to report.
+// ENVY_TEST_NO_SYMLINKS answers ACCOUNT on every platform, or VOLUME when set to
+// "volume", so tests reach either refusal on any host.
+symlink_refusal symlinks_refused(std::filesystem::path const &dir);
+
+// Throws symlink_unavailable naming `package` (empty: none), the link `entry`, why it
+// cannot be made in `dir`, and how to fix that.
+[[noreturn]] void throw_symlink_unavailable(std::string_view package,
+                                            std::string_view entry,
+                                            symlink_refusal why,
+                                            std::filesystem::path const &dir);
+
+// symlinks_refused()'s per-OS hooks; not called directly. volume_key names the volume
+// holding `dir`; symlink_probe tries a link there.
+std::string volume_key(std::filesystem::path const &dir);
+symlink_refusal symlink_probe(std::filesystem::path const &dir);
+
+// Windows types a link as a file or a directory and opens it only as that, yet libarchive
+// types one by its target's text and libgit2 calls a missing target a directory. Each of
+// `links` whose type disagrees with what its target resolves to is made again, keeping
+// its target; a dangling link is a file link, as Git for Windows makes it. Call once the
+// whole tree is written: a link may target a later one. Throws if a link cannot be made
+// again. POSIX links have no type: a no-op.
+void retype_symlinks(std::vector<std::filesystem::path> const &links);
 
 [[noreturn]] void terminate_process();
 

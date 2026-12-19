@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shell.h"
+#include "util.h"
 
 #include "sol/forward.hpp"
 
@@ -34,8 +35,17 @@ using env_ops = std::vector<env_entry>;  // one package's ENV, sorted by name
 inline constexpr char kEnvStatePrefix[]{ "ENVY_ACTIVATE_" };
 inline constexpr char kEnvStateRoot[]{ "ENVY_ACTIVATE_ROOT" };
 inline constexpr char kEnvStateSchema[]{ "1" };
-// The phase a bin-dir script runs under, for its `product --run` (pkg_env_for_phase).
+// The phase a bin-dir script runs under, for its `envy bin` (pkg_env_for_phase).
 inline constexpr char kEnvPhase[]{ "ENVY_PHASE" };
+// What enclosing COMMANDS runs installed first, per manifest, and from which inputs: a
+// nested command skips what they covered while the manifest files and cache are the same.
+inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
+// The COMMANDS names running above, per manifest: such a name runs its product.
+inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
+// The manifests whose installs hold their install lock above a process. An install names
+// its own to the children it starts meanwhile, so a command they run skips its install
+// pass rather than wait on that lock. All three are JSON (run_chain.h).
+inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 
@@ -74,6 +84,19 @@ void env_write_process(shell_env_t const &from, shell_env_t const &to);
 
 // The process's pre-activation environment, captured once. What phases and Lua see.
 shell_env_t const &env_pristine();
+
+// env_pristine() as a child this process starts gets it: kEnvInstalling as the innermost
+// live env_installing_scope sets it, if any.
+shell_env_t env_for_children();
+
+class env_installing_scope : unmovable {
+ public:
+  explicit env_installing_scope(std::string value);
+  ~env_installing_scope();
+
+ private:
+  std::optional<std::string> prev_;
+};
 
 // `target` plus the state env_restore needs to get back to `base`: the touched names and
 // a backup of each one `base` had.

@@ -1190,23 +1190,20 @@ SETUP = {{{{
             f'setup = {{ "main" }} }} }}'
         )
 
-        cmd = [
-            str(self.envy),
-            "--cache-root",
-            str(self.cache_root),
-            "install",
-            "--manifest",
-            str(manifest),
-        ]
+        # Installs of one manifest serialize on its install lock: a twin of it meets the
+        # other at the pair lock instead.
+        twin = manifest.with_name("twin.lua")
+        twin.write_bytes(manifest.read_bytes())
         procs = [
             subprocess.Popen(
-                cmd,
+                [str(self.envy), "--cache-root", str(self.cache_root), "install",
+                 "--manifest", str(m)],
                 cwd=self.test_dir,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            for _ in range(2)
+            for m in (manifest, twin)
         ]
         results = [p.communicate(timeout=45) for p in procs]
         for p, (out, err) in zip(procs, results):
@@ -1263,7 +1260,6 @@ SETUP = {{{{
         in_install = self.test_dir / "holder_in_install.txt"
         release = self.test_dir / "release_holder.txt"
         marker = self.test_dir / "lock_wait_marker.txt"
-        waiter_err = self.test_dir / "waiter_stderr.txt"
         wait_cmd = self.wait_for_file_cmd(release)
 
         # Absolute marker paths: an INSTALL callback's cwd is not this test's to assume.
@@ -1317,7 +1313,7 @@ SETUP = {{
             stderr=subprocess.PIPE,
             env=env,
         )
-        waiter = None
+        waiters = []
         try:
             self.await_condition(
                 in_install.exists, holder, "holder never entered INSTALL"
@@ -1325,33 +1321,37 @@ SETUP = {{
 
             # Straight to a file rather than a pipe: this is read while the process runs,
             # and a pipe nobody drains deadlocks once its buffer fills. The renderer
-            # flushes stderr per frame, so the row lands as soon as it is drawn.
-            with open(waiter_err, "w", encoding="utf-8") as err:
-                waiter = test_config.popen(
-                    cmd,
-                    cwd=self.test_dir,
-                    stdout=subprocess.DEVNULL,
-                    stderr=err,
-                    env=env,
-                )
+            # flushes stderr per frame, so the row lands as soon as it is drawn. The same
+            # manifest waits on its install lock; a twin of it, on the pair's.
+            twin = manifest.with_name("twin.lua")
+            twin.write_bytes(manifest.read_bytes())
+            for m, says in ((twin, "waiting for another envy to release setup:main"),
+                            (manifest, "install: waiting for another envy installing")):
+                err_path = self.test_dir / f"waiter_{m.stem}_stderr.txt"
+                with open(err_path, "w", encoding="utf-8") as err:
+                    waiter = test_config.popen(
+                        [*cmd[:-1], str(m)],
+                        cwd=self.test_dir,
+                        stdout=subprocess.DEVNULL,
+                        stderr=err,
+                        env=env,
+                    )
+                waiters.append((waiter, err_path))
                 self.await_condition(
-                    lambda: "waiting for another envy to release setup:main"
-                    in waiter_err.read_text(encoding="utf-8", errors="replace"),
+                    lambda: says in err_path.read_text(encoding="utf-8", errors="replace"),
                     waiter,
-                    "blocked run drew no waiting row",
+                    f"blocked run drew no '{says}'",
                 )
         finally:
             release.write_text("go", encoding="utf-8")
             holder_out = holder.communicate(timeout=120)
-            if waiter is not None:
+            for waiter, _ in waiters:
                 waiter.communicate(timeout=120)
 
         self.assertEqual(0, holder.returncode, f"holder run failed: {holder_out[1]}")
-        self.assertEqual(
-            0,
-            waiter.returncode,
-            f"waiter run failed: {waiter_err.read_text(encoding='utf-8')}",
-        )
+        for waiter, err_path in waiters:
+            self.assertEqual(0, waiter.returncode,
+                             f"waiter run failed: {err_path.read_text(encoding='utf-8')}")
 
 
 if __name__ == "__main__":

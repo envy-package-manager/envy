@@ -520,6 +520,26 @@ PACKAGES = {}
 ---@type string|nil
 VENDOR_ROOT = nil
 
+---`run`: argv (`{{x}}` placeholders; the caller's args appended), a function(args)
+---returning one, or a script in DEFAULT_SHELL (args are the shell's own; not cmd); absent,
+---the product of the command's name.
+---@alias envy.command_run string[]|string|fun(args: string[]): string[]
+
+---One COMMANDS entry: a bare run, or fields. `platforms`: where it runs; elsewhere its
+---bin entry exits 0 doing nothing, over a product of its name too. `install`: true runs
+---all of `envy install` first, a list `envy install <query...>` -- a query's package off
+---this host drops out quietly. `env` values take `{{x}}` path products; a relative `cwd`
+---is the project root's.
+---@alias envy.command
+---| envy.command_run
+---| { run?: envy.command_run, install?: boolean|string[], env?: table<string, string>, cwd?: string, platforms?: string[] }
+
+---Bin-dir names that run commands: a product's name overrides it there alone. Root
+---manifest only: a subproject's are inert until the root takes some
+---(`COMMANDS = { gn = sub.COMMANDS.gn }`).
+---@type table<string, envy.command>|nil
+COMMANDS = nil
+
 ---Bundle aliases for this file: each key is a short name `bundle = "..."` may use in
 ---this manifest's PACKAGES (or this spec's DEPENDENCIES); each value names the real
 ---bundle identity. Aliases are resolved at parse time and discarded.

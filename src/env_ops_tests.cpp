@@ -4,6 +4,7 @@
 
 #include "doctest.h"
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -237,6 +238,32 @@ TEST_CASE("env_activation_current") {
     CHECK_FALSE(env_activation_current(partial, "/p", "7"));
   }
   SUBCASE("no state at all") { CHECK_FALSE(env_activation_current({}, "/p", "7")); }
+}
+
+TEST_CASE("env_for_children: the innermost live install names itself, then the one out") {
+  auto const installing{ [] {
+    auto const env{ env_for_children() };
+    auto const *const v{ env_get(env, kEnvInstalling) };
+    return v ? std::optional{ *v } : std::nullopt;
+  } };
+  auto const before{ installing() };  // an envy install above this test may name one
+  CHECK(env_for_children() == env_pristine());
+  {
+    env_installing_scope const outer{ R"(["/a/envy.lua"])" };
+    CHECK(installing() == R"(["/a/envy.lua"])");
+    {
+      env_installing_scope const inner{ R"(["/a/envy.lua","/b/envy.lua"])" };
+      CHECK(installing() == R"(["/a/envy.lua","/b/envy.lua"])");
+    }
+    CHECK(installing() == R"(["/a/envy.lua"])");
+    auto rest{ env_for_children() };
+    env_erase(rest, kEnvInstalling);
+    auto pristine{ env_pristine() };
+    env_erase(pristine, kEnvInstalling);
+    CHECK(rest == pristine);  // nothing else changes
+  }
+  CHECK(installing() == before);
+  CHECK(env_for_children() == env_pristine());
 }
 
 }  // namespace envy

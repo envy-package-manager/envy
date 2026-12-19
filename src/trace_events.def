@@ -119,7 +119,7 @@ ENVY_TRACE_EVENT(lua_ctx_loadenv_bundle,
 
 ENVY_TRACE_EVENT(depot_check,
                  ENVY_TRACE_FIELD_STR(sha)
-                 ENVY_TRACE_FIELD_STR(result))  // hit | miss | sha_mismatch
+                 ENVY_TRACE_FIELD_STR(result))  // hit | miss | sha_mismatch | import_failed
 
 // One package's block on the merged depot index, closed out. bootstrap = the wait
 // ended because this package joined the depot's own DEPENDS closure.

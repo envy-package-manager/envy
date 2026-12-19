@@ -844,7 +844,6 @@ TEST_CASE("product name validation") {
     expect_valid("g++");
     expect_valid("arm-none-eabi-c++");
     expect_valid("tool@v1");
-    expect_valid("tool:variant");
     expect_valid("tool#tag");
     expect_valid("tool~beta");
     expect_valid("tool[0]");
@@ -861,7 +860,9 @@ TEST_CASE("product name validation") {
     expect_rejected("tool!");
   }
 
-  SUBCASE("a '.bat' name is another product's Windows script") {
+  SUBCASE("a '.exe' or '.bat' name is another product's Windows file") {
+    expect_rejected("tool.exe", "'.exe'");
+    expect_rejected("tool.EXE", "'.exe'");
     expect_rejected("tool.bat", "'.bat'");
     expect_rejected("tool.BAT", "'.bat'");
   }
@@ -869,6 +870,58 @@ TEST_CASE("product name validation") {
   SUBCASE("a temp-file name is never swept, so it can't be a script") {
     expect_rejected(".envy-tmp-tool", "'.envy-tmp-'");
   }
+
+  SUBCASE("a script's key is one file in the bin dir, and not the launcher") {
+    expect_rejected("../envy.lua", "names a path");
+    expect_rejected("sub/tool", "names a path");
+    expect_rejected("..", "ends in '.'");
+    expect_rejected("tool.exe.", "ends in '.'");
+    expect_rejected("envy", "the launcher's name");
+    expect_rejected("ENVY", "the launcher's name");
+    expect_valid("envy-tool");
+  }
+
+  SUBCASE("a script's key is a name Windows can hold, on every host") {
+    expect_rejected("tool:variant", "Windows file names forbid");
+    expect_rejected("aux", "the Windows device 'aux'");
+  }
+}
+
+TEST_CASE("a script = false key names no bin-dir file, so no bin-dir name rule binds it") {
+  cache c{ kNoCacheRoot };
+  engine eng{ c };
+  auto *cfg{ make_local_cfg("local.bin_name_script_false@v1",
+                            repo_path("test_data/specs/bin_name_script_false.lua")) };
+  pkg *p{ eng.ensure_pkg(cfg) };
+
+  REQUIRE_NOTHROW(run_spec_fetch_phase(p, eng));
+  for (char const *name : { "envy", "bash", "tool:variant", "tool.exe", "nul" }) {
+    CAPTURE(name);
+    REQUIRE(p->products.count(name) == 1);
+    CHECK_FALSE(p->products.at(name).script);
+  }
+}
+
+TEST_CASE("a script's bin-dir name refusal names the key, the rule and the spec") {
+  auto const fetch{ [](char const *identity, char const *fixture) {
+    cache c{ kNoCacheRoot };
+    engine eng{ c };
+    run_spec_fetch_phase(eng.ensure_pkg(make_local_cfg(identity, repo_path(fixture))),
+                         eng);
+  } };
+
+  CHECK_THROWS_WITH_AS(
+      fetch("local.bin_name_bash@v1", "test_data/specs/bin_name_bash.lua"),
+      doctest::Contains("PRODUCTS key 'bash' is bash, which every POSIX bin script starts "
+                        "through PATH; declare it with script = false and run it as "
+                        "{{bash}} in spec 'local.bin_name_bash@v1'"),
+      std::runtime_error);
+  // A command product is a script unless it says otherwise.
+  CHECK_THROWS_WITH_AS(
+      fetch("local.bin_name_command@v1", "test_data/specs/bin_name_command.lua"),
+      doctest::Contains("PRODUCTS key 'lint:fix' contains a character Windows file names "
+                        "forbid in spec 'local.bin_name_command@v1'"),
+      std::runtime_error);
 }
 
 TEST_CASE("PRODUCTS table syntax") {

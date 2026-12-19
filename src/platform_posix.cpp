@@ -19,12 +19,14 @@
 #include <sys/ioctl.h>
 #endif
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -139,7 +141,18 @@ void env_var_unset(char const *name) {
   ::unsetenv(name);
 }
 
-file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended) {
+file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended)
+    : impl_{ acquire(path, true, on_contended) } {}
+
+file_lock file_lock::try_acquire(std::filesystem::path const &path) {
+  file_lock lock;
+  lock.impl_ = acquire(path, false, {});
+  return lock;
+}
+
+std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
+                                                    bool wait,
+                                                    contended_cb_t const &on_contended) {
   // Canonicalize path to ensure different representations of same path use same mutex
   std::string const canonical_key{
     std::filesystem::absolute(path).lexically_normal().string()
@@ -153,7 +166,9 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     if (!mutex_ptr) { mutex_ptr = std::make_unique<std::mutex>(); }
     return *mutex_ptr;  // never erased, so the reference outlives the map lock
   }() };
-  std::unique_lock<std::mutex> path_lock{ path_mutex };
+  std::unique_lock<std::mutex> path_lock{ path_mutex, std::defer_lock };
+  if (!wait && !path_lock.try_lock()) { return nullptr; }
+  if (wait) { path_lock.lock(); }
 
   int fd{ -1 };
   for (;;) {
@@ -175,7 +190,12 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     // open-ended — the only kind worth announcing. The mutex above serializes threads of
     // this run, which the engine already keys apart, so it stays silent.
     if (::fcntl(fd, F_SETLK, &fl) == -1) {
-      if ((errno == EAGAIN || errno == EACCES) && on_contended) { on_contended(); }
+      bool const held{ errno == EAGAIN || errno == EACCES };
+      if (held && !wait) {
+        ::close(fd);
+        return nullptr;
+      }
+      if (held && on_contended) { on_contended(); }
 
       // The kernel's deadlock check treats each process as one owner, so two envys can
       // hit EDEADLK on a cycle no thread is in. No waiter here holds a lock: retry.
@@ -203,10 +223,9 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     ::close(fd);
   }
 
-  impl_ = std::make_unique<impl>();
-  impl_->fd = fd;
-  impl_->path_mutex = path_lock.release();  // Transfer ownership, mutex stays locked
-  impl_->lock_path = path;
+  return std::make_unique<impl>(impl{ .fd = fd,
+                                      .path_mutex = path_lock.release(),  // stays locked
+                                      .lock_path = path });
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {
@@ -230,9 +249,9 @@ std::filesystem::path create_unique_temp_file(std::string_view prefix) {
   return std::filesystem::path{ buf.data() };
 }
 
-std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
-  auto pattern{ (std::filesystem::temp_directory_path() / std::string{ prefix }).string() +
-                "-XXXXXX" };
+std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
+                                        std::string_view prefix) {
+  auto pattern{ (parent / std::string{ prefix }).string() + "-XXXXXX" };
   std::vector<char> buf(pattern.begin(), pattern.end());
   buf.push_back('\0');
   // mkdtemp creates with mode 0700 and fails if the name exists, so the claim is atomic.
@@ -373,6 +392,32 @@ bool file_released(std::filesystem::path const &) { return true; }
 std::vector<file_holder> file_holders(std::filesystem::path const &) { return {}; }
 
 void mark_not_indexed(std::filesystem::path const &) {}
+
+std::string volume_key(std::filesystem::path const &dir) {
+  // A directory that will not stat keys as itself: a narrower key, never a wrong one.
+  struct stat st;
+  return ::stat(dir.c_str(), &st)
+             ? dir.string()
+             : std::to_string(static_cast<unsigned long long>(st.st_dev));
+}
+
+symlink_refusal symlink_probe(std::filesystem::path const &dir) {
+  // No account lacks the right; a filesystem can. A private directory means no name of
+  // anyone else's is touched.
+  auto const probe{ create_unique_dir(dir, ".envy-symlink-probe") };
+  auto const link{ probe / "link" };
+  int const err{ ::symlink("target", link.c_str()) ? errno : 0 };
+  if (!err) { ::unlink(link.c_str()); }
+  ::rmdir(probe.c_str());
+  // vfat says EPERM; macOS msdos and exfat, and SMB without unix extensions, ENOTSUP or
+  // EOPNOTSUPP (one value on Linux, two on macOS).
+  constexpr int kUnsupported[]{ EPERM, ENOSYS, ENOTSUP, EOPNOTSUPP };
+  return std::ranges::find(kUnsupported, err) != std::ranges::end(kUnsupported)
+             ? symlink_refusal::VOLUME
+             : symlink_refusal::NONE;
+}
+
+void retype_symlinks(std::vector<std::filesystem::path> const &) {}
 
 // SIGKILL, not abort(): both die without running destructors, but SIGABRT is a
 // Mach exception, so macOS writes a crash report and pops a "quit unexpectedly"

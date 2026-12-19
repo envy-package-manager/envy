@@ -60,7 +60,8 @@ void tag_declarations(sol::table const &env, std::string const &base) {
 }
 
 // Globals read only from the root state. PACKAGES and BUNDLES are read back out of the
-// sandbox; PACKAGE_DEPOTS only accelerates, so leaving one unadopted is harmless.
+// sandbox; PACKAGE_DEPOTS only accelerates, so leaving one unadopted is harmless, and
+// COMMANDS is the root's to take all, some or none of.
 constexpr char const *kRootOnlyGlobals[]{ "DEFAULT_SHELL", "VENDOR_ROOT" };
 
 sol::table subproject_list(sol::state_view lua) {
@@ -114,7 +115,8 @@ void check_version_agreement(std::optional<std::string> const &root_version,
 
 void lua_envy_subproject_install(sol::state &lua,
                                  std::optional<std::string> const &root_version,
-                                 fs::path const &root_path) {
+                                 fs::path const &root_path,
+                                 std::shared_ptr<blake3_stream> inputs) {
   sol::table envy_table = lua["envy"];
   envy_table["IS_SUBPROJECT"] = false;  // each subproject's own envy shadows it
 
@@ -125,7 +127,8 @@ void lua_envy_subproject_install(sol::state &lua,
 
   envy_table.set_function(
       "subproject",
-      [chain, root_version](sol::this_state L, std::string const &arg) -> sol::table {
+      [chain, root_version, inputs](sol::this_state L,
+                                    std::string const &arg) -> sol::table {
         sol::state_view lua_view{ L };
         // Canonical: the cycle test compares resolved paths, not spellings.
         fs::path const parent{ lua_module_caller_file(L, kFn, caller_path::CANONICAL_) };
@@ -172,6 +175,9 @@ void lua_envy_subproject_install(sol::state &lua,
         scope["envy"] = own_envy;
         sol::environment const env{ lua_view, sol::create, scope };
 
+        std::string const path_text{ util_path_to_utf8(resolved) };
+        inputs->update(path_text.data(), path_text.size() + 1);
+        inputs->update(content.data(), content.size());
         sol::protected_function const loadfile{ lua_view["loadfile"] };
         sol::protected_function_result load_res{ loadfile(resolved.string(), "t", env) };
         if (!load_res.valid()) {

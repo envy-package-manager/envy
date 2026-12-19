@@ -92,6 +92,42 @@ void shell_append_quoted_pwsh(std::string &out, std::string_view v);
 // `!`, and `%`/`^` behind `call`. Line breaks are refused outside POSIX.
 std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice shell);
 
+// How a COMMANDS string runs: `script` in `shell` as a program named `name`, `args` the
+// shell's own ("$@", $args, a custom shell's trailing argv). PowerShell runs a script
+// file and reads its args from `env`, so no command line re-parses them; cmd is refused,
+// since it would. A script file lands once under `script_dir`, named by its content.
+// `run_env` is the environment it runs in: PowerShell throws if it already sets any
+// ENVY_COMMAND_ARGS<n>, the names only envy may set.
+struct shell_command {
+  std::vector<std::string> argv;  // UTF-8, as shell_exec reads it
+  shell_env_t env;                // set in the command's env
+};
+shell_command shell_command_for(resolved_shell const &shell,
+                                std::string_view script,
+                                std::string_view name,
+                                std::vector<std::string> const &args,
+                                std::filesystem::path const &script_dir,
+                                shell_env_t const &run_env);
+
+// Throws unless `shell` runs a COMMANDS string on this host: never cmd, built in or a
+// custom shell's program, which re-parses the args as code.
+void shell_check_command_shell(resolved_shell const &shell);
+
+// shell_command_for's built-in shells, per platform, once shell_check_command_shell
+// passes.
+shell_command shell_builtin_command(shell_choice shell,
+                                    std::string_view script,
+                                    std::string_view name,
+                                    std::vector<std::string> const &args,
+                                    std::filesystem::path const &script_dir,
+                                    shell_env_t const &run_env);
+
+// `content` as `<dir>/<hash16><ext>`, named by content and `ext`: an exec leaves no one
+// to delete it, and the next run of the same script finds it in place.
+std::filesystem::path shell_script_file(std::string_view content,
+                                        std::string_view ext,
+                                        std::filesystem::path const &dir);
+
 // Validate custom shell configuration (checks executable exists and is accessible)
 void shell_validate_custom(custom_shell const &cfg);
 

@@ -595,7 +595,7 @@ class TestReexecProductRun(_ReexecTestBase):
             'PACKAGES = { { spec = "local.tool@r1", source = "tool.lua" } }'))
 
         env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
-        result = self._run_envy(["product", "--run", "tool"], cwd=self._project, env=env)
+        result = self._run_envy(["bin", "tool"], cwd=self._project, env=env)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("REEXEC-MARKER", result.stderr)
         self.assertEqual("TOOL-STDOUT", result.stdout.strip())

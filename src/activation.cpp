@@ -213,13 +213,10 @@ void package_layers(cmd_startup const &startup,
 // Built-ins outrank every package: ENVY_PROJECT_ROOT, and the bin dir ahead on PATH.
 env_ops builtin_layer(std::filesystem::path const &root, envy_meta const &meta) {
   env_ops out{ { .name = "ENVY_PROJECT_ROOT", .op = env_set{ root.string() } } };
-  if (meta.bin) {
-    std::error_code ec;
-    if (auto const bin{ std::filesystem::canonical(root / *meta.bin, ec) }; !ec) {
-      out.push_back({ .name = "PATH",
-                      .op = env_edit{ .prepend = { bin.string() },
-                                      .sep = std::string(1, env_path_sep()) } });
-    }
+  if (auto const bin{ envy_meta_bin_dir(root, meta) }; !bin.empty()) {
+    out.push_back({ .name = "PATH",
+                    .op = env_edit{ .prepend = { bin.string() },
+                                    .sep = std::string(1, env_path_sep()) } });
   }
   return out;
 }
@@ -317,9 +314,16 @@ shell_env_t activation_for_tool(engine const &eng,
                                 manifest const &m,
                                 activation_anchor const &anchor,
                                 shell_env_t const &live,
-                                pkg *strict) {
-  auto const closure{ walk_graph({ strict }) };
-  std::unordered_set<pkg *> const in_closure{ closure.begin(), closure.end() };
+                                std::vector<pkg *> const &strict,
+                                std::vector<pkg *> const &extra) {
+  auto const strict_closure{ walk_graph(strict) };
+  std::unordered_set<pkg *> const in_closure{ strict_closure.begin(),
+                                              strict_closure.end() };
+  auto const closure{ extra.empty() ? strict_closure : [&] {
+    auto roots{ strict };
+    roots.insert(roots.end(), extra.begin(), extra.end());
+    return walk_graph(roots);
+  }() };
 
   // This project's activation already: keep the caller's env, edits included, adding only
   // closure ENV it lacks -- installed since, maybe by another project sharing the cache.

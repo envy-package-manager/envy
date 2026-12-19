@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "blake3_util.h"
 #include "platform.h"
 #include "util.h"
 
@@ -244,6 +245,88 @@ void validate_shell_config(T const &shell_cfg) {
 }
 
 }  // namespace
+
+std::filesystem::path shell_script_file(std::string_view content,
+                                        std::string_view ext,
+                                        std::filesystem::path const &dir) {
+  std::string keyed{ ext };
+  keyed.push_back('\0');
+  keyed.append(content);
+  auto const digest{ blake3_hash(keyed.data(), keyed.size()) };
+  std::filesystem::path const file{ dir / (util_bytes_to_hex(digest.data(), 8) +
+                                           std::string{ ext }) };
+  std::error_code ec;
+  if (std::filesystem::exists(file, ec)) { return file; }
+  std::filesystem::create_directories(dir);
+  try {
+    util_write_file(file, content);
+  } catch (std::exception const &) {
+    // A concurrent run renamed the same bytes in first, and Windows refuses to replace
+    // the copy its shell has open.
+    if (!std::filesystem::exists(file, ec)) { throw; }
+  }
+  return file;
+}
+
+void shell_check_command_shell(resolved_shell const &shell) {
+  auto const is_cmd{ [](std::vector<std::string> const &argv) {
+    if (argv.empty()) { return false; }
+    auto const file{ util_path_from_utf8(argv.front()).filename().string() };
+    return util_iequals_ascii(file, "cmd") || util_iequals_ascii(file, "cmd.exe");
+  } };
+  auto const *const builtin{ std::get_if<shell_choice>(&shell) };
+  if (envy::visit(match{ [](shell_choice c) { return c == shell_choice::cmd; },
+                         [&](custom_shell_inline const &s) { return is_cmd(s.argv); },
+                         [&](custom_shell_file const &s) { return is_cmd(s.argv); } },
+                  shell)) {
+    throw_runtime_error(
+        { "a COMMANDS string cannot run in cmd, which re-parses its arguments as code; "
+          "set DEFAULT_SHELL to ENVY_SHELL.POWERSHELL, or to a file shell that binds "
+          "them, e.g. { file = { \"pwsh\", \"-NoProfile\", \"-File\" }, ext = \".ps1\" "
+          "}" });
+  }
+#ifdef _WIN32
+  if (builtin && *builtin != shell_choice::powershell) {
+    throw_runtime_error({ "a COMMANDS string's shell, ",
+                          *builtin == shell_choice::bash ? "bash" : "sh",
+                          ", runs only on POSIX" });
+  }
+#else
+  if (builtin && *builtin == shell_choice::powershell) {
+    throw_runtime_error({ "a COMMANDS string's shell, powershell, runs only on Windows" });
+  }
+#endif
+}
+
+shell_command shell_command_for(resolved_shell const &shell,
+                                std::string_view script,
+                                std::string_view name,
+                                std::vector<std::string> const &args,
+                                std::filesystem::path const &script_dir,
+                                shell_env_t const &run_env) {
+  auto const with_args{ [&](std::vector<std::string> argv) {
+    argv.insert(argv.end(), args.begin(), args.end());
+    return shell_command{ .argv = std::move(argv), .env = {} };
+  } };
+  shell_check_command_shell(shell);
+  return envy::visit(
+      match{
+          [&](shell_choice choice) {
+            return shell_builtin_command(choice, script, name, args, script_dir, run_env);
+          },
+          [&](custom_shell_inline const &s) {
+            auto argv{ s.argv };
+            argv.emplace_back(script);
+            return with_args(std::move(argv));
+          },
+          [&](custom_shell_file const &s) {
+            auto argv{ s.argv };
+            argv.push_back(
+                util_path_to_utf8(shell_script_file(script, s.ext, script_dir)));
+            return with_args(std::move(argv));
+          } },
+      shell);
+}
 
 void shell_validate_custom(custom_shell const &cfg) {
   envy::visit([](auto const &shell_cfg) { validate_shell_config(shell_cfg); }, cfg);

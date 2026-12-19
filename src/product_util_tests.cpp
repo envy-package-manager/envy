@@ -12,9 +12,15 @@
 #include "doctest.h"
 
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace envy {
 
@@ -216,6 +222,59 @@ TEST_CASE("product_util_placeholders reads escapes and brace runs") {
   CHECK_FALSE(product_util_key_char('{'));
   CHECK_FALSE(product_util_key_char('}'));
   CHECK(product_util_key_char('.'));
+}
+
+TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
+  // Bin dirs are committed: a name Windows cannot hold fails on every host.
+  std::string_view const oks[]{ "tool",     "g++",    "python3.14", "console",
+                                "com10",    "coma",   "LPTx",       "lpt",
+                                "aux-tool", "nul2.x", "envy-tool",  "bash5" };
+  for (std::string_view const ok : oks) {
+    CAPTURE(ok);
+    CHECK_FALSE(product_util_bin_name_error(ok));
+  }
+  for (auto const &[name, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { "lint:fix", "a character Windows file names forbid" },
+           { "c:fix", "a character Windows file names forbid" },
+           { "a|b", "a character Windows file names forbid" },
+           { "a<b", "a character Windows file names forbid" },
+           { "a>b", "a character Windows file names forbid" },
+           { "a?b", "a character Windows file names forbid" },
+           { "a*b", "a character Windows file names forbid" },
+           { "a\"b", "shell-unsafe" },
+           { "a\tb", "shell-unsafe" },
+           { "t\xC3\xB6l", "shell-unsafe" },  // ASCII alone: case folds as NTFS does
+           { "", "is empty" },
+           { "a.exe", "ends in '.exe', the bin-dir name of another product's Windows" },
+           { "TOOL.Bat", "ends in '.bat'" },
+           { "sub/tool", "names a path" },
+           { "/tool", "names a path" },
+           { "tool.", "ends in '.', which Windows drops" },
+           { ".", "ends in '.'" },
+           { "envy", "is the launcher's name" },
+           { "ENVY", "is the launcher's name" },
+           { ".envy-tmp-old-1.0", "reserved for envy's temp files" },
+           { "con", "the Windows device 'con'" },
+           { "PRN", "the Windows device 'PRN'" },
+           { "Aux", "the Windows device 'Aux'" },
+           { "nul.txt", "the Windows device 'nul'" },
+           { "nul.tar.gz", "the Windows device 'nul'" },
+           { "COM0", "the Windows device 'COM0'" },
+           { "com9.log", "the Windows device 'com9'" },
+           { "lpt1", "the Windows device 'lpt1'" },
+           { "LPT0", "the Windows device 'LPT0'" },
+           { "envy.lua", "which the upward walk takes for a manifest" },
+           { "Envy.LUA", "which the upward walk takes for a manifest" },
+           { "bash", "every POSIX bin script starts through PATH" },
+           { "Bash", "every POSIX bin script starts through PATH" },  // to APFS, NTFS
+           { "BASH", "every POSIX bin script starts through PATH" },
+       }) {
+    CAPTURE(std::string_view{ name });  // a char const * captures as a pointer
+    // Each row reports on its own: an accepted name fails here, not the rows after it.
+    CHECK(product_util_bin_name_error(name).value_or("accepted").find(why) !=
+          std::string::npos);
+  }
 }
 
 TEST_CASE("product_util_argv keeps an escape as text, never a splice") {
@@ -561,6 +620,258 @@ TEST_CASE("a command function's result is held to a declared table's rules") {
                        "Product 'stray' in spec 'local.p@v1' runs '{{nope}}', but nothing "
                        "in its dependency closure provides 'nope'",
                        std::runtime_error);
+}
+
+// COMMANDS: an argv or text of the project's, rendered against the host graph ----------
+
+namespace {
+
+// node provides node; yarn provides yarn.cjs and the command yarn = node yarn.cjs.
+struct project_graph {
+  std::unique_ptr<pkg> node{ make_pkg("local.node@v1", pkg_type::CACHE_MANAGED) };
+  std::unique_ptr<pkg> yarn{ make_pkg("local.yarn@v1", pkg_type::CACHE_MANAGED) };
+
+  project_graph() {
+    depend(yarn.get(), node.get());
+    node->products["node"] = path("bin/node");
+    yarn->products["yarn.cjs"] = path("lib/yarn.cjs");
+    yarn->products["yarn"] = command({ "{{node}}", "{{yarn.cjs}}" });
+  }
+
+  // The graph's provider of `name`, as engine::find_product_provider answers.
+  pkg *owner(std::string const &name) const {
+    if (name == "node") { return node.get(); }
+    if (name == "yarn" || name == "yarn.cjs") { return yarn.get(); }
+    return nullptr;
+  }
+
+  std::vector<std::string> elements(std::vector<std::string> const &argv,
+                                    std::string *program = nullptr) const {
+    return product_util_render_elements(
+        argv,
+        [this](std::string const &n) { return owner(n); },
+        kRender,
+        "COMMANDS[\"c\"]",
+        program);
+  }
+
+  std::string text(std::string const &t) const {
+    return product_util_render_text(
+        t,
+        [this](std::string const &n) { return owner(n); },
+        kRender,
+        "COMMANDS[\"c\"].env.E");
+  }
+};
+
+}  // namespace
+
+TEST_CASE_FIXTURE(
+    project_graph,
+    "product_util_render_elements: whole elements splice, the rest is text") {
+  CHECK(elements({ "{{yarn}}",
+                   "--n={{node}}",
+                   "{{{{yarn}}}}",
+                   "{{ node }}",
+                   "lit",
+                   "",
+                   "{{node}}{{node}}" }) ==
+        std::vector<std::string>{ "local.node@v1:node",
+                                  "local.yarn@v1:yarn.cjs",
+                                  "--n=local.node@v1:node",
+                                  "{{yarn}}",  // an escape is text, never a splice
+                                  "local.node@v1:node",
+                                  "lit",
+                                  "",
+                                  "local.node@v1:nodelocal.node@v1:node" });
+}
+
+TEST_CASE_FIXTURE(project_graph,
+                  "product_util_render_elements: names the product behind argv[0]") {
+  auto const program_of{ [&](std::vector<std::string> const &argv) {
+    std::string program{ "stale" };
+    elements(argv, &program);
+    return program;
+  } };
+  CHECK(program_of({ "{{node}}", "x" }) == "node");  // a path product supplies itself
+  CHECK(program_of({ "{{yarn}}" }) == "node");       // a spliced command's program
+  CHECK(program_of({ "node", "{{yarn}}" }) == "");   // the command spells its own
+  CHECK(program_of({ "{{node}}.exe" }) == "");       // spelled around a placeholder
+  CHECK(elements({ "{{node}}" }) == std::vector<std::string>{ "local.node@v1:node" });
+}
+
+TEST_CASE_FIXTURE(project_graph,
+                  "product_util_render_elements: refuses what no run can carry") {
+  CHECK_THROWS_WITH_AS(elements({ "x", "--y={{yarn}}" }),
+                       "COMMANDS[\"c\"] embeds command product 'yarn' in '--y={{yarn}}'; "
+                       "a command can only fill a whole element",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(elements({ "{{nope}}" }),
+                       "COMMANDS[\"c\"] runs '{{nope}}', but no package on this host "
+                       "provides 'nope'",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(elements({ "x", "--a={{nope}}" }),
+                       "COMMANDS[\"c\"] runs '{{nope}}', but no package on this host "
+                       "provides 'nope'",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(elements({ "x", std::string{ "a\0b", 3 } }),
+                       "COMMANDS[\"c\"] renders an argument holding a NUL, which no "
+                       "program receives intact",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(elements({ "x", "{{node" }),
+                       doctest::Contains("unterminated '{{' in '{{node'"),
+                       std::runtime_error);
+  // A spliced command's own faults name that product, not the command.
+  yarn->products["yarn"] = command({ "{{node}}", "--z={{yarn}}" });
+  CHECK_THROWS_WITH_AS(elements({ "{{yarn}}" }),
+                       "Product 'yarn' in spec 'local.yarn@v1' embeds command product "
+                       "'yarn' in '--z={{yarn}}'; a command can only fill a whole element",
+                       std::runtime_error);
+}
+
+TEST_CASE_FIXTURE(project_graph, "product_util_render_text: path products only") {
+  CHECK(text("{{node}}:{{yarn.cjs}}:{{{{x}}}}") ==
+        "local.node@v1:node:local.yarn@v1:yarn.cjs:{{x}}");
+  CHECK(text("") == "");
+  CHECK(text("plain") == "plain");
+  // A whole value is still text: an env value holds a path, never an argv.
+  CHECK_THROWS_WITH_AS(
+      text("{{yarn}}"),
+      "COMMANDS[\"c\"].env.E embeds command product 'yarn' in '{{yarn}}'; "
+      "a command can only fill a whole element",
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(text("a{{nope}}"),
+                       "COMMANDS[\"c\"].env.E runs '{{nope}}', but no package on this "
+                       "host provides 'nope'",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(text(std::string{ "{{node}}\0", 9 }),
+                       doctest::Contains("COMMANDS[\"c\"].env.E renders an argument "
+                                         "holding a NUL"),
+                       std::runtime_error);
+}
+
+TEST_CASE("product_util_whole_element: exactly one unescaped {{name}}") {
+  CHECK(product_util_whole_element("{{x}}") == "x");
+  CHECK(product_util_whole_element("{{ yarn.cjs }}") == "yarn.cjs");
+  for (std::string const e :
+       { "", "x", "{{{{x}}}}", "a{{x}}", "{{x}}b", "{{x}}{{y}}", " {{x}}", "{{x}} " }) {
+    CAPTURE(e);
+    CHECK_FALSE(product_util_whole_element(e));
+  }
+  CHECK_THROWS(product_util_whole_element("{{x"));
+}
+
+TEST_CASE("product_util_check_text: no command product short of a whole element") {
+  auto const is_command{ [](std::string const &n) { return n == "cmdp"; } };
+  auto const check{ [&](std::string const &text) {
+    product_util_check_text(text, is_command, "W");
+  } };
+  for (std::string const ok :
+       { "--y={{pathp}}", "{{{{cmdp}}}}", "--y={{{{cmdp}}}}", "{{nope}}", "plain", "" }) {
+    CAPTURE(ok);
+    CHECK_NOTHROW(check(ok));
+  }
+  CHECK_THROWS_WITH_AS(check("--y={{cmdp}}"),
+                       "W embeds command product 'cmdp' in '--y={{cmdp}}'; a command can "
+                       "only fill a whole element",
+                       std::runtime_error);
+  // Its callers pass a list's whole elements by; anything it sees is text.
+  CHECK_THROWS_WITH_AS(check("{{cmdp}}"),
+                       doctest::Contains("W embeds command product 'cmdp'"),
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(check(std::string{ "a\0b", 3 }),
+                       "W holds a NUL",
+                       std::runtime_error);
+}
+
+namespace {
+
+std::filesystem::path find_program_fixture() {
+  auto root{ std::filesystem::current_path() / "test_data" };
+  if (!std::filesystem::exists(root)) {
+    root = std::filesystem::current_path().parent_path().parent_path() / "test_data";
+  }
+  return std::filesystem::absolute(root / "product_util" / "find_program");
+}
+
+#ifdef _WIN32
+constexpr char kPathSep{ ';' };
+std::filesystem::path const kProjectRoot{ "C:\\proj" };
+#else
+constexpr char kPathSep{ ':' };
+std::filesystem::path const kProjectRoot{ "/proj" };
+#endif
+
+}  // namespace
+
+TEST_CASE("product_util_find_program: a path is the project root's, or absolute") {
+  auto const find{ [](std::string const &program) {
+    return product_util_find_program(program,
+                                     { "tool" },
+                                     kProjectRoot,
+                                     "",
+                                     "elsewhere",
+                                     nullptr);
+  } };
+#ifdef _WIN32
+  CHECK(find("C:/x/tool.exe") == "C:/x/tool.exe");
+  CHECK(find("C:\\x\\tool") == "C:\\x\\tool");
+  CHECK(find("scripts/tool") == "C:\\proj\\scripts/tool");
+  CHECK(find("scripts\\tool") == "C:\\proj\\scripts\\tool");
+  CHECK(find("./tool") == "C:\\proj\\./tool");
+  CHECK(find("../up/tool") == "C:\\proj\\../up/tool");
+  CHECK(find("scripts/t\xC3\xA9l") == "C:\\proj\\scripts/t\xC3\xA9l");  // UTF-8 kept
+#else
+  CHECK(find("/x/tool") == "/x/tool");
+  CHECK(find("scripts/tool") == "/proj/scripts/tool");
+  CHECK(find("./tool") == "/proj/./tool");
+  CHECK(find("../up/tool") == "/proj/../up/tool");
+  CHECK(find("scripts/t\xC3\xA9l") == "/proj/scripts/t\xC3\xA9l");
+#endif
+  CHECK_FALSE(find("tool"));  // bare, on an empty PATH: nowhere
+}
+
+TEST_CASE("product_util_find_program: a bare name skips its owners' bin dir") {
+  std::filesystem::path const fixture{ find_program_fixture() };
+  std::filesystem::path const bin{ fixture / "bin" };
+  std::filesystem::path const real{ fixture / "real" };
+  REQUIRE(std::filesystem::is_directory(bin));
+  std::string const both{ util_path_to_utf8(bin) + kPathSep + util_path_to_utf8(real) };
+  // Which directory a hit came from; empty for none.
+  auto const dir_of{ [](std::optional<std::string> const &found) {
+    return found ? util_path_from_utf8(*found).parent_path().filename().string()
+                 : std::string{};
+  } };
+  auto const find{ [&](std::string const &program,
+                       std::initializer_list<std::string_view> owners,
+                       std::string const &path_list,
+                       std::filesystem::path const &base,
+                       std::filesystem::path const *bin_dir) {
+    return dir_of(product_util_find_program(program,
+                                            owners,
+                                            kProjectRoot,
+                                            path_list,
+                                            base,
+                                            bin_dir));
+  } };
+
+  CHECK(find("tool", { "tool" }, both, "x", &bin) == "real");      // its own entry: next
+  CHECK(find("tool", { "", "tool" }, both, "x", &bin) == "real");  // any owner counts
+  CHECK(find("tool", { "other" }, both, "x", &bin) == "bin");      // another name's: found
+  CHECK(find("tool", { "tool" }, both, "x", nullptr) == "bin");    // no bin dir to skip
+  CHECK(find("tool", { "tool" }, util_path_to_utf8(bin), "x", &bin) == "");
+  // Relative entries are the base's, where the tool runs; empty ones, never the cwd's.
+  std::string const relative{ std::string{ kPathSep } + "bin" + kPathSep + kPathSep +
+                              "real" + kPathSep };
+  CHECK(find("tool", { "tool" }, relative, fixture, &bin) == "real");
+  CHECK(find("tool", { "other" }, relative, fixture, &bin) == "bin");
+  CHECK(find("tool", { "tool" }, relative, fixture.parent_path(), &bin) == "");
+#ifdef _WIN32
+  // The shim answers to any case, and to its .exe name.
+  CHECK(find("TOOL", { "tool" }, both, "x", &bin) == "real");
+  CHECK(find("tool", { "Tool" }, both, "x", &bin) == "real");
+  CHECK(find("tool.bat", { "tool" }, both, "x", &bin) == "bin");  // not the shim's name
+#endif
 }
 
 }  // namespace envy

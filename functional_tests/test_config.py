@@ -18,7 +18,11 @@ import unittest
 from pathlib import Path
 
 def rmtree(path: Path) -> None:
-    """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine."""
+    """shutil.rmtree that clears the read-only bits it trips over; a missing path is fine.
+
+    Windows on ARM64 keeps an x64 image -- a product shim -- mapped for a moment after it
+    exits, as its emulator caches the translation; deleting it is denied until then.
+    """
 
     def retry_writable(fn, failed, _exc):
         for p in (os.path.dirname(failed), failed):
@@ -26,10 +30,17 @@ def rmtree(path: Path) -> None:
                 os.chmod(p, stat.S_IRWXU)
             except OSError:
                 pass
-        try:
-            fn(failed)
-        except FileNotFoundError:
-            pass
+        delays = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2) if sys.platform == "win32" else ()
+        for delay in (*delays, None):
+            try:
+                fn(failed)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
 
     if os.path.lexists(path):
         shutil.rmtree(path, onexc=retry_writable)
@@ -71,6 +82,30 @@ def _contain_temp() -> Path:
     return root
 
 
+def _long_paths_enabled(winreg=None) -> bool:
+    """Whether HKLM's LongPathsEnabled is 1; a missing or unreadable value is not."""
+    if winreg is None:
+        import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def _require_long_paths(platform: str = sys.platform, enabled=_long_paths_enabled) -> None:
+    """Tests build trees past MAX_PATH (260), which Python creates and deletes only when
+    Windows long paths are on. Stop before the first one fails, saying how to fix it."""
+    if platform == "win32" and not enabled():
+        sys.exit(
+            "functional tests need Windows long paths (LongPathsEnabled is not 1).\n"
+            "Enable them once from an elevated PowerShell, then rerun in a new terminal:\n"
+            "  New-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem "
+            "-Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force")
+
+
+_require_long_paths()
 RUN_TEMP_ROOT = _contain_temp()
 
 # Subprocess text mode kwargs - use UTF-8 to avoid cp1252 decode errors on Windows
@@ -92,8 +127,20 @@ def _wrap_cmd(cmd):
     return cmd
 
 
+def _test_timeout_floor() -> float:
+    try:
+        return float(os.environ.get("ENVY_TEST_TIMEOUT", "0"))
+    except ValueError:
+        return 0.0
+
+
 def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-    """Wrapper for subprocess.run with UTF-8 encoding and optional command wrapping."""
+    """Wrapper for subprocess.run with UTF-8 encoding and optional command wrapping.
+
+    A `timeout` is floored at ENVY_TEST_TIMEOUT: a budget sized for a fast host must not
+    fail a slow runner (valgrind) whose watchdog would wait it out."""
+    if kwargs.get("timeout") is not None:
+        kwargs["timeout"] = max(kwargs["timeout"], _test_timeout_floor())
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     if "text" not in kwargs and "encoding" in kwargs:
@@ -165,20 +212,26 @@ def is_pwsh_runtime_crash(result: subprocess.CompletedProcess) -> bool:
 def run_pwsh(cmd, retries: int = 3, delay: float = 0.5, **kwargs):
     """Run a pwsh command, retrying .NET-runtime crashes.
 
+    Each launch gets its own XDG_CACHE_HOME, where pwsh keeps its JIT startup profile.
+    Concurrent launches sharing that file corrupt it, and every later launch then aborts
+    with "The given assembly name was invalid" (PowerShell#26528); the suite's parallel
+    pwsh tests did exactly that to the runner's ~/.cache/powershell, and to a developer's.
+
     See is_pwsh_runtime_crash; genuine failures are returned as-is. When every
     attempt hits the runtime-crash signature, pwsh itself is broken on this
-    runner (observed on some GitHub linux-x64 images where CoreCLR aborts at
-    startup for every invocation) — that is environmental, not the behavior under
-    test, so the test is skipped rather than failed. A real hook failure exits
-    cleanly with the wrong output (never a managed-runtime abort), so it is never
-    skipped here.
+    runner — that is environmental, not the behavior under test, so the test is
+    skipped rather than failed. A real hook failure exits cleanly with the wrong
+    output (never a managed-runtime abort), so it is never skipped here.
 
     The retry line reports the exit status, not just stderr: the SIGSEGV mode
     prints nothing, so a stderr-only message logged a blank reason.
     """
+    base = kwargs.pop("env", None)
     last = ""
     for attempt in range(retries):
-        result = run(cmd, **kwargs)
+        with tempfile.TemporaryDirectory(prefix="pwsh-cache-") as cache:
+            env = {**(os.environ if base is None else base), "XDG_CACHE_HOME": cache}
+            result = run(cmd, env=env, **kwargs)
         if not is_pwsh_runtime_crash(result):
             return result
         detail = (result.stderr or "").strip()[:120]
@@ -388,6 +441,12 @@ def sanitizer() -> str:
 def get_envy_executable() -> Path:
     """Path to the built envy: the shipped artifact, instrumented on a sanitizer build."""
     return _get_executable("envy", "envy binary")
+
+
+def product_shim() -> Path:
+    """The Windows product shim the built envy embeds: x64 MSVC builds it, any other
+    toolchain copies src/resources/product_shim.exe, both beside envy."""
+    return get_envy_executable().parent / "product_shim.exe"
 
 
 def get_test_env() -> dict[str, str]:

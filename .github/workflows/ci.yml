@@ -329,8 +329,18 @@ jobs:
         continue-on-error: true
         uses: mozilla-actions/sccache-action@v0.0.11
 
+      # Homebrew stopped bottling Intel macOS (Sept 2026); `brew install fish` there builds
+      # fish, llvm and rust from source. The release .pkg is universal and links only libSystem.
       - name: Install test dependencies
-        run: brew install fish
+        env:
+          FISH_VERSION: 4.9.3
+          FISH_PKG_SHA256: fb489929e25e66b8c026a1da8935f68f828134e115a1706f360ed73149b843a9
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/fish.pkg" \
+            "https://github.com/fish-shell/fish-shell/releases/download/$FISH_VERSION/fish-$FISH_VERSION.pkg"
+          echo "$FISH_PKG_SHA256  $RUNNER_TEMP/fish.pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/fish.pkg" -target /
+          fish --version
 
       - name: Build
         id: build

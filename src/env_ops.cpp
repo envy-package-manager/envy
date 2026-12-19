@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -315,12 +317,39 @@ void env_write_process(shell_env_t const &from, shell_env_t const &to) {
 }
 
 shell_env_t const &env_pristine() {
-  static shell_env_t const pristine{ [] {  // an enclosing phase is not this run's
+  static shell_env_t const pristine{ [] {  // an enclosing phase or run is not this one's
     shell_env_t env{ env_restore(shell_getenv()) };
     env_erase(env, kEnvPhase);
+    env_erase(env, kEnvRunInstalled);
+    env_erase(env, kEnvRunCommands);
     return env;
   }() };
   return pristine;
+}
+
+namespace {
+
+// Set while an install holds its lock; read by workers building a phase's env.
+std::mutex g_installing_mutex;
+std::optional<std::string> g_installing;
+
+}  // namespace
+
+shell_env_t env_for_children() {
+  shell_env_t env{ env_pristine() };
+  std::lock_guard const lock{ g_installing_mutex };
+  if (g_installing) { env_put(env, kEnvInstalling, *g_installing); }
+  return env;
+}
+
+env_installing_scope::env_installing_scope(std::string value) {
+  std::lock_guard const lock{ g_installing_mutex };
+  prev_ = std::exchange(g_installing, std::move(value));
+}
+
+env_installing_scope::~env_installing_scope() {
+  std::lock_guard const lock{ g_installing_mutex };
+  g_installing = std::move(prev_);
 }
 
 std::vector<std::string> env_changed_names(shell_env_t const &a, shell_env_t const &b) {

@@ -7,9 +7,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdlib>
+#include <filesystem>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace envy::platform {
 
@@ -139,6 +144,46 @@ std::vector<dir_size> dir_sizes(std::vector<std::filesystem::path> const &roots,
                                 unsigned threads,
                                 dir_scan_progress progress) {
   return scan_pool{ roots, threads, progress }.results();
+}
+
+std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
+  return create_unique_dir(std::filesystem::temp_directory_path(), prefix);
+}
+
+symlink_refusal symlinks_refused(std::filesystem::path const &dir) {
+  if (char const *hook{ std::getenv("ENVY_TEST_NO_SYMLINKS") }) {
+    return std::string_view{ hook } == "volume" ? symlink_refusal::VOLUME
+                                                : symlink_refusal::ACCOUNT;
+  }
+  // Probed under the lock, so packages extracting at once probe a volume once.
+  static std::mutex mutex;
+  static std::vector<std::pair<std::string, symlink_refusal>> probed;  // a volume or two
+  std::string key{ volume_key(dir) };
+  std::lock_guard const lock{ mutex };
+  for (auto const &[volume, why] : probed) {
+    if (volume == key) { return why; }
+  }
+  return probed.emplace_back(std::move(key), symlink_probe(dir)).second;
+}
+
+void throw_symlink_unavailable(std::string_view package,
+                               std::string_view entry,
+                               symlink_refusal why,
+                               std::filesystem::path const &dir) {
+  std::string msg{ package };
+  if (!msg.empty()) { msg += ": "; }
+  msg.append("cannot create symbolic link ").append(entry);
+  msg += why == symlink_refusal::VOLUME
+             ? ": " + dir.string() +
+                   " is on a volume without symbolic links (FAT, exFAT, some network "
+                   "shares). envy keeps a payload's symlinks as symlinks, so write it "
+                   "to a volume that has them (the cache moves with --cache-root or "
+                   "ENVY_CACHE_ROOT), then run it again."
+             : ": this Windows account may not create symbolic links. envy keeps a "
+               "payload's symlinks as symlinks, so turn on Developer Mode (Settings > "
+               "System > For developers) or run envy from an elevated prompt, then run "
+               "it again.";
+  throw symlink_unavailable{ msg };
 }
 
 }  // namespace envy::platform

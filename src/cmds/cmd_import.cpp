@@ -2,9 +2,9 @@
 
 #include "cache.h"
 #include "engine.h"
-#include "extract.h"
 #include "manifest.h"
 #include "package_depot.h"
+#include "phases/phase_import.h"
 #include "pkg_cfg.h"
 #include "reexec.h"
 #include "self_deploy.h"
@@ -32,13 +32,6 @@ namespace {
 
 bool is_hex_char(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
-bool directory_has_entries(std::filesystem::path const &dir) {
-  std::error_code ec;
-  std::filesystem::directory_iterator it{ dir, ec };
-  if (ec) { return false; }
-  return it != std::filesystem::directory_iterator{};
 }
 
 struct import_result {
@@ -88,14 +81,13 @@ import_result import_one_archive(cache &c,
     return { parsed->identity, result.pkg_path, true, false };
   }
 
-  tui_actions::extract_tracked(archive_path,
-                               result.entry_path,
-                               {},
-                               section,
-                               parsed->identity,
-                               archive_path.filename().string());
+  auto const imported{ depot_import_archive(archive_path,
+                                            *result.lock,
+                                            section,
+                                            parsed->identity,
+                                            archive_path.filename().string()) };
 
-  if (directory_has_entries(result.lock->install_dir())) {
+  if (imported == depot_import::PKG) {
     result.lock->mark_install_complete();
     if (section) {
       tui::section_set_outcome(
@@ -106,7 +98,7 @@ import_result import_one_archive(cache &c,
     return { parsed->identity, result.pkg_path, false, false };
   }
 
-  if (directory_has_entries(result.lock->fetch_dir())) {
+  if (imported == depot_import::FETCH) {
     result.lock->mark_fetch_complete();
     if (section) {
       tui::section_set_outcome(section,

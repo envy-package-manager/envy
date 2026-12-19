@@ -15,9 +15,12 @@ PRODUCTS = {                        -- or function(options) returning the same t
 }
 ```
 
-Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces — they become
-deployed script names, so a scripted one may neither end in `.bat` (another key's Windows script)
-nor start with `.envy-tmp-` (envy's temp files). Values are non-empty, and for a cache-managed spec must be a
+Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces. A scripted key is a
+file in every OS's bin dir, so it holds no `/ : < > | ? *`, names no Windows device (`nul`,
+`com1.txt`), ends in neither `.`, `.exe` (another key's Windows shim) nor `.bat` (the script it
+replaced, which install prunes), isn't `envy`, `envy.lua` or `bash` in any case (which POSIX scripts find on
+`PATH`), doesn't start with `.envy-tmp-` (envy's temp files), and differs from no other entry
+by case alone. Values are non-empty, and for a cache-managed spec must be a
 relative path with no `..` component. `platforms` narrows one product; the effective
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
@@ -68,7 +71,7 @@ PRODUCTS = {
   will run), past the bin-dir wrapper of the product that supplied it — so user-managed
   products take arguments too, and a PowerShell alias (`curl`) never shadows the program. A literal
   relative program is refused in a cache-managed spec (join it to a function's `pkg_dir`);
-  a user-managed relative value anchors at the project root under `--run`.
+  a user-managed relative value anchors at the project root under `envy bin`.
 
 ## In phase strings
 
@@ -112,8 +115,8 @@ docker ps --format '{{{{.ID}}}}'
 - Only text envy runs expands. A Makefile or script calling `yarn` finds it on `PATH`, the
   bin dir's script running what `{{yarn}}` would (`docs/architecture.md`, Environment); a
   build that records where it found a program records that dir, so hand it a path product
-  (`PERL={{perl}}`). Under CMD the scripts are batch files: `call yarn`. Ninja and
-  `CreateProcess` skip `PATHEXT`, so on Windows they need `{{yarn}}`.
+  (`PERL={{perl}}`). On Windows each is a native `yarn.exe` shim: cmd needs no `call`, and
+  Ninja and `CreateProcess`, which skip `PATHEXT` but try `.exe`, find it by bare name.
 - One scope everywhere: the closure — a provider's for `PRODUCTS.command`, a phase's (its
   edges `needed_by` has reached, and everything behind them) for phase text and `ENV`.
 
@@ -182,12 +185,14 @@ bundle bump moves no entry.
 
 ## `envy product`
 
-`envy product <name>` resolves the graph, extends the provider's closure to completion,
+`envy product <name>` resolves this host's packages, extends the provider's closure to completion,
 and prints the rendered value to stdout — a command quoted for the platform's shell, for
-`eval`/`Invoke-Expression`, its program resolved as `--run` resolves it; scripts wanting
-an argv read `--json`, or run it with `--run`. A cache hit logs at DEBUG, so `$(envy product x)`
-stays quiet; a lazy install still reports. `--run` executes the product instead, in the
-project's activation — what deployed scripts call (see `docs/commands.md`). With no argument it lists every product:
+`eval`/`Invoke-Expression`, its program resolved as `envy bin` resolves it; scripts wanting
+an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs at DEBUG, so
+`$(envy product x)` stays quiet; a lazy install still reports. A name `COMMANDS`
+also declares still answers with the product: naming the product asks for it. A name only
+`COMMANDS` runs fails, saying how it runs, or that it doesn't on this host. Running is `envy bin`'s, what deployed scripts call (see
+`docs/commands.md`). With no argument it lists every product:
 aligned `name  value  provider (user-managed)` rows on stderr (a command as declared; a function's result, or `(function)` off its platforms), or
 with `--json` a `{ name: resolved_value }` object on stdout, a command as its argv array
 (`null` where its `platforms` exclude the host, since nothing validated what it names) —

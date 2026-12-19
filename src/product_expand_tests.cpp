@@ -12,6 +12,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -410,6 +411,135 @@ TEST_CASE_FIXTURE(fixture, "product_expand_check: refuses ahead what rendering w
                                      "{{outer}}",
                                      "INSTALL",
                                      kShell));
+}
+
+// COMMANDS strings: no package's phase runs them; the host graph names each provider ---
+
+namespace {
+
+struct project_fixture : fixture {
+  std::unique_ptr<pkg> um{ make_pkg("local.um@v1", pkg_type::USER_MANAGED) };
+
+  project_fixture() {
+    um->products["rel"] = command({ "scripts/tool", "-a" });
+    um->products["bare"] = command({ "envy-test-no-such-program", "-b" });
+  }
+
+  pkg *owner(std::string const &name) const {
+    if (name == "node" || name == "npm") { return node.get(); }
+    if (name == "yarn" || name == "yarn.cjs") { return yarn.get(); }
+    if (name == "rel" || name == "bare") { return um.get(); }
+    return nullptr;
+  }
+
+  // `text` as `envy bin` expands a COMMANDS string: PATH empty, so nothing bare is found.
+  std::string run(std::string_view text, resolved_shell const &shell) const {
+    shell_env_t const env;
+    std::filesystem::path const cwd{ "." };
+    std::filesystem::path const root{ kRoot / "proj" };
+    return product_expand(text,
+                          { .p = nullptr,
+                            .phase = pkg_phase::none,
+                            .what = "COMMANDS[\"t\"]",
+                            .shell = shell,
+                            .env = env,
+                            .cwd = cwd,
+                            .state_root = root,
+                            .held = nullptr,
+                            .project = [this](std::string const &n) { return owner(n); },
+                            .project_bin = {},
+                            .project_command = "t" });
+  }
+};
+
+}  // namespace
+
+TEST_CASE_FIXTURE(project_fixture,
+                  "product_expand: a COMMANDS string renders from the host graph") {
+  std::string const n{ native(kRoot / "node" / "bin/node") };
+  CHECK(run("{{node}} --n={{node}} '{{{{x}}}}'", kShell) == n + " --n=" + n + " '{{x}}'");
+  CHECK(run("{{yarn}} install", shell_choice::bash) ==
+        yarn_line(shell_choice::bash) + " install");
+  CHECK(run("{{yarn}} install", shell_choice::powershell) ==
+        yarn_line(shell_choice::powershell) + " install");
+  CHECK(run("echo hi", kShell) == "echo hi");
+}
+
+TEST_CASE_FIXTURE(project_fixture,
+                  "product_expand: a COMMANDS string's program is found as bin's is") {
+  // Relative: the project root's, wherever the tool runs.
+  CHECK(run("{{rel}} x", shell_choice::bash) ==
+        shell_quote_argv({ util_path_to_utf8(kRoot / "proj" / "scripts/tool"), "-a" },
+                         shell_choice::bash) +
+            " x");
+  // Bare and found nowhere: left for the shell to report.
+  CHECK(run("{{bare}}", shell_choice::bash) ==
+        shell_quote_argv({ "envy-test-no-such-program", "-b" }, shell_choice::bash));
+}
+
+TEST_CASE_FIXTURE(project_fixture,
+                  "product_expand: a COMMANDS string refuses what no run can carry") {
+  CHECK_THROWS_WITH_AS(run("{{nope}} x", kShell),
+                       "COMMANDS[\"t\"]: '{{nope}}' names a product no package on this "
+                       "host provides; for the braces themselves write '{{{{nope}}}}'",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      run("echo \" {{yarn}} \"", shell_choice::bash),
+      doctest::Contains("COMMANDS[\"t\"]: '{{yarn}}' is a command product "
+                        "inside quoted text"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(run("X={{yarn}} make", shell_choice::bash),
+                       doctest::Contains("fills whole words"),
+                       std::runtime_error);
+  resolved_shell const tcl{ custom_shell_inline{ .argv = { "tclsh" } } };
+  CHECK(run("exec {{node}}", tcl) == "exec " + native(kRoot / "node" / "bin/node"));
+  CHECK_THROWS_WITH_AS(run("exec {{yarn}}", tcl),
+                       doctest::Contains("a custom shell has no quoting envy knows"),
+                       std::runtime_error);
+}
+
+TEST_CASE("product_expand_check_project: a command product's place, per shell") {
+  auto const is_command{ [](std::string const &n) { return n == "yarn"; } };
+  auto const check{ [&](std::string_view text, std::optional<resolved_shell> const &sh) {
+    product_expand_check_project(text, "W", sh, is_command);
+  } };
+  auto const bash{ std::optional<resolved_shell>{ shell_choice::bash } };
+  auto const pwsh{ std::optional<resolved_shell>{ shell_choice::powershell } };
+  auto const tcl{ std::optional<resolved_shell>{
+      custom_shell_inline{ .argv = { "tclsh" } } } };
+
+  for (std::string_view const ok : { "{{yarn}} install",
+                                     "v=$({{yarn}} -v)",
+                                     "echo '{{{{yarn}}}}'",      // an escape is text
+                                     "X={{node}} \"{{nope}}\"",  // not commands here
+                                     "" }) {
+    CAPTURE(ok);
+    CHECK_NOTHROW(check(ok, bash));
+  }
+  CHECK_THROWS_WITH_AS(check("X={{yarn}} make", bash),
+                       doctest::Contains("fills whole words"),
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      check("echo \" {{yarn}} \"", bash),
+      "W: '{{yarn}}' is a command product inside quoted text; its argv is "
+      "quoted for shell code, so place it outside quotes, heredocs and "
+      "here-strings",
+      std::runtime_error);
+  CHECK_NOTHROW(check("$(& {{yarn}})", pwsh));
+  CHECK_THROWS(check("--y={{yarn}}", pwsh));
+  CHECK_THROWS_WITH_AS(check("Write-Output ' {{yarn}} '", pwsh),
+                       doctest::Contains("inside quoted text"),
+                       std::runtime_error);
+  CHECK_NOTHROW(check("exec {{node}}", tcl));
+  CHECK_THROWS_WITH_AS(check("exec {{yarn}}", tcl),
+                       "W: '{{yarn}}' is a command product, and a custom shell has no "
+                       "quoting envy knows; only path products expand there",
+                       std::runtime_error);
+  // A DEFAULT_SHELL function, not yet run: its rules are unknown, so none apply.
+  CHECK_NOTHROW(check("X={{yarn}} \"{{yarn}}\"", std::nullopt));
+  CHECK_THROWS_WITH_AS(check("{{yarn", std::nullopt),
+                       doctest::Contains("W: unterminated '{{' in '{{yarn'"),
+                       std::runtime_error);
 }
 
 }  // namespace envy

@@ -142,6 +142,10 @@ struct pkg {
   std::string canonical_identity_hash;
   std::string display;
 
+  // This run's STAGE wrote straight into pkg/. With BUILD and INSTALL absent it is the
+  // only writer install trusts for a pkg/ it finds populated.
+  bool staged_in_place{ false };
+
   // The spec's VENDOR list, parsed and validated during spec_fetch so a malformed glob
   // fails before any fetch or build work. Empty selects the whole install directory.
   tree_filter vendor_filter;

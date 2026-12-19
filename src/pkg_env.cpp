@@ -81,7 +81,7 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
 }
 
 shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
-  shell_env_t env{ env_pristine() };
+  shell_env_t env{ env_for_children() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
   // Every gated dependency is satisfied, so its whole closure has finished too.
@@ -160,7 +160,7 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
 shell_env_t pkg_env_for_context(phase_context const *ctx) {
   auto const root{ pkg_env_root(ctx) };
   return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
-              : env_pristine();
+              : env_for_children();
 }
 
 }  // namespace envy

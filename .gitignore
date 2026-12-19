@@ -42,6 +42,7 @@ examples/.luarc.json
 *.pdb
 *.idb
 *.exe
+!src/resources/product_shim.exe
 *.dll
 *.so
 *.dylib

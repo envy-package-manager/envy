@@ -62,10 +62,14 @@ fs::path bootstrap_script_path(fs::path const &bin_dir, platform_id platform) {
 }
 
 bool bootstrap_is_envy_managed(fs::path const &path) {
-  std::array<char, 512> head{};  // bounded: the bin dir may hold large binaries
+  std::array<char, kBootstrapManagedHead> head{};  // the bin dir may hold large binaries
   std::ifstream in{ path, std::ios::binary };
   in.read(head.data(), head.size());
-  std::string_view rest{ head.data(), static_cast<size_t>(in.gcount()) };
+  return bootstrap_head_is_envy_managed({ head.data(), static_cast<size_t>(in.gcount()) });
+}
+
+bool bootstrap_head_is_envy_managed(std::string_view head) {
+  std::string_view rest{ head.substr(0, kBootstrapManagedHead) };
   for (int i{ 0 }; i < 3 && !rest.empty(); ++i) {
     auto const nl{ rest.find('\n') };
     auto line{ rest.substr(0, nl) };

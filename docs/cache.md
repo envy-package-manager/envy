@@ -41,10 +41,13 @@
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
+├── commands/                     # COMMANDS scripts PowerShell or a custom file shell runs
+│   └── {hash16}{ext}             # Named by extension + content; written once, kept
 ├── shell/                        # PATH hooks, sourced from the user's profile
 │   └── hook.{bash,zsh,fish,ps1}  # User-wide only -- absent from a project-local tree
 └── locks/
-    └── {packages|spec|envy}.*.lock
+    ├── {packages|spec|envy}.*.lock
+    └── install.{hash16}.lock     # One per manifest path: one install of it at a time
 ```
 
 ## Envy Binaries
@@ -97,7 +100,7 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 ## Locking & Workspace Lifecycle
 
 ### General Lock Behavior
-- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation.
+- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation. `install.{hash16}.lock` is the exception: `install` and a COMMANDS pass wait on it, but one under an install of the same manifest (`ENVY_INSTALLING`) only tries it, since its holder is waiting on that caller.
 - Patterns:
   1. Lock-free read: check `envy-complete`; if present, return path immediately.
   2. Exclusive creation: grab lock, re-check marker (someone else may have finished), proceed if still missing.
@@ -179,6 +182,10 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 4. **Partial failure recovery**: partial download leaves some files in `fetch/`; next attempt verifies cached files by SHA256, reuses cache hits, only downloads missing/corrupted files.
 
 5. **Multi-project sharing**: identical `(identity, options, platform, hash)` reuses the same package directory; no duplication.
+
+6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. A `fetch/` the import replaces loses its `envy-complete` first, so one it half-cleared is refilled; a held `envy-complete` stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead.
+
+7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—STAGE in place, a BUILD (handed `install_dir`), a string INSTALL. Otherwise the staged tree replaces it, or the entry stays incomplete.
 
 ### SETUP Pair Install
 

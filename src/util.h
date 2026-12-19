@@ -228,6 +228,12 @@ bool util_iequals_ascii(std::string_view a, std::string_view b);
 // Names util_write_file's temp files, which sit beside the target until renamed over it.
 inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };
 
+// A temp name beside `target`, `.envy-tmp-<tag><pid>.<seq>`: no other live process makes
+// it, and this one never repeats it. A dead one with this pid may have left it, so the
+// caller claims it or takes the next.
+std::filesystem::path util_temp_sibling(std::filesystem::path const &target,
+                                        std::string_view tag = {});
+
 // How util_write_file sets a file's POSIX mode before it appears (no-op on Windows).
 enum class util_file_mode { DEFAULT, EXECUTABLE, OWNER_ONLY };  // umask; +x; 0600
 
@@ -287,6 +293,12 @@ void util_apply_script_eol(std::string &script, platform_id plat);
 
 enum class script_write { UNCHANGED, CREATED, UPDATED };
 
+// util_write_file unless `path` holds `content` already -- and, for EXECUTABLE, owner +x.
+script_write util_write_if_changed(std::filesystem::path const &path,
+                                   std::string_view content,
+                                   util_file_mode mode);
+
+// util_write_if_changed with `plat`'s newlines: +x for POSIX, as is for WINDOWS.
 script_write util_write_script(std::filesystem::path const &path,
                                std::string content,
                                platform_id plat);

@@ -1,6 +1,7 @@
 #include "extract.h"
 
 #include "glob.h"
+#include "platform.h"
 #include "trace.h"
 #include "tui.h"
 #include "tui_actions.h"
@@ -85,6 +86,47 @@ void ensure_directory(std::filesystem::path const &path) {
   if (ec) {
     throw_runtime_error({ "Failed to create directory ", dir, ": ", ec.message() });
   }
+}
+
+// Each entry's parent directories below `root`, created without passing through a link:
+// create_directories follows one, so `d -> <outside>` then `d/sub/f` would make
+// <outside>/sub before libarchive's own check refused the entry. A directory checked once
+// stays checked until a link lands, which may have replaced it.
+class entry_parents : unmovable {
+ public:
+  explicit entry_parents(std::filesystem::path root) : root_{ std::move(root) } {}
+
+  void create(std::string_view entry);  // archive-relative, as the entry names itself
+  void link_landed() { checked_.clear(); }
+
+ private:
+  std::filesystem::path root_;
+  std::unordered_set<std::string> checked_;  // generic, relative to root_; "" is root_
+};
+
+void entry_parents::create(std::string_view entry) {
+  std::filesystem::path rel{ entry };
+  if (!rel.has_filename()) { rel = rel.parent_path(); }  // a directory's "d/" names d
+  std::filesystem::path const parent{ rel.parent_path() };
+  if (checked_.contains(parent.generic_string())) { return; }
+
+  std::filesystem::path below;
+  for (auto const &part : parent) {
+    below /= part;
+    if (checked_.contains(below.generic_string())) { continue; }
+    std::error_code ec;
+    auto const st{ std::filesystem::symlink_status(root_ / below, ec) };
+    if (std::filesystem::is_symlink(st)) {
+      throw_runtime_error(
+          { "extract: ", entry, " passes through the symlink ", below.generic_string() });
+    }
+    if (!std::filesystem::exists(st)) { break; }  // nothing below it to pass through
+  }
+
+  ensure_directory(root_ / rel);
+  below.clear();
+  checked_.emplace();
+  for (auto const &part : parent) { checked_.insert((below /= part).generic_string()); }
 }
 
 std::optional<std::string> strip_path_components(char const *path, int strip_count) {
@@ -359,6 +401,9 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   }
 
   archive_entry *entry{ nullptr };
+  entry_parents parents{ destination };
+  std::vector<std::filesystem::path> links;  // typed once all land; a target may follow
+  std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
   glob_match_flags own_matched;
@@ -430,7 +475,25 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
 
     std::filesystem::path const full_path{ destination / entry_path };
-    ensure_directory(full_path);
+    parents.create(entry_path);
+
+    // Asked before libarchive tries, whose own failure names neither cause nor fix; once
+    // per archive, which lands on one volume.
+    if (archive_entry_filetype(entry) == AE_IFLNK) {
+      if (!refusal) { refusal = platform::symlinks_refused(destination); }
+      if (*refusal != platform::symlink_refusal::NONE) {
+        char const *target{ archive_entry_symlink(entry) };
+        platform::throw_symlink_unavailable(
+            tui::log_ctx(),
+            std::string{ entry_path } + " -> " + (target ? target : ""),
+            *refusal,
+            destination);
+      }
+    }
+    // May replace a directory checked before; a hard link may be one to a symlink.
+    if (archive_entry_filetype(entry) == AE_IFLNK || archive_entry_hardlink(entry)) {
+      parents.link_landed();
+    }
 
     {
       std::string const full_path_str{ full_path.string() };
@@ -482,6 +545,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       throw_runtime_error(
           { "Failed to write entry header: ", archive_error_string(writer.handle) });
     }
+    if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
     // Raw-format entries report size as -1 (unknown); read regardless.
     if (archive_entry_size(entry) > 0 || is_raw_stream) {
@@ -514,6 +578,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
           { "Failed to finish entry: ", archive_error_string(writer.handle) });
     }
   }
+  platform::retype_symlinks(links);
 
   if (!options.selector_matched) {
     throw_on_unmatched(glob_unmatched_selectors(selectors.include, selector_matched),

@@ -2,6 +2,21 @@
 REM envy-managed bootstrap script - do not edit
 setlocal EnableDelayedExpansion
 
+REM A product shim earlier on PATH than a command this script runs starts this script again,
+REM ahead of envy; `endlocal` drops the flag before envy runs. The flag names this script:
+REM another project's launcher, started by its own product, runs. System32's own by path: a
+REM product named curl is bin\curl.exe, and an activated shell puts the bin dir first; a
+REM bare name also searches the caller's directory.
+if /i "!ENVY_LAUNCHING!"=="%~f0" (
+    echo ERROR: envy.bat started itself: a product shadows a command it runs on PATH >&2
+    exit /b 1
+)
+set "ENVY_LAUNCHING=%~f0"
+set "ENVY_CURL=%SystemRoot%\System32\curl.exe"
+set "ENVY_TAR=%SystemRoot%\System32\tar.exe"
+set "ENVY_CERTUTIL=%SystemRoot%\System32\certutil.exe"
+set "ENVY_POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+
 set "ENVY_DEFAULT_MIRROR=@@DOWNLOAD_URL@@"
 set "ENVY_LATEST_URL=@@LATEST_URL@@"
 set "ENVY_ENV_MIRROR="
@@ -80,8 +95,8 @@ if "!ENVY_MIRROR:~-1!"=="/" (
 set "ENVY_MIRROR_IS_S3="
 if /i "!ENVY_MIRROR:~0,5!"=="s3://" set "ENVY_MIRROR_IS_S3=1"
 
-REM Bare `aws`, not `aws.exe`: PATHEXT also resolves the aws.cmd/aws.bat shims. The
-REM curl.exe/tar.exe probes below name the exe deliberately, to stay policy-proof.
+REM Bare `aws`, not `aws.exe`: PATHEXT also resolves the aws.cmd/aws.bat shims. curl.exe and
+REM tar.exe go by System32 path, to stay policy-proof.
 if not defined ENVY_MIRROR_IS_S3 goto :mirror_ok
 where /q aws && goto :mirror_ok
 echo ERROR: mirror "!ENVY_MIRROR!" is an s3:// URI but the aws CLI was not found on PATH. >&2
@@ -175,12 +190,13 @@ if "!ENVY_VERSION!"=="" (
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
-set "ENVY_LATEST_TMP=!TEMP!\envy-latest-%RANDOM%%RANDOM%.txt"
 set "ENVY_GOT="
+call :private_dir ENVY_LATEST_DIR || goto :latest_cleanup
+set "ENVY_LATEST_TMP=!ENVY_LATEST_DIR!\latest.txt"
 if defined ENVY_MIRROR_IS_S3 (
     call aws s3 cp --only-show-errors "!ENVY_MIRROR!/latest" "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1"
 ) else (
-    where /q curl.exe && (curl.exe -fsSL --connect-timeout 10 --max-time 300 "!ENVY_MIRROR!/latest" -o "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1")
+    if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL --connect-timeout 10 --max-time 300 "!ENVY_MIRROR!/latest" -o "!ENVY_LATEST_TMP!" >nul 2>&1 && set "ENVY_GOT=1")
 )
 if not defined ENVY_GOT goto :latest_cleanup
 REM Unquoted for /f (a literal, not a filename -- no usebackq), staged so a whitespace-only
@@ -191,7 +207,7 @@ for /f "tokens=1" %%v in ("!ENVY_RAW_VERSION!") do set "ENVY_VERSION=%%v"
 set "ENVY_VERSION_SRC=!ENVY_MIRROR!/latest"
 call :check_version
 :latest_cleanup
-del "!ENVY_LATEST_TMP!" 2>nul
+if defined ENVY_LATEST_DIR rmdir /s /q "!ENVY_LATEST_DIR!" 2>nul
 if not "!ENVY_VERSION!"=="" goto :version_resolved
 
 REM GitHub serves no `latest` object, so fall back to its redirect. Skipped for s3://
@@ -200,23 +216,24 @@ if defined ENVY_MIRROR_IS_S3 goto :version_fallback
 
 REM Parse the tag from the end of the redirect chain, not hop 1 (a repo rename inserts a
 REM hop ending in `latest`). To a file behind &&: --fail writes -w output on an HTTP error.
-set "ENVY_EFF_TMP=!TEMP!\envy-effective-%RANDOM%%RANDOM%.txt"
 set "ENVY_EFFECTIVE="
 set "ENVY_TAG="
 set "ENVY_GOT="
-where /q curl.exe && (curl.exe -fsSL -o nul -w "%%{url_effective}" --connect-timeout 5 --max-time 15 "!ENVY_LATEST_URL!" >"!ENVY_EFF_TMP!" 2>nul && set "ENVY_GOT=1")
+call :private_dir ENVY_EFF_DIR || goto :effective_cleanup
+set "ENVY_EFF_TMP=!ENVY_EFF_DIR!\effective.txt"
+if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL -o nul -w "%%{url_effective}" --connect-timeout 5 --max-time 15 "!ENVY_LATEST_URL!" >"!ENVY_EFF_TMP!" 2>nul && set "ENVY_GOT=1")
 REM goto, not `if defined ... set /p`: cmd redirects whether or not the `if` body runs.
 if not defined ENVY_GOT goto :effective_cleanup
 set /p ENVY_EFFECTIVE=<"!ENVY_EFF_TMP!"
 :effective_cleanup
-del "!ENVY_EFF_TMP!" 2>nul
+if defined ENVY_EFF_DIR rmdir /s /q "!ENVY_EFF_DIR!" 2>nul
 if defined ENVY_EFFECTIVE set "ENVY_EFFECTIVE=!ENVY_EFFECTIVE:/=\!"
 if defined ENVY_EFFECTIVE for %%a in ("!ENVY_EFFECTIVE!") do set "ENVY_TAG=%%~nxa"
 if defined ENVY_TAG set "ENVY_VERSION=!ENVY_TAG!"
 if defined ENVY_TAG if "!ENVY_TAG:~0,1!"=="v" set "ENVY_VERSION=!ENVY_TAG:~1!"
 REM PowerShell fallback: AllowAutoRedirect defaults on, so ResponseUri ends the chain.
 if "!ENVY_VERSION!"=="" (
-    for /f "tokens=*" %%u in ('powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul') do set "ENVY_VERSION=%%u"
+    for /f "tokens=*" %%u in ('^""!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; try { $resp=[System.Net.WebRequest]::Create('!ENVY_LATEST_URL!').GetResponse(); $u=$resp.ResponseUri.AbsoluteUri; $resp.Close(); ($u -split '/')[-1] -replace '^v','' } catch {}" 2^>nul^"') do set "ENVY_VERSION=%%u"
 )
 set "ENVY_VERSION_SRC=!ENVY_LATEST_URL!"
 call :check_version
@@ -265,18 +282,10 @@ set "ENVY_ARCHIVE=envy-windows-!ENVY_ARCH!.zip"
 set "ENVY_URL=!ENVY_MIRROR!/v!ENVY_VERSION!/!ENVY_ARCHIVE!"
 REM Escape single quotes for PowerShell.
 set "ENVY_SAFE_URL=!ENVY_URL:'=''!"
-REM Atomic mkdir: %RANDOM% collides across concurrent bootstraps, mkdir does not.
-set /a ENVY_TEMP_TRIES=0
-:mktemp
-set "ENVY_TEMP_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
-mkdir "!ENVY_TEMP_DIR!" 2>nul && goto :gottemp
-set /a ENVY_TEMP_TRIES+=1
-if !ENVY_TEMP_TRIES! LSS 10 goto :mktemp
-echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1
-:gottemp
+call :private_dir ENVY_TEMP_DIR || (echo ERROR: Could not create a temp directory under !TEMP! >&2 & exit /b 1)
 set "ENVY_TEMP_ZIP=!ENVY_TEMP_DIR!.zip"
 
-REM Download: prefer native curl.exe (policy-resistant), fall back to PowerShell.
+REM Download: prefer System32's curl.exe (policy-resistant), fall back to PowerShell.
 set "ENVY_OK="
 if defined ENVY_MIRROR_IS_S3 goto :dl_s3
 goto :dl_http
@@ -288,9 +297,9 @@ call aws s3 cp --only-show-errors "!ENVY_URL!" "!ENVY_TEMP_ZIP!" && set "ENVY_OK
 goto :dl_done
 
 :dl_http
-where /q curl.exe && (curl.exe -fsSL "!ENVY_URL!" -o "!ENVY_TEMP_ZIP!" && set "ENVY_OK=1")
+if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_URL!" -o "!ENVY_TEMP_ZIP!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_URL!' -OutFile '!ENVY_TEMP_ZIP!' -UseBasicParsing" && set "ENVY_OK=1"
 )
 
 :dl_done
@@ -306,9 +315,9 @@ set "ENVY_OK="
 if defined ENVY_MIRROR_IS_S3 (
     call aws s3 cp --only-show-errors "!ENVY_SUMS_URL!" "!ENVY_SUMS_FILE!" && set "ENVY_OK=1"
 ) else (
-    where /q curl.exe && (curl.exe -fsSL "!ENVY_SUMS_URL!" -o "!ENVY_SUMS_FILE!" && set "ENVY_OK=1")
+    if exist "!ENVY_CURL!" ("!ENVY_CURL!" -fsSL "!ENVY_SUMS_URL!" -o "!ENVY_SUMS_FILE!" && set "ENVY_OK=1")
     if not defined ENVY_OK (
-        powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
+        "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '!ENVY_SAFE_SUMS_URL!' -OutFile '!ENVY_SUMS_FILE!' -UseBasicParsing" && set "ENVY_OK=1"
     )
 )
 if not defined ENVY_OK (echo ERROR: Failed to download !ENVY_SUMS_URL! >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
@@ -346,11 +355,11 @@ if /i not "!ENVY_HASH_OUT!"=="!ENVY_WANT!" (
 )
 :attest_done
 
-REM Extract: prefer native tar.exe (bsdtar reads zip), fall back to Expand-Archive.
+REM Extract: prefer System32's tar.exe (bsdtar reads zip), fall back to Expand-Archive.
 set "ENVY_OK="
-where /q tar.exe && (tar.exe -xf "!ENVY_TEMP_ZIP!" -C "!ENVY_TEMP_DIR!" && set "ENVY_OK=1")
+if exist "!ENVY_TAR!" ("!ENVY_TAR!" -xf "!ENVY_TEMP_ZIP!" -C "!ENVY_TEMP_DIR!" && set "ENVY_OK=1")
 if not defined ENVY_OK (
-    powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
+    "!ENVY_POWERSHELL!" -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Expand-Archive -Path '!ENVY_TEMP_ZIP!' -DestinationPath '!ENVY_TEMP_DIR!' -Force" && set "ENVY_OK=1"
 )
 if not defined ENVY_OK (echo ERROR: Failed to extract envy >&2 & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul & del "!ENVY_TEMP_ZIP!" 2>nul & exit /b 1)
 del "!ENVY_TEMP_ZIP!" 2>nul
@@ -386,6 +395,22 @@ rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul
 REM Antivirus may still hold the exe that just ran; one retry after a second.
 if exist "!ENVY_TEMP_DIR!" (ping -n 2 -w 1000 127.0.0.1 >nul & rmdir /s /q "!ENVY_TEMP_DIR!" 2>nul)
 goto :run
+
+REM :private_dir -- a new directory under TEMP, this launch's alone, into the variable %1;
+REM errorlevel 1 if TEMP refuses one. mkdir is the claim. Every cmd started in one second
+REM draws the same %RANDOM% sequence, so the Nth launcher of a busy second meets N-1 taken
+REM names: each costs a retry, never the launch. Only a name nobody holds counts as failing.
+REM Reached only by `call`.
+:private_dir
+set "%~1="
+set /a ENVY_DIR_TRIES=0
+:private_dir_next
+set "ENVY_DIR=!TEMP!\envy-%RANDOM%%RANDOM%"
+mkdir "!ENVY_DIR!" 2>nul && (set "%~1=!ENVY_DIR!" & exit /b 0)
+if exist "!ENVY_DIR!" goto :private_dir_next
+set /a ENVY_DIR_TRIES+=1
+if !ENVY_DIR_TRIES! LSS 3 goto :private_dir_next
+exit /b 1
 
 REM :usable -- ENVY_BIN_OK out, path in %1: regular and non-empty, since bare `if exist`
 REM accepts a directory or a zero-length file. Reached only by `call`.
@@ -510,8 +535,8 @@ REM digest. certutil first (System32, survives PowerShell lockdowns), but it is 
 REM LOLBin some environments block -- hence the Get-FileHash fallback. `call` only.
 :sha256
 set "ENVY_HASH_OUT="
-where /q certutil.exe && (
-    for /f "usebackq skip=1 tokens=*" %%h in (`certutil.exe -hashfile "!ENVY_HASH_FILE!" SHA256 2^>nul`) do (
+if exist "!ENVY_CERTUTIL!" (
+    for /f "usebackq skip=1 tokens=*" %%h in (`^""!ENVY_CERTUTIL!" -hashfile "!ENVY_HASH_FILE!" SHA256 2^>nul^"`) do (
         if not defined ENVY_HASH_OUT set "ENVY_HASH_OUT=%%h"
     )
 )
@@ -520,7 +545,7 @@ if defined ENVY_HASH_OUT set "ENVY_HASH_OUT=!ENVY_HASH_OUT: =!"
 call :sha256_len_ok
 if not defined ENVY_HASH_OUT (
     set "ENVY_SAFE_HASH_FILE=!ENVY_HASH_FILE:'=''!"
-    for /f "usebackq tokens=*" %%h in (`powershell -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul`) do set "ENVY_HASH_OUT=%%h"
+    for /f "usebackq tokens=*" %%h in (`^""!ENVY_POWERSHELL!" -NoProfile -Command "try{(Get-FileHash -LiteralPath '!ENVY_SAFE_HASH_FILE!' -Algorithm SHA256).Hash}catch{}" 2^>nul^"`) do set "ENVY_HASH_OUT=%%h"
     call :sha256_len_ok
 )
 exit /b 0

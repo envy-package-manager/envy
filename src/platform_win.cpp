@@ -73,12 +73,23 @@ std::wstring env_wide(char const *s) {
 }  // namespace
 
 // _wputenv_s writes the CRT's copy and the OS block both, so getenv and children agree.
-// An empty value removes the name: the CRT cannot hold one.
+// An empty value removes the name: the CRT cannot hold one. A value of 32767 UTF-16 units
+// or more fast-fails the process inside the CRT, so it throws here instead.
 void env_var_set(char const *name, char const *value) {
   if (name == nullptr || value == nullptr) {
     throw std::invalid_argument("env_var_set: null name or value");
   }
-  if (::_wputenv_s(env_wide(name).c_str(), env_wide(value).c_str()) != 0) {
+  constexpr size_t kValueMax{ 32766 };
+  std::wstring const wide{ env_wide(value) };
+  if (wide.size() > kValueMax) {
+    throw_runtime_error({ "env_var_set: ",
+                          name,
+                          " is ",
+                          std::to_string(wide.size()),
+                          " UTF-16 units long; Windows holds at most ",
+                          std::to_string(kValueMax) });
+  }
+  if (::_wputenv_s(env_wide(name).c_str(), wide.c_str()) != 0) {
     throw_runtime_error({ "env_var_set: failed to set ", name });
   }
 }
@@ -90,7 +101,18 @@ void env_var_unset(char const *name) {
   }
 }
 
-file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended) {
+file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_contended)
+    : impl_{ acquire(path, true, on_contended) } {}
+
+file_lock file_lock::try_acquire(std::filesystem::path const &path) {
+  file_lock lock;
+  lock.impl_ = acquire(path, false, {});
+  return lock;
+}
+
+std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
+                                                    bool wait,
+                                                    contended_cb_t const &on_contended) {
   HANDLE const h{ ::CreateFileW(path.c_str(),
                                 GENERIC_READ | GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -114,7 +136,12 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
                     MAXDWORD,
                     &probe)) {
     // A held lock is contention; a bad handle is not, and the call below reports it.
-    if (::GetLastError() == ERROR_LOCK_VIOLATION && on_contended) { on_contended(); }
+    bool const held{ ::GetLastError() == ERROR_LOCK_VIOLATION };
+    if (held && !wait) {
+      ::CloseHandle(h);
+      return nullptr;
+    }
+    if (held && on_contended) { on_contended(); }
 
     OVERLAPPED ovlp{};
     if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ovlp)) {
@@ -126,9 +153,7 @@ file_lock::file_lock(std::filesystem::path const &path, contended_cb_t on_conten
     }
   }
 
-  impl_ = std::make_unique<impl>();
-  impl_->handle = h;
-  impl_->lock_path = path;
+  return std::make_unique<impl>(impl{ .handle = h, .lock_path = path });
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {
@@ -165,7 +190,75 @@ std::filesystem::path create_unique_temp_file(std::string_view prefix) {
   return p;
 }
 
-std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
+std::string volume_key(std::filesystem::path const &dir) {
+  // A directory whose volume will not say keys as itself: narrower, never wrong.
+  std::wstring root(MAX_PATH + 1, L'\0');
+  return ::GetVolumePathNameW(dir_scan_root(std::filesystem::absolute(dir)).c_str(),
+                              root.data(),
+                              static_cast<DWORD>(root.size()))
+             ? std::filesystem::path{ root.c_str() }.string()
+             : dir.string();
+}
+
+symlink_refusal symlink_probe(std::filesystem::path const &dir) {
+  // A dangling link needs the same right as any other and no target; a private directory
+  // means no name of anyone else's is touched. The flag is the one libarchive and libgit2
+  // pass: under Developer Mode it is the whole right.
+  auto const probe{ create_unique_dir(dir, ".envy-symlink-probe") };
+  auto const link{ dir_scan_root(std::filesystem::absolute(probe / "link")) };
+  DWORD const err{ ::CreateSymbolicLinkW(link.c_str(),
+                                         L"target",
+                                         SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
+                       ? ERROR_SUCCESS
+                       : ::GetLastError() };
+  if (err == ERROR_SUCCESS) { ::DeleteFileW(link.c_str()); }
+  ::RemoveDirectoryW(dir_scan_root(std::filesystem::absolute(probe)).c_str());
+  switch (err) {
+    case ERROR_PRIVILEGE_NOT_HELD: return symlink_refusal::ACCOUNT;
+    case ERROR_INVALID_FUNCTION:  // FAT and exFAT: no reparse points at all
+    case ERROR_NOT_SUPPORTED: return symlink_refusal::VOLUME;
+    default: return symlink_refusal::NONE;
+  }
+}
+
+void retype_symlinks(std::vector<std::filesystem::path> const &links) {
+  namespace fs = std::filesystem;
+  // A link resolving through a mistyped one cannot answer until that one is fixed, so
+  // passes repeat until one changes nothing; a pass per link bounds the longest chain.
+  for (std::size_t pass{ 0 }; pass <= links.size(); ++pass) {
+    bool changed{ false };
+    for (auto const &link : links) {
+      auto const native{ dir_scan_root(fs::absolute(link)) };  // \\?\: trees nest deep
+      std::error_code ec;
+      if (fs::symlink_status(native, ec).type() != fs::file_type::symlink) {
+        continue;  // gone, replaced, or a junction: no file-or-directory flag to fix
+      }
+      auto const target{ fs::read_symlink(native, ec) };
+      DWORD const attrs{ ::GetFileAttributesW(native.c_str()) };  // the link's own
+      if (ec || attrs == INVALID_FILE_ATTRIBUTES) { continue; }
+      bool const is_dir{ (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 };
+      // The target, never the link: a mistyped link will not open, whichever way it errs.
+      bool const want_dir{
+        fs::is_directory(dir_scan_root(fs::absolute(link.parent_path() / target)), ec)
+      };
+      if (is_dir == want_dir) { continue; }
+      if (!(is_dir ? ::RemoveDirectoryW(native.c_str()) : ::DeleteFileW(native.c_str())) ||
+          !::CreateSymbolicLinkW(native.c_str(),
+                                 target.c_str(),
+                                 (want_dir ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) |
+                                     SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        throw_system_error(::GetLastError(),
+                           std::system_category(),
+                           { "cannot retype symbolic link ", link });
+      }
+      changed = true;
+    }
+    if (!changed) { return; }
+  }
+}
+
+std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
+                                        std::string_view prefix) {
   static std::atomic<uint64_t> counter{ 0 };
   DWORD const pid{ ::GetCurrentProcessId() };
 
@@ -176,16 +269,17 @@ std::filesystem::path create_unique_temp_dir(std::string_view prefix) {
     auto const seq{ counter.fetch_add(1, std::memory_order_seq_cst) };
     auto name{ std::string{ prefix } + "-" + std::to_string(pid) + "-" +
                std::to_string(seq) };
-    auto p{ std::filesystem::temp_directory_path() / name };
-    if (::CreateDirectoryW(p.c_str(), nullptr)) { return p; }
-    if (::GetLastError() != ERROR_ALREADY_EXISTS) {
-      throw_system_error(::GetLastError(),
+    auto p{ parent / name };
+    if (::CreateDirectoryW(dir_scan_root(std::filesystem::absolute(p)).c_str(), nullptr)) {
+      return p;
+    }
+    if (DWORD const err{ ::GetLastError() }; err != ERROR_ALREADY_EXISTS) {
+      throw_system_error(err,
                          std::system_category(),
                          { "Failed to create temp directory: ", p });
     }
   }
-  throw_runtime_error({ "Failed to create a unique temp directory under ",
-                        std::filesystem::temp_directory_path() });
+  throw_runtime_error({ "Failed to create a unique temp directory under ", parent });
 }
 
 void touch_file(std::filesystem::path const &path) {

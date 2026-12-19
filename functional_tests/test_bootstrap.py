@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import http.server
 import io
+import json
 import os
 import platform as plat
+import re
 import shutil
 import socketserver
 import stat
@@ -19,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -171,6 +174,7 @@ class EnvyServer:
         self.thread: threading.Thread | None = None
         self.port: int = 0
         self.request_paths: list[str] = []
+        self.request_agents: list[str] = []
 
         # Pre-create tar.gz archive for Unix
         tar_buffer = io.BytesIO()
@@ -225,6 +229,7 @@ class EnvyServer:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 parent.request_paths.append(self.path)
+                parent.request_agents.append(self.headers.get("User-Agent", ""))
                 if self.path == "/latest":
                     if parent.latest_body is None:
                         self.send_response(404)
@@ -400,8 +405,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
     # first on PATH that logs its argv and serves objects from a local tree. The log is the
     # proof the mock (and not a real aws) ran.
 
-    def _install_mock_aws(self) -> tuple[Path, Path, Path]:
-        """Create the mock aws CLI. Returns (bindir, s3root, logfile)."""
+    def _install_mock_aws(self, prelude: str = "") -> tuple[Path, Path, Path]:
+        """Create the mock aws CLI; on Windows it runs the batch lines `prelude` first.
+        Returns (bindir, s3root, logfile)."""
         bindir = self._temp_dir / "mockbin"
         s3root = self._temp_dir / "s3root"
         logfile = self._temp_dir / "aws-invocations.log"
@@ -425,6 +431,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
         (bindir / "aws.bat").write_text(
             "@echo off\r\n"
+            + prelude +
             "setlocal EnableDelayedExpansion\r\n"
             '>>"%MOCK_AWS_LOG%" echo %*\r\n'
             'if not "%~1"=="s3" (echo mock aws: unexpected argv: %* >&2 & exit /b 64)\r\n'
@@ -601,8 +608,10 @@ class BootstrapIntegrationTest(EnvyTestCase):
         for name in drop_env:
             env.pop(name, None)
 
-        if sys.platform == "win32":
-            cmd = ["cmd.exe", "/c", str(bootstrap_script), *args]
+        # A product shim runs as itself: cmd would read its args as cmd syntax. /s keeps
+        # the script's path quoted, `&` or `^` in it included.
+        if sys.platform == "win32" and bootstrap_script.suffix != ".exe":
+            cmd = f'cmd.exe /s /c ""{bootstrap_script}" {subprocess.list2cmdline(args)}"'
         else:
             cmd = [str(bootstrap_script), *args]
 
@@ -656,6 +665,41 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 self.assertEqual(7, result.returncode, result.stderr)
                 self.assertEqual("[a b][][--]", result.stdout)
                 self.assertEqual(call == "downloads", "Downloading envy" in result.stderr)
+                self.assertEqual(1, len(self._archive_requests()))
+
+    @unittest.skipUnless(sys.platform == "win32", "the Windows product shim")
+    def test_a_product_shims_first_call_downloads_envy(self) -> None:
+        """A fresh clone's first tool call through its shim: the download's install pass
+        inherits the shim's variables and must leave the run to the installed envy."""
+        project = self._setup_test_project("simple.lua").parent.parent
+        tool, runs = self._temp_dir / "tool.py", self._temp_dir / "runs"
+        tool.write_text(f"import json, sys\nopen({str(runs)!r}, 'a').write('x')\n"
+                        "print(json.dumps(sys.argv[1:]))\nsys.exit(7)\n")
+        py, script = Path(sys.executable).as_posix(), tool.as_posix()
+        self._write_verbatim(
+            project / "t.lua",
+            'IDENTITY = "local.t@r1"\nUSER_MANAGED = true\n'
+            f'PRODUCTS = {{ tool = {{ command = {{ "{py}", "{script}" }} }} }}\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        self._write_verbatim(  # the served binary's own version, which it self-deploys as
+            project / "envy.lua",
+            f'-- @envy version "{test_config.get_envy_version()}"\n-- @envy bin "tools"\n'
+            'PACKAGES = { { spec = "local.t@r1", source = "t.lua" } }\n',
+        )
+        shim = project / "tools" / "tool.exe"
+        shutil.copy(test_config.product_shim(), shim)
+        args = ["a b", "", "--", "a&b", "%PATH%"]
+
+        for n, call in enumerate(("downloads", "cached"), 1):
+            with self.subTest(call=call):
+                result = self._run_bootstrap(shim, args)
+                self.assertEqual(7, result.returncode, result.stderr)
+                self.assertEqual(args, json.loads(result.stdout))
+                self.assertEqual("x" * n, runs.read_text(), "the tool ran in the install pass")
+                self.assertEqual(call == "downloads", "Downloading envy" in result.stderr)
+                self.assertNotIn("WARNING", result.stderr)
                 self.assertEqual(1, len(self._archive_requests()))
 
     # A loadable project: the anchor tests below run a real subcommand, so the manifest has
@@ -728,19 +772,18 @@ class BootstrapIntegrationTest(EnvyTestCase):
         Machine policy (WDAC/AppLocker constrained-language mode, disabled module
         autoloading, a tampered PSModulePath) can block the Microsoft.PowerShell.Archive
         script module that `Expand-Archive` lives in, while compiled binaries still run.
-        The bootstrap prefers native curl.exe/tar.exe; PowerShell is only a fallback.
-        Shadow `powershell`/`pwsh` with always-failing stubs earlier in PATH (a tripwire:
-        any PowerShell use in the happy path would fail the operation) and assert the
-        bootstrap still downloads, extracts, and execs.
+        The bootstrap prefers native curl.exe/tar.exe; PowerShell is only a fallback,
+        run from System32 by path like them, so no PATH entry can stand in for it: every
+        request coming from curl is the tripwire. curl.exe and tar.exe come from System32
+        by path: product shims of those names, first on PATH in an activated shell, would
+        start this launcher again.
         """
         bootstrap = self._setup_test_project("simple.lua")
 
         sabotage = self._temp_dir / "sabotage"
         sabotage.mkdir()
-        for name in ("powershell.bat", "pwsh.bat"):
-            (sabotage / name).write_text(
-                "@echo PowerShell blocked by policy (test) 1>&2\r\n@exit /b 1\r\n"
-            )
+        for name in ("curl.exe", "tar.exe"):
+            shutil.copy(test_config.product_shim(), sabotage / name)
         scrubbed_path = f"{sabotage}{os.pathsep}{os.environ.get('PATH', '')}"
 
         result = self._run_bootstrap(
@@ -754,6 +797,115 @@ class BootstrapIntegrationTest(EnvyTestCase):
             any(p.endswith(".zip") for p in self._server.request_paths),
             f"expected a .zip download request, got: {self._server.request_paths}",
         )
+        self._assert_only_curl_asked()
+
+    def _assert_only_curl_asked(self) -> None:
+        agents = self._server.request_agents
+        self.assertTrue(agents and all(a.startswith("curl/") for a in agents), agents)
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
+    def test_a_launcher_started_by_its_own_launch_refuses(self) -> None:
+        """A product shim shadowing a command envy.bat runs starts envy.bat again before
+        envy: the inner one stops rather than download, and so recurse, without end. The
+        flag names the script, in any case, and its path's cmd syntax is no syntax."""
+        bootstrap = self._setup_test_project("simple.lua")
+        caret = self._temp_dir / "R&D ^x" / "tools" / "envy.bat"
+        caret.parent.mkdir(parents=True)
+        shutil.copy(bootstrap.parent.parent / "envy.lua", caret.parent.parent)
+        shutil.copy(bootstrap, caret)
+        for launcher in (bootstrap, caret):
+            with self.subTest(launcher=launcher):
+                result = self._run_bootstrap(
+                    launcher, ["version"], env_overrides={"ENVY_LAUNCHING": str(launcher).upper()}
+                )
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("envy.bat started itself", result.stderr)
+                self.assertEqual([], self._server.request_paths)
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's System32 tools")
+    def test_products_named_like_the_launchers_tools_never_run_for_it(self) -> None:
+        """An activated shell puts the bin dir first on PATH, where products named curl, tar
+        or certutil are shims of this very launcher. envy.bat runs System32's own: a cold,
+        attested launch runs envy, and never itself, with curl asking for everything."""
+        bootstrap = self._setup_attested_project(self._server.sums_pin)
+        for name in ("curl.exe", "tar.exe", "certutil.exe", "powershell.exe"):
+            shutil.copy(test_config.product_shim(), bootstrap.parent / name)
+        path = os.pathsep.join((str(bootstrap.parent), os.environ["PATH"]))
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides={"PATH": path})
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertNotIn("started itself", result.stderr)
+        self.assertIn("envy version", result.stderr)
+        self.assertTrue(any(p.endswith("SHA256SUMS") for p in self._server.request_paths))
+        self._assert_only_curl_asked()
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's PowerShell fallback")
+    def test_the_powershell_fallbacks_run_system32s(self) -> None:
+        """curl failing, envy.bat falls back to PowerShell -- System32's, never a namesake
+        ahead on PATH or in the caller's directory -- to resolve the latest version (an
+        unpinned project) and to download."""
+        fake = self._temp_dir / "fake"
+        fake.mkdir()
+        ran = self._temp_dir / "namesake-ran"
+        for name in ("powershell.bat", "powershell.cmd"):  # an .exe would have to be one
+            (fake / name).write_bytes(f'@echo x>"{ran}"\r\n@exit /b 1\r\n'.encode())
+        path = os.pathsep.join((str(fake), os.environ["PATH"]))
+        for manifest in ("simple.lua", "missing_version.lua"):
+            with self.subTest(manifest=manifest):
+                bootstrap = self._setup_test_project(manifest, fallback_version="9.9.9")
+                result = self._run_bootstrap(
+                    bootstrap, ["version"], cwd=fake,
+                    env_overrides={"PATH": path, "ENVY_MIRROR": "http://127.0.0.1:1/none"})
+                shutil.rmtree(bootstrap.parent.parent)
+                namesake_ran = ran.exists()
+                ran.unlink(missing_ok=True)
+                self.assertNotEqual(0, result.returncode, result.stderr)
+                self.assertFalse(namesake_ran, "a namesake powershell ran")
+
+    def test_envy_bat_names_powershell_by_path_alone(self) -> None:
+        """The fallbacks this host can't force -- sums, extract, hash -- read the same."""
+        text = self._bootstrap_windows.read_text(encoding="utf-8")
+        bare = re.findall(r"(?im)^(?!\s*rem\b).*?(?<![\\\w])powershell(?:\.exe)?\s+-", text)
+        self.assertEqual([], bare)
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's :private_dir")
+    def test_a_temp_that_takes_no_directory_fails_the_download_plainly(self) -> None:
+        """Every name free, every mkdir refused: three tries, then a plain error."""
+        bootstrap = self._setup_test_project("simple.lua")
+        blocker = self._temp_dir / "a-file"
+        blocker.write_bytes(b"")
+        tmp = blocker / "tmp"  # under a file: nothing exists there, and nothing can
+        result = self._run_bootstrap(
+            bootstrap, ["version"], env_overrides=dict.fromkeys(("TEMP", "TMP"), str(tmp))
+        )
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn(f"ERROR: Could not create a temp directory under {tmp}", result.stderr)
+        self.assertEqual([], self._archive_requests())
+
+    @unittest.skipUnless(sys.platform == "win32", "envy.bat's own guard")
+    def test_another_projects_launcher_runs_under_this_ones_launch(self) -> None:
+        """`aws` may be another project's product, whose shim starts that project's
+        envy.bat with this launch's flag inherited: it is not this script, so it runs. Its
+        manifest stops it at the pin check, past the guard, before any envy binary."""
+        other = self._temp_dir / "other"
+        (other / "tools").mkdir(parents=True)
+        self._write_verbatim(
+            other / "envy.lua", '-- @envy version "other-project"\n\nPACKAGES = {}\n'
+        )
+        launcher = self._stamp_bootstrap(other / "tools" / "envy.bat")
+        manifest = (
+            '-- @envy version "5.6.7"\n'
+            '-- @envy mirror "s3://fake-bucket/releases"\n\nPACKAGES = {}\n'
+        )
+        result, logfile = self._run_s3_bootstrap(
+            manifest, aws_prelude=f'"%ComSpec%" /d /c ""{launcher}" version"\r\n'
+        )
+        self.assertNotIn("started itself", result.stderr)
+        self.assertIn("got 'other-project'", result.stderr)
+        log = self._mock_log(logfile)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}\nlog: {log}")
+        self.assertIn("envy version", result.stderr)
 
     def test_bootstrap_caches_binary(self) -> None:
         """Test that bootstrap uses cached binary when present."""
@@ -846,6 +998,81 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 self.assertEqual(tmp.resolve(), running.parent.parent)
                 self.assertEqual([running.parent.name], [p.name for p in tmp.iterdir()])
                 self.assertEqual([running.name], [p.name for p in running.parent.iterdir()])
+
+    @staticmethod
+    def _cmd_random(seed: int, count: int) -> list[int]:
+        """cmd's %RANDOM% draws: MSVC rand() seeded with the second cmd started."""
+        state, draws = seed & 0xFFFFFFFF, []
+        for _ in range(count):
+            state = (state * 214013 + 2531011) & 0xFFFFFFFF
+            draws.append((state >> 16) & 0x7FFF)
+        return draws
+
+    @unittest.skipUnless(sys.platform == "win32", "cmd's %RANDOM%")
+    def test_launchers_started_together_never_share_a_temp_name(self) -> None:
+        """Every cmd started in one second draws the same %RANDOM% sequence.
+
+        So the Nth launcher of a busy second -- parallel CI jobs, a build fanning out --
+        finds N-1 of its names taken. Taking every name the next seconds' launchers could
+        draw stands in for that crowd: an unpinned cold launch, which resolves a version
+        through both lookups and then downloads, must step past them all and touch none.
+        """
+        # The premise: were cmd to draw otherwise, the names below would guard nothing.
+        before = int(time.time())
+        drawn = subprocess.run(
+            ["cmd.exe", "/d", "/c", "echo %RANDOM% %RANDOM%"],
+            capture_output=True, text=True, check=True,
+        ).stdout.split()
+        self.assertIn(
+            [int(d) for d in drawn],
+            [self._cmd_random(s, 2) for s in range(before, int(time.time()) + 1)],
+            "cmd's %RANDOM% is no longer rand() seeded with its start second",
+        )
+
+        version = test_config.get_envy_version()
+        github = RedirectChainServer(
+            [
+                "/envy-package-manager/envy/releases/latest",
+                f"/envy-package-manager/envy/releases/tag/v{version}",
+            ]
+        )
+        github.start()
+        self.addCleanup(github.stop)
+        bootstrap = self._setup_test_project(
+            "missing_version.lua", fallback_version="9.9.9", latest_url=github.entry_url
+        )
+        tmp, env = self._scratch_tmp()
+
+        # Directories and files alike: a launcher writing a temp file it never claimed
+        # clobbers, then deletes, a neighbor's.
+        taken: dict[Path, bytes | None] = {}
+        first = int(time.time())
+        last = first + 20
+        for seed in range(first, last):
+            draws = self._cmd_random(seed, 40)
+            for a, b in zip(draws, draws[1:]):  # every offset: earlier draws shift pairs
+                taken[tmp / f"envy-{a}{b}"] = None
+                for kind in ("latest", "effective"):
+                    taken[tmp / f"envy-{kind}-{a}{b}.txt"] = b"a neighbor's\n"
+        for path, body in taken.items():
+            if body is None:
+                path.mkdir(exist_ok=True)
+            else:
+                path.write_bytes(body)
+        self.assertLess(int(time.time()), last - 1, "taking names outran their seconds")
+
+        result = self._run_bootstrap(bootstrap, ["version"], env_overrides=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(
+            [f"/v{version}/envy-{_OS_NAME}-{_ARCH}{_EXT}"], self._archive_requests()
+        )
+        for path, body in taken.items():
+            if body is None:
+                self.assertEqual([], list(path.iterdir()), path)
+            else:
+                self.assertEqual(body, path.read_bytes(), path)
+        self.assertEqual(set(taken), set(tmp.iterdir()))
 
     def test_a_cold_bootstrap_repairs_a_truncated_cached_binary(self) -> None:
         """Types beside a binary that cannot run are not an install; the pass replaces it."""
@@ -1506,8 +1733,9 @@ class BootstrapIntegrationTest(EnvyTestCase):
         prefix: str = "releases",
         seed: bool = True,
         extra_env: dict[str, str] | None = None,
+        aws_prelude: str = "",
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        bindir, s3root, logfile = self._install_mock_aws()
+        bindir, s3root, logfile = self._install_mock_aws(aws_prelude)
         if seed:
             self._seed_s3_release(s3root, prefix, version)
 

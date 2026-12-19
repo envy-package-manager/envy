@@ -1,12 +1,16 @@
 #include "extract.h"
 
 #include "glob.h"
+#include "platform.h"
+#include "util.h"
 
 #include "doctest.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -42,7 +46,45 @@ std::uint64_t sum_file_sizes(std::filesystem::path const &root) {
   return total;
 }
 
+// ENVY_TEST_NO_SYMLINKS set to `value` for a scope, then as it was.
+class no_symlinks_hook : envy::unmovable {
+ public:
+  explicit no_symlinks_hook(char const *value) {
+    if (char const *prev{ std::getenv(kName) }) { saved_ = prev; }
+    envy::platform::env_var_set(kName, value);
+  }
+  ~no_symlinks_hook() {
+    if (saved_) {
+      envy::platform::env_var_set(kName, saved_->c_str());
+    } else {
+      envy::platform::env_var_unset(kName);
+    }
+  }
+
+ private:
+  static constexpr char const *kName{ "ENVY_TEST_NO_SYMLINKS" };
+  std::optional<std::string> saved_;
+};
+
 }  // namespace
+
+TEST_CASE("symlinks_refused: ENVY_TEST_NO_SYMLINKS answers before any probe") {
+  // No such directory: a probe would throw making its private directory there.
+  std::filesystem::path const nowhere{ "test_data/archives/no-such-dir" };
+  using envy::platform::symlink_refusal;
+  using envy::platform::symlinks_refused;
+
+  SUBCASE("volume names a volume without links") {
+    no_symlinks_hook const hook{ "volume" };
+    CHECK(symlinks_refused(nowhere) == symlink_refusal::VOLUME);
+  }
+  SUBCASE("any other value names an account without the right") {
+    for (char const *value : { "1", "account", "VOLUME" }) {
+      no_symlinks_hook const hook{ value };
+      CHECK_MESSAGE(symlinks_refused(nowhere) == symlink_refusal::ACCOUNT, value);
+    }
+  }
+}
 
 TEST_CASE("extract with strip_components=0 preserves structure") {
   auto const dest{ make_temp_dir() };

@@ -80,17 +80,20 @@ class TestCacheLocking(EnvyTestCase):
         """Launch an install; its stderr goes to a file so it can be read mid-run.
 
         TERM=dumb with no throttle makes the fallback renderer print the waiting row the
-        moment the run blocks on another envy's lock.
+        moment the run blocks on another envy's lock. Each run installs its own copy of
+        the manifest: installs of one manifest serialize before any entry lock.
         """
         self._runs += 1
         trace = self.work / f"run-{self._runs}.jsonl"
         err_path = self.work / f"run-{self._runs}.err"
+        manifest = self.manifest.with_name(f"run-{self._runs}.lua")
+        manifest.write_bytes(self.manifest.read_bytes())
         env = test_config.get_test_env()
         env.update(TERM="dumb", ENVY_TEST_FALLBACK_THROTTLE_MS="0")
         with open(err_path, "w", encoding="utf-8") as err:
             proc = test_config.popen(
                 [str(self.envy), "--cache-root", str(self.cache_root)]
-                + [f"--trace=file:{trace}", "install", "--manifest", str(self.manifest)],
+                + [f"--trace=file:{trace}", "install", "--manifest", str(manifest)],
                 stdout=subprocess.DEVNULL,
                 stderr=err,
                 env=env,

@@ -1,8 +1,11 @@
 #pragma once
 
+#include "blake3_util.h"
+
 #include "sol/sol.hpp"
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,10 +17,12 @@ namespace envy {
 //
 // Bootstrap boundary: the root manifest's header is the sole bootstrap authority.
 // `root_version` is compared against a subproject's '@envy version' and nothing else is
-// read from its header -- no re-exec, no cache root, no deploy.
+// read from its header -- no re-exec, no cache root, no deploy. Each subproject's path and
+// the bytes it runs fold into `inputs`, in load order.
 void lua_envy_subproject_install(sol::state &lua,
                                  std::optional<std::string> const &root_version,
-                                 std::filesystem::path const &root_path);
+                                 std::filesystem::path const &root_path,
+                                 std::shared_ptr<blake3_stream> inputs);
 
 // BUNDLES tables of every subproject loaded so far, in load order. A custom-fetch bundle a
 // subproject declares lives there, not in the root globals, so the manifest's

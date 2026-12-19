@@ -6,11 +6,17 @@
 
 #include "doctest.h"
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace {
 
@@ -2110,7 +2116,7 @@ TEST_CASE("manifest::load errors on non-string platforms entry") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("platforms entries must be strings"));
+                    doctest::Contains("platforms must be a list of strings"));
 }
 
 TEST_CASE("manifest::load platforms on os-arch constraint") {
@@ -2139,7 +2145,7 @@ TEST_CASE("manifest::load errors on non-table platforms value") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("platforms must be a table"));
+                    doctest::Contains("platforms must be a list of strings"));
 }
 
 // --- @envy sha256sums ---
@@ -2624,6 +2630,417 @@ TEST_CASE("envy.subproject refuses a subproject that assigns PROJECT_ROOT") {
     CHECK(msg.find("assigns PROJECT_ROOT") != std::string::npos);
     CHECK(msg.find(fixture_path(fs::path{ "reserved" } / "envy.lua").string()) !=
           std::string::npos);
+  }
+}
+
+TEST_CASE("COMMANDS: absent is empty; each form parses, sorted by name") {
+  CHECK(load_super("PACKAGES = {}")->commands.empty());
+  CHECK(load_super("PACKAGES = {}\nCOMMANDS = {}")->commands.empty());
+  auto const m{ load_super(R"(
+    PACKAGES = { { spec = "local.gn@r1", source = "gn.lua" },
+                 { spec = "local.ninja@r1", source = "ninja.lua" } }
+    COMMANDS = {
+      sh = "{{ninja}} -C out \"$@\"",
+      argv = { "{{gn}}", "--root={{{{x}}}}" },
+      fn = function(args) return { "{{gn}}" } end,
+      gn = { install = { "local.ninja", "ninja", "gn" }, platforms = { "linux" } },
+      env = { run = { "x" }, env = { B = "{{gn}}", A = "1" }, cwd = "sub", install = true },
+      off = { install = false, run = { "y" } },
+    })") };
+  REQUIRE(m->commands.size() == 6);
+  std::vector<std::string> names;
+  for (auto const &c : m->commands) { names.push_back(c.name); }
+  CHECK(names == std::vector<std::string>{ "argv", "env", "fn", "gn", "off", "sh" });
+
+  CHECK(std::get<std::vector<std::string>>(m->find_command("argv")->run) ==
+        std::vector<std::string>{ "{{gn}}", "--root={{{{x}}}}" });
+  CHECK(std::holds_alternative<std::monostate>(m->find_command("argv")->install));
+  CHECK(
+      std::holds_alternative<envy::project_command::function>(m->find_command("fn")->run));
+  CHECK(std::get<std::string>(m->find_command("sh")->run) == "{{ninja}} -C out \"$@\"");
+
+  auto const *gn{ m->find_command("gn") };
+  CHECK(std::holds_alternative<envy::project_command::product>(gn->run));
+  CHECK(std::get<std::vector<std::string>>(gn->install) ==  // deduplicated, in order
+        std::vector<std::string>{ "local.ninja", "ninja", "gn" });
+  CHECK(gn->platforms == std::vector<std::string>{ "linux" });
+
+  auto const *env{ m->find_command("env") };
+  CHECK(std::holds_alternative<envy::project_command::install_all>(env->install));
+  CHECK(env->env == std::vector<std::pair<std::string, std::string>>{ { "A", "1" },
+                                                                      { "B", "{{gn}}" } });
+  CHECK(env->cwd == "sub");
+  CHECK(std::holds_alternative<std::monostate>(m->find_command("off")->install));
+  CHECK(m->find_command("missing") == nullptr);
+}
+
+TEST_CASE("COMMANDS: a function's result is checked as an argv; args reach it") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = {
+      pick = function(args) return { "{{gn}}", args[1] == "-v" and "-d" or "-q" } end,
+      bare = { run = function(args) return { "x", #args .. "" } end },
+      bad = function() return { 1 } end,
+      empty = function() return {} end,
+      boom = function() error("nope") end,
+    })") };
+  CHECK(m->call_command_fn("pick", { "-v", "x" }) ==
+        std::vector<std::string>{ "{{gn}}", "-d" });  // a prefix: the args follow it
+  CHECK(m->call_command_fn("bare", { "1", "2" }) == std::vector<std::string>{ "x", "2" });
+  CHECK_THROWS_WITH(m->call_command_fn("bad", {}),
+                    doctest::Contains("COMMANDS[\"bad\"].run's result must be a list"));
+  CHECK_THROWS_WITH(m->call_command_fn("empty", {}),
+                    doctest::Contains("must be a non-empty list starting with a program"));
+  CHECK_THROWS_WITH(m->call_command_fn("boom", {}), doctest::Contains("nope"));
+}
+
+TEST_CASE("COMMANDS: malformed entries are refused, naming the entry") {
+  for (auto const &[value, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { R"({ "gn" })", "must map bin-dir names to commands" },
+           { R"("gn")", "must map bin-dir names to commands" },
+           { R"({ ["a/b"] = { "x" } })", "names a path" },
+           { R"({ ["x.exe"] = { "x" } })", "ends in '.exe'" },
+           { R"({ envy = { "x" } })", "the launcher's name" },
+           { R"({ x = {} })", "is empty" },
+           { R"({ x = 42 })", "must be a list, a function or a script" },
+           { R"({ x = "" })", "is an empty script" },
+           { R"({ x = { "" } })", "starting with a program" },
+           { R"({ x = { "a", 1 } })", "must be a list of strings" },
+           { R"({ x = { "{{a" } })", "COMMANDS[\"x\"] unterminated '{{' in '{{a'" },
+           { R"({ x = { run = { "a" }, shell = "sh" } })", "unknown field 'shell'" },
+           { R"({ x = { "a", run = { "a" } } })", "a list entry beside its fields" },
+           { R"({ x = { install = "gn" } })",
+             "must be true or a list of package queries" },
+           { R"({ x = { install = { "nothing" } } })", "query 'nothing' not found" },
+           { R"({ x = { env = { ["1A"] = "v" } } })", "is not a valid variable name" },
+           { R"({ x = { env = { envy_x = "v" } } })", "reserved for envy" },
+           { R"({ x = { env = { A = 1 } } })", "must map variable names to strings" },
+           { R"({ x = { cwd = "" } })", "must be a directory" },
+           { R"({ x = { platforms = "linux" } })", "must be a list of strings" },
+           { R"({ x = { run = { "a" }, platforms = { "Windows" } } })",
+             "COMMANDS[\"x\"].platforms: unknown platform 'Windows'" },
+           { R"({ x = { run = { "a" }, platforms = { "posix" } } })",
+             "'posix' is @envy platforms' word" },
+           { R"({ x = { run = { "a" }, platforms = { "all" } } })",
+             "leave platforms out" },
+           { R"({ x = { run = { "a" }, platforms = { "linux-x64" } } })",
+             "unknown platform 'linux-x64'" },
+       }) {
+    CAPTURE(value);
+    CHECK_THROWS_WITH(load_super(std::string{ "PACKAGES = {}\nCOMMANDS = " } + value),
+                      doctest::Contains(why));
+  }
+}
+
+TEST_CASE("COMMANDS: only the root's counts; it takes any part of a sub's") {
+  CHECK(load_super(R"(local s = envy.subproject("commands")
+                      PACKAGES = {})")
+            ->commands.empty());
+  auto const m{ load_super(R"(local a = envy.subproject("commands")
+                              local b = envy.subproject("commands_b")
+                              COMMANDS = { gn = a.COMMANDS.gn, ninja = b.COMMANDS.ninja }
+                              PACKAGES = {})") };
+  REQUIRE(m->commands.size() == 2);
+  CHECK(std::get<std::vector<std::string>>(m->find_command("gn")->run) ==
+        std::vector<std::string>{ "{{gn}}", "--root=." });
+  CHECK(std::holds_alternative<std::string>(m->find_command("ninja")->run));
+  CHECK(m->find_command("siso") == nullptr);
+}
+
+TEST_CASE("COMMANDS: the root takes a sub's whole table, then edits it") {
+  auto const m{ load_super(R"(local fwc = envy.subproject("commands")
+                              COMMANDS = fwc.COMMANDS
+                              COMMANDS.siso.install = false
+                              COMMANDS.cmake = { install = true }
+                              PACKAGES = {})") };
+  REQUIRE(m->commands.size() == 3);
+  CHECK(m->commands[0].name == "cmake");
+  CHECK(
+      std::holds_alternative<envy::project_command::install_all>(m->commands[0].install));
+  CHECK(m->commands[1].name == "gn");
+  CHECK(m->commands[2].name == "siso");
+  CHECK(std::holds_alternative<std::monostate>(m->commands[2].install));
+}
+
+TEST_CASE("COMMANDS: a sub's are never parsed until the root takes them") {
+  CHECK(load_super(R"(local s = envy.subproject("commands_bad")
+                      PACKAGES = {})")
+            ->commands.empty());
+  CHECK_THROWS_WITH(load_super(R"(COMMANDS = envy.subproject("commands_bad").COMMANDS
+                                  PACKAGES = {})"),
+                    doctest::Contains("COMMANDS[\"a/b\"]: the name names a path"));
+}
+
+TEST_CASE("COMMANDS: more malformed entries, each refused naming the entry") {
+  for (auto const &[value, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { R"({ x = { run = true } })",
+             "COMMANDS[\"x\"].run must be a list, a function or a script" },
+           { R"({ x = "{{a" })", "COMMANDS[\"x\"] unterminated '{{' in '{{a'" },
+           { R"({ x = { "a", nil, "b" } })", "COMMANDS[\"x\"] must not have holes" },
+           { R"({ x = { run = { "a", n = "b" } } })",
+             "COMMANDS[\"x\"].run must be a list of strings" },
+           { R"({ x = { install = { "" } } })",
+             "COMMANDS[\"x\"].install must be true or a list of package queries" },
+           { R"({ x = { install = { 1 } } })",
+             "COMMANDS[\"x\"].install must be true or a list of package queries" },
+           { R"({ x = { install = 1 } })",
+             "COMMANDS[\"x\"].install must be true or a list of package queries" },
+           { R"({ x = { env = "A=1" } })",
+             "COMMANDS[\"x\"].env must map variable names to strings" },
+           { R"({ x = { env = { "v" } } })",
+             "COMMANDS[\"x\"].env must map variable names to strings" },
+           { R"({ x = { env = { ENVY_ROOT = "v" } } })",
+             "COMMANDS[\"x\"].env.ENVY_ROOT: names starting with ENVY_ are reserved" },
+           { R"({ x = { env = { ENVY_ = "v" } } })", "reserved for envy" },
+           { R"({ x = { env = { ["A-B"] = "v" } } })", "env.A-B is not a valid variable" },
+           { R"({ x = { env = { A = "{{b" } } })",
+             "COMMANDS[\"x\"].env.A unterminated '{{' in '{{b'" },
+           { R"({ x = { cwd = 1 } })", "COMMANDS[\"x\"].cwd must be a directory" },
+           { R"({ x = { cwd = { "sub" } } })", "COMMANDS[\"x\"].cwd must be a directory" },
+           { R"({ x = { platforms = { "linux-" } } })", "unknown platform 'linux-'" },
+           { R"({ x = { platforms = { "-arm64" } } })", "unknown platform '-arm64'" },
+           { R"({ x = { platforms = { "linux-arm64-v8" } } })",
+             "unknown platform 'linux-arm64-v8'" },
+           { R"({ x = { platforms = { "macos" } } })",
+             "unknown platform 'macos'; one is darwin, linux or windows, optionally with "
+             "-x86_64 or -arm64" },
+           { R"({ x = { platforms = { os = "linux" } } })",
+             "COMMANDS[\"x\"].platforms must be a list of strings" },
+           { R"({ x = { platforms = { "linux", 1 } } })",
+             "COMMANDS[\"x\"].platforms must be a list of strings" },
+           { R"({ ["a:b"] = { "x" } })", "a character Windows file names forbid" },
+           { R"({ bash = { "x" } })", "COMMANDS[\"bash\"]: the name is bash" },
+           { "{ [\"caf\xC3\xA9\"] = { \"x\" } }", "contains shell-unsafe character" },
+           { R"({ [1] = { "x" }, y = { "x" } })", "not list them" },
+       }) {
+    CAPTURE(value);
+    CHECK_THROWS_WITH(load_super(std::string{ "PACKAGES = {}\nCOMMANDS = " } + value),
+                      doctest::Contains(why));
+  }
+  // The manifest's own path leads every message: a subproject's entry the root took
+  // is the root's to fix.
+  std::string const exact{ envy::util_path_to_utf8(subproject_root() / "envy.lua") +
+                           ": COMMANDS[\"x\"] is an empty script" };
+  CHECK_THROWS_WITH(load_super("PACKAGES = {}\nCOMMANDS = { x = \"\" }"), exact.c_str());
+  CHECK_THROWS_WITH(
+      load_super("PACKAGES = {}\nCOMMANDS = 1"),
+      doctest::Contains("COMMANDS must map bin-dir names to commands, e.g. "
+                        "COMMANDS = { fmt = \"{{clang-format}} -i src/*.c\" }"));
+}
+
+TEST_CASE("COMMANDS: what each field accepts at its edges") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = {
+      p = { run = { "a" }, platforms = { "darwin-arm64", "linux-x86_64", "windows-arm64",
+                                         "windows", "darwin-x86_64", "linux-arm64" } },
+      every = { run = { "a" }, platforms = {} },
+      none = { run = { "a" }, install = {} },
+      env = { run = { "a" }, env = { ENVY = "1", ENVYX = "2", MY_ENVY_X = "3", _ = "4" } },
+      esc = { "{{{{x}}}}", "--y={{{{z}}}}" },
+    })") };
+  CHECK(m->find_command("p")->platforms == std::vector<std::string>{ "darwin-arm64",
+                                                                     "linux-x86_64",
+                                                                     "windows-arm64",
+                                                                     "windows",
+                                                                     "darwin-x86_64",
+                                                                     "linux-arm64" });
+  CHECK(m->find_command("every")->platforms.empty());  // every platform
+  // An empty query list installs nothing first: the closure alone.
+  CHECK(std::holds_alternative<std::monostate>(m->find_command("none")->install));
+  CHECK(m->find_command("env")->env.size() == 4);  // only ENVY_ is reserved
+  CHECK(std::get<std::vector<std::string>>(m->find_command("esc")->run) ==
+        std::vector<std::string>{ "{{{{x}}}}",
+                                  "--y={{{{z}}}}" });  // escapes kept as written
+}
+
+TEST_CASE("COMMANDS: an install query matches on any platform, once, or fails at load") {
+#ifdef _WIN32
+  char const *const other{ "linux" };
+#else
+  char const *const other{ "windows" };
+#endif
+  std::string const packages{ std::string{ R"(PACKAGES = {
+      { spec = "local.tool@v1", source = "t1.lua" },
+      { spec = "local.tool@v2", source = "t2.lua" },
+      { spec = "local.other@r1", source = "o.lua", platforms = { ")" } +
+                              other + R"(" } } }
+)" };
+  auto const m{ load_super(
+      packages + R"(COMMANDS = { x = { install = { "other", "local.tool@v1" } } })") };
+  CHECK(std::get<std::vector<std::string>>(m->find_command("x")->install) ==
+        std::vector<std::string>{ "other", "local.tool@v1" });
+  CHECK_THROWS_WITH(
+      load_super(packages + R"(COMMANDS = { x = { install = { "local.tool" } } })"),
+      doctest::Contains("COMMANDS[\"x\"].install: query 'local.tool' is ambiguous: "
+                        "local.tool@v1, local.tool@v2"));
+}
+
+TEST_CASE("COMMANDS: argv and texts are what a run renders and scans") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = {
+      prod = { install = true, env = { B = "{{b}}", A = "a" } },
+      list = { run = { "{{x}}", "-y" }, env = { E = "{{e}}" } },
+      fn = { run = function() return { "unused" } end, env = { F = "{{f}}" } },
+      sh = { run = "{{s}} \"$@\"", env = { G = "g" } },
+    })") };
+  using strings = std::vector<std::string>;
+  strings const fn_argv{ "{{from-fn}}", "--z" };
+  auto const &prod{ *m->find_command("prod") };
+  CHECK(envy::project_command_argv(prod, fn_argv) == strings{ "{{prod}}" });
+  CHECK(envy::project_command_texts(prod, fn_argv) == strings{ "{{prod}}", "a", "{{b}}" });
+  auto const &list{ *m->find_command("list") };
+  CHECK(envy::project_command_argv(list, fn_argv) == strings{ "{{x}}", "-y" });
+  CHECK(envy::project_command_texts(list, fn_argv) == strings{ "{{x}}", "-y", "{{e}}" });
+  auto const &fn{ *m->find_command("fn") };
+  CHECK(envy::project_command_argv(fn, fn_argv) == fn_argv);
+  CHECK(envy::project_command_argv(fn, {}).empty());  // install's check: not yet known
+  CHECK(envy::project_command_texts(fn, fn_argv) ==
+        strings{ "{{from-fn}}", "--z", "{{f}}" });
+  auto const &sh{ *m->find_command("sh") };
+  CHECK(envy::project_command_argv(sh, fn_argv).empty());
+  CHECK(envy::project_command_texts(sh, fn_argv) == strings{ "{{s}} \"$@\"", "g" });
+}
+
+TEST_CASE("COMMANDS: a run function is read back live and called with a fresh copy") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = {
+      drop = function() COMMANDS.gone = nil return { "x" } end,
+      gone = function() return { "y" } end,
+      grow = function(args) args[#args + 1] = "!" return { "n", tostring(#args) } end,
+      torn = function() return { "{{a" } end,
+      holes = function() return { "a", nil, "b" } end,
+    })") };
+  CHECK(m->call_command_fn("gone", {}) == std::vector<std::string>{ "y" });
+  CHECK(m->call_command_fn("drop", {}) == std::vector<std::string>{ "x" });
+  CHECK_THROWS_WITH(m->call_command_fn("gone", {}),
+                    "COMMANDS[\"gone\"]: its run function is gone from COMMANDS");
+  CHECK_THROWS_WITH(m->call_command_fn("nope", {}),
+                    "COMMANDS[\"nope\"]: its run function is gone from COMMANDS");
+  CHECK(m->call_command_fn("grow", { "a" }) == std::vector<std::string>{ "n", "2" });
+  CHECK(m->call_command_fn("grow", { "a" }) == std::vector<std::string>{ "n", "2" });
+  CHECK_THROWS_WITH(
+      m->call_command_fn("torn", {}),
+      doctest::Contains("COMMANDS[\"torn\"].run's result unterminated '{{'"));
+  CHECK_THROWS_WITH(
+      m->call_command_fn("holes", {}),
+      doctest::Contains("COMMANDS[\"holes\"].run's result must not have holes"));
+}
+
+TEST_CASE("COMMANDS: run functions called from many threads share one Lua state safely") {
+  auto const m{ load_super(R"(
+    PACKAGES = {}
+    COMMANDS = { echo = function(args)
+      local out = { "echo" }
+      for i = 1, #args do out[#out + 1] = args[i] .. "!" end
+      return out
+    end })") };
+  std::vector<std::thread> threads;
+  std::atomic<int> wrong{ 0 };
+  for (int t{ 0 }; t < 8; ++t) {
+    threads.emplace_back([&, t] {
+      for (int i{ 0 }; i < 200; ++i) {
+        std::string const a{ std::to_string(t) }, b{ std::to_string(i) };
+        if (m->call_command_fn("echo", { a, b }) !=
+            std::vector<std::string>{ "echo", a + "!", b + "!" }) {
+          ++wrong;
+        }
+      }
+    });
+  }
+  for (auto &t : threads) { t.join(); }
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("inputs_digest: the root's bytes, then each subproject's path and bytes") {
+  fs::path const a{ test_data_root() / "digest" / "a" / "envy.lua" };
+  fs::path const b{ test_data_root() / "digest" / "b" / "envy.lua" };
+  auto const digest{ [](char const *script, fs::path const &at) {
+    return envy::manifest::load(script, at)->inputs_digest;
+  } };
+  char const *const alone{ "-- @envy bin \"tools\"\nPACKAGES = {}\n" };
+  char const *const with_sub{
+    "-- @envy bin \"tools\"\nlocal s = envy.subproject(\"sub\")\nPACKAGES = {}\n"
+  };
+
+  std::string const root_only{ digest(alone, a) };
+  CHECK(root_only.size() == 64);
+  CHECK(root_only.find_first_not_of("0123456789abcdef") == std::string::npos);
+  CHECK(digest(alone, a) == root_only);  // reproducible
+  CHECK(digest("-- @envy bin \"tools\"\nPACKAGES = {}\n-- edited\n", a) != root_only);
+  CHECK(digest(alone, b) == root_only);  // the root's own path is not an input
+
+  // a/sub and b/sub hold the same bytes: only their paths differ.
+  REQUIRE(envy::util_load_file(a.parent_path() / "sub" / "envy.lua") ==
+          envy::util_load_file(b.parent_path() / "sub" / "envy.lua"));
+  std::string const sub_a{ digest(with_sub, a) };
+  CHECK(sub_a != digest(with_sub, b));
+  CHECK(sub_a == digest(with_sub, a));
+}
+
+TEST_CASE("envy_meta_bin_dir: the canonical bin dir, or empty") {
+  fs::path const root{ test_data_root() };
+  envy::envy_meta meta;
+  CHECK(envy::envy_meta_bin_dir(root, meta).empty());  // no '@envy bin'
+  meta.bin = "no-such-bin-dir";
+  CHECK(envy::envy_meta_bin_dir(root, meta).empty());  // not created yet
+  meta.bin = "subproject/../subproject";
+  CHECK(envy::envy_meta_bin_dir(root, meta) == fs::canonical(root / "subproject"));
+}
+
+TEST_CASE("envy.lua declares COMMANDS and every field an entry takes") {
+  // What `envy init` hands an editor: a field the parser takes but the types omit is
+  // flagged in every manifest that uses it.
+  fs::path types{ "src/resources/envy.lua" };
+  if (!fs::exists(types)) { types = test_data_root() / "../../src/resources/envy.lua"; }
+  auto const bytes{ envy::util_load_file(types) };
+  std::string const text{ bytes.begin(), bytes.end() };
+  CHECK(text.find("\nCOMMANDS = nil\n") != std::string::npos);
+  CHECK(text.find("---@type table<string, envy.command>|nil\nCOMMANDS") !=
+        std::string::npos);
+  for (char const *field : { "run?: envy.command_run",
+                             "install?: boolean|string[]",
+                             "env?: table<string, string>",
+                             "cwd?: string",
+                             "platforms?: string[]" }) {
+    CAPTURE(field);
+    CHECK(text.find(field) != std::string::npos);
+  }
+  CHECK(text.find("---@alias envy.command_run string[]|string|fun(args: string[]): "
+                  "string[]") != std::string::npos);
+}
+
+TEST_CASE("PACKAGES platforms are checked names too, bundle or not") {
+  for (
+      auto const &[entry, why] :
+      std::initializer_list<std::pair<char const *, char const *>>{
+          { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "macos" } })",
+            "platforms: unknown platform 'macos'" },
+          { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "posix" } })",
+            "'posix' is @envy platforms' word: list darwin and linux" },
+          { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "all" } })",
+            "for all of them, leave platforms out" },
+          { R"({ spec = "local.t@v1", source = "t.lua", platforms = { os = "linux" } })",
+            "platforms must be a list of strings" },
+          { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "linux", nil, "darwin" } })",
+            "platforms must be a list of strings" },
+          { R"({ spec = "arm.gcc@v2", bundle = "tc", platforms = { "Linux" } })",
+            "platforms: unknown platform 'Linux'" },
+      }) {
+    CAPTURE(entry);
+    CHECK_THROWS_WITH(
+        envy::manifest::load((std::string{ "-- @envy bin \"tools\"\nBUNDLES = { tc = { "
+                                           "identity = \"acme.tc@v1\", source = "
+                                           "\"https://example.com/tc.tar.gz\" } }\n"
+                                           "PACKAGES = { " } +
+                              entry + " }\n")
+                                 .c_str(),
+                             fs::path("/fake/envy.lua")),
+        doctest::Contains(why));
   }
 }
 

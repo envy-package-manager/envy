@@ -85,7 +85,7 @@ An unknown key is an error under the envy `version` pins (a typo) and a warning 
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
 | `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
-| `deploy` | Optional | `"true"` stamps product scripts into `bin`; absent or `"false"`, none |
+| `deploy` | Optional | `"true"` stamps product and `COMMANDS` entries into `bin`; absent or `"false"`, none |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
 | `cache-mode` | Optional | `"local"` or `"shared"`; only needed to override what `cache-local` implies |
 | `state-dir` | Optional | Where the override markers live, relative to the manifest. Default: the manifest's own directory |
@@ -234,13 +234,14 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 `@envy platforms` fixes a bin dir's contents: `install` writes the launcher—and, under `@envy deploy "true"`, product scripts—for each declared OS and deletes envy's own for any other, so the bin dir depends on the manifest, not the host. Without it `install` refuses to stamp; a host default would let a macOS run restamp `envy` and leave `envy.bat` stale.
 
 ```lua
--- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.bat
+-- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.exe
 ```
 
 - **Changing OSs is a one-line edit.** The next stamping `install` (or `install --sync-only`) adds or deletes scripts; manifest and bin dir land in one commit. `git restore` undoes a mistaken narrowing.
-- **Only `envy-managed` files are deleted**; a hand-written `tool.bat` or `envy.bat` stays.
+- **Only `envy-managed` files are deleted**; a hand-written `tool.bat` stays, though `tool.exe`, a product's, runs first; install names it when it writes that shim. A product's own names (`tool.exe`, `tool`) are envy's whatever holds them.
+- **Commit shims as binaries.** `.gitattributes` `tools/*.exe -text`; under a `*.exe` ignore rule, `!tools/*.exe`; install warns when git ignores a shim it creates.
 - **An undeclared host changes nothing.** On an OS the directive leaves out, the commands that change the project refuse (`docs/commands.md`, Package Management).
-- **A product new to `envy.lua` needs no install.** Every command that runs phases first creates the scripts missing for its graph; `install` alone updates and prunes.
+- **A product new to `envy.lua` needs no install.** Every command that runs phases first creates the scripts missing for its graph; `install`, or a command's `install = true` pass, updates and prunes.
 - **Every declared host writes every declared OS's scripts**, so `install --sync-only && git diff --exit-code bin/` is a freshness check on any of their CI runners.
 - **Exec bit:** git can't record `+x` from NTFS, so a POSIX script added from Windows checks out `0644`. `install` on POSIX restores `+x` (a mode change to commit); `git add --chmod=+x` skips the round-trip. Once the index says `100755`, Windows commits keep it.
 

@@ -379,6 +379,18 @@ class inherited_fds {
 
 }  // namespace
 
+shell_command shell_builtin_command(shell_choice shell,
+                                    std::string_view script,
+                                    std::string_view name,
+                                    std::vector<std::string> const &args,
+                                    std::filesystem::path const & /*script_dir*/,
+                                    shell_env_t const & /*run_env*/) {
+  auto argv{ get_shell_argv(shell) };
+  argv.insert(argv.end(), { "-c", std::string{ script }, std::string{ name } });  // $0
+  argv.insert(argv.end(), args.begin(), args.end());
+  return { .argv = std::move(argv), .env = {} };
+}
+
 void shell_init() {
   // No-op on POSIX - no job object initialization needed
 }

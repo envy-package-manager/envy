@@ -1434,7 +1434,7 @@ class TestPowerShellHook(EnvyTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Warm up pwsh to avoid cold-start timeouts on resource-constrained runners."""
-        subprocess.run(
+        test_config.run_pwsh(  # every test's own suite runs this, all at once
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", "$null"],
             capture_output=True,
             timeout=60,

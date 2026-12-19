@@ -34,7 +34,7 @@ On every directory change:
 4. Entering a project (or switching to another): eval `<bin>/envy activate <shell>`—the bin dir on `PATH`, `ENVY_PROJECT_ROOT`, and every installed package's `ENV` (see `docs/architecture.md`)
 5. Leaving all projects: eval `envy deactivate <shell>`, which restores every variable activation touched
 
-`envy install` bumps a per-project generation file, as does any package a shim installs lazily (a cache hit bumps nothing); at the next prompt every shell activated in that project re-activates, picking up what was just installed. The check is a builtin `read`, no fork.
+`envy install` bumps a per-project generation file, as does any package a product script installs (a cache hit bumps nothing); at the next prompt every shell activated in that project re-activates, picking up what was just installed. The check is a builtin `read`, no fork.
 
 A project whose `@envy version` predates `activate` (below 0.6.0) falls back to the old behavior without running its launcher: the bin dir on `PATH` and `ENVY_PROJECT_ROOT`, managed by the hook itself. A launcher that fails falls back the same way.
 
