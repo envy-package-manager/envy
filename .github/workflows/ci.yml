@@ -177,6 +177,13 @@ jobs:
             [[ "$got" == "$want"* ]] || { echo "::error::expected '${want}...', got '$got'"; exit 1; }
           fi
 
+          # glibc floor is 2.38. The image tracks ubuntu:latest, so a new glibc can leak a
+          # newer symbol in through a dependency's configure checks (0.9.0: memset_explicit).
+          over="$(objdump -T out/build/envy | awk 'match($0, /GLIBC_[0-9.]+/) {
+            split(substr($0, RSTART + 6, RLENGTH - 6), v, ".")
+            if (v[1] > 2 || (v[1] == 2 && v[2] > 38)) print }')"
+          [[ -z "$over" ]] || { echo "::error::envy needs glibc newer than 2.38:"; echo "$over"; exit 1; }
+
           # Hash envy's own source tree and print the breakdown: a look at how the hasher
           # behaves per platform, not a check. Nothing here asserts a number, and no
           # --threads -- a runner's cores and disk are its own business. Correctness
