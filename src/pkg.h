@@ -4,10 +4,12 @@
 #include "pkg_cfg.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
+#include "platform.h"
 #include "product_value.h"
 #include "sol_util.h"
 #include "tree_hash.h"
 #include "tui.h"
+#include "util.h"
 
 #include <array>
 #include <atomic>
@@ -70,10 +72,18 @@ struct product_entry {
   std::vector<std::string> platforms;  // empty = inherit from package
 
   bool is_command() const;
+  // Whether its platforms and its package's both admit this host.
+  bool on_host(std::vector<std::string> const &pkg_platforms) const;
 };
 
 inline bool product_entry::is_command() const {
   return !std::holds_alternative<std::string>(value);
+}
+
+inline bool product_entry::on_host(std::vector<std::string> const &pkg_platforms) const {
+  return util_platform_matches(util_platform_intersect(platforms, pkg_platforms),
+                               platform::os_name(),
+                               platform::arch_name());
 }
 
 struct pkg {

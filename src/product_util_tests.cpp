@@ -11,6 +11,7 @@
 
 #include "doctest.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
@@ -872,6 +873,49 @@ TEST_CASE("product_util_find_program: a bare name skips its owners' bin dir") {
   CHECK(find("tool", { "Tool" }, both, "x", &bin) == "real");
   CHECK(find("tool.bat", { "tool" }, both, "x", &bin) == "bin");  // not the shim's name
 #endif
+}
+
+TEST_CASE("product_util_check_payload: each file pkg/ lacks, for host products only") {
+  std::filesystem::path const payload{ find_program_fixture() };  // bin/tool, real/
+  bool const windows{ platform::os_name() == "windows" };
+  auto p{ make_pkg("local.s@r0", pkg_type::CACHE_MANAGED) };
+  p->products["tool"] = path("bin/tool");
+  p->products["dir"] = path("real");
+  p->products["typo"] = path("bin/typo");
+  p->products["off"] = product_entry{ .value = std::string{ "bin/off" },
+                                      .script = false,
+                                      .platforms = { windows ? "linux" : "windows" } };
+  p->products["table"] = command({ "{{tool}}", "missing" });  // pkg/ only via {{tool}}
+  p->products["cmd"] = function_command();
+  std::string const fns{ [&] {  // '|' becomes the host's path-list separator
+    std::string out{ R"({ cmd = function(pkg_dir, pkg_state_dir) return {
+      "{{tool}}", "--x", pkg_dir, pkg_dir .. "real/tool", pkg_dir .. "/bin/tool",
+      pkg_dir .. "lib/*", pkg_dir .. "a.jar|b", pkg_state_dir .. "nope",
+      pkg_dir .. "gone.sh" } end })" };
+    std::ranges::replace(out, '|', windows ? ';' : ':');
+    return out;
+  }() };
+  give_functions(p.get(), fns.c_str());
+
+  CHECK_THROWS_WITH_AS(
+      product_util_check_payload(p.get(), payload, true, "proj", nullptr),
+      "local.s@r0: product 'cmd' runs <pkg>/gone.sh, which INSTALL did not produce\n"
+      "local.s@r0: product 'typo' names bin/typo, which INSTALL did not produce",
+      std::runtime_error);
+  p->products.erase("cmd");
+  p->products.erase("typo");
+  CHECK_NOTHROW(product_util_check_payload(p.get(), payload, true, "proj", nullptr));
+  CHECK_THROWS_WITH_AS(  // no payload: pkg/, empty, is no product's
+      product_util_check_payload(p.get(), payload, false, "proj", nullptr),
+      doctest::Contains("product 'dir' names real, which INSTALL did not produce"),
+      std::runtime_error);
+
+  CHECK(path("x").on_host({}));
+  CHECK_FALSE(p->products["off"].on_host({}));
+  CHECK_FALSE(product_entry{ .value = std::string{ "x" },
+                             .script = false,
+                             .platforms = { "linux" } }
+                  .on_host({ "windows" }));
 }
 
 }  // namespace envy

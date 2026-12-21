@@ -63,6 +63,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/tool", "")
 end
 """
 

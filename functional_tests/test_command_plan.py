@@ -42,21 +42,22 @@ class TestCommandPlan(_ProductRunBase):
         return "[[" + (f"& {call}" if WINDOWS else call) + "]]"
 
     def env_spec(self, identity: str, var: str, delay_until: Path | None = None,
-                 waits_for: Path | None = None) -> str:
-        """A cache-managed package providing nothing, whose ENV sets `var`; its INSTALL
-        marks `delay_until` and waits up to 20s for `waits_for`, recording whether it
-        came."""
-        body = ""
+                 waits_for: Path | None = None, product: str | None = None) -> str:
+        """A cache-managed package whose ENV sets `var`; its INSTALL marks `delay_until`
+        and waits up to 20s for `waits_for`, recording whether it came. `product` names
+        its file x."""
+        body = 'envy.write(install_dir .. "x", "") ' if product else ""
         if delay_until and waits_for:
             mine, other = self.lua_path(delay_until), self.lua_path(waits_for)
-            body = (f'local h = io.open("{mine}", "w") h:close() '
-                    "local t, saw = os.time(), false "
-                    "while os.time() - t < 20 do "
-                    f'local o = io.open("{other}") if o then o:close() saw = true break end '
-                    "end "
-                    f'local r = io.open("{mine}.saw", "w") r:write(tostring(saw)) r:close() ')
+            body += (f'local h = io.open("{mine}", "w") h:close() '
+                     "local t, saw = os.time(), false "
+                     "while os.time() - t < 20 do "
+                     f'local o = io.open("{other}") if o then o:close() saw = true break end '
+                     "end "
+                     f'local r = io.open("{mine}.saw", "w") r:write(tostring(saw)) r:close() ')
         return (f'IDENTITY = "{identity}"\nFETCH = function() end\n'
-                f"INSTALL = function(install_dir) {body}end\n"
+                + (f'PRODUCTS = {{ {product} = "x" }}\n' if product else "")
+                + f"INSTALL = function(install_dir) {body}end\n"
                 f'ENV = function() return {{ {var} = "set" }} end\n')
 
     # -- the program ----------------------------------------------------------
@@ -163,10 +164,8 @@ class TestCommandPlan(_ProductRunBase):
         a, b = self.tree / "a.started", self.tree / "b.started"
         proj = self.project(
             "par",
-            {"a.lua": self.env_spec("local.a@r1", "DEP_A", a, b).replace(
-                 "FETCH", 'PRODUCTS = { pa = "x" }\nFETCH'),
-             "b.lua": self.env_spec("local.b@r1", "DEP_B", b, a).replace(
-                 "FETCH", 'PRODUCTS = { pb = "x" }\nFETCH')},
+            {"a.lua": self.env_spec("local.a@r1", "DEP_A", a, b, product="pa"),
+             "b.lua": self.env_spec("local.b@r1", "DEP_B", b, a, product="pb")},
             ['{ spec = "local.a@r1", source = "a.lua" }',
              '{ spec = "local.b@r1", source = "b.lua" }'])
         self.commands(proj, f'both = {{ {self.dump_argv("P")}, "{{{{pa}}}}", "{{{{pb}}}}" }}')

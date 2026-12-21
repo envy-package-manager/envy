@@ -9,6 +9,7 @@
 #include "pkg_cfg.h"
 #include "pkg_env.h"
 #include "product_expand.h"
+#include "product_util.h"
 #include "shell.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -105,16 +106,14 @@ void run_programmatic_install(sol::protected_function install_func,
   }
 }
 
-// `pkg_written`: a phase of this run may have written pkg/ itself, so a populated one is
-// the payload. Otherwise anything there predates the run -- a depot import that died
-// partway once left a truncated tree -- and the staged tree replaces it, or nothing does.
+// Whether pkg/ now holds a payload. A populated pkg/ is it only if `pkg_written` (this
+// run wrote it); otherwise a non-empty stage replaces whatever predates the run.
 bool promote_stage_to_install(cache::scoped_entry_lock *lock, bool pkg_written) {
   auto const install_dir{ lock->install_dir() };
   auto const stage_dir{ lock->stage_dir() };
 
   if (pkg_written && directory_has_entries(install_dir)) {
-    tui::debug("install: install dir already populated — marking complete");
-    lock->mark_install_complete();
+    tui::debug("install: install dir already populated");
     return true;
   }
 
@@ -127,7 +126,6 @@ bool promote_stage_to_install(cache::scoped_entry_lock *lock, bool pkg_written) 
     }
     std::filesystem::create_directories(install_dir.parent_path());
     std::filesystem::rename(stage_dir, install_dir);
-    lock->mark_install_complete();
     return true;
   }
 
@@ -154,7 +152,7 @@ void run_install_phase(pkg *p, engine &eng) {
   sol::state_view lua_view{ *lua_acc };
   sol::object install_obj{ lua_view["INSTALL"] };
 
-  bool const marked_complete{ [&] {
+  bool const produced{ [&] {
     if (!install_obj.valid()) {  // pkg/'s writers: STAGE in place, or BUILD's install_dir
       return promote_stage_to_install(
           lock.get(),
@@ -182,10 +180,16 @@ void run_install_phase(pkg *p, engine &eng) {
       throw_runtime_error(
           { "INSTALL field must be nil, string, or function for ", p->cfg->identity });
     }
-    lock->mark_install_complete();
     return true;
   }() };
-  if (!marked_complete) { return; }
+  // Ahead of the no-payload return: a package that produced nothing fails every path.
+  product_util_check_payload(p,
+                             final_pkg_path,
+                             produced,
+                             lock->tmp_dir(),
+                             lua_view.lua_state());
+  if (!produced) { return; }
+  lock->mark_install_complete();
 
   sol::object exportable_obj{ lua_view["EXPORTABLE"] };
   bool const exportable{ exportable_obj.valid() &&

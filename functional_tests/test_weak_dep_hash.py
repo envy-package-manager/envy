@@ -60,6 +60,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/tool_a", "")
 end
 """,
         )
@@ -80,6 +81,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/tool_b", "")
 end
 """,
         )
@@ -127,6 +129,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/aaa", "")
 end
 """,
         )
@@ -147,6 +150,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/zzz", "")
 end
 """,
         )
@@ -499,7 +503,7 @@ PACKAGES = {{
 DEPENDENCIES = {{ {{ product = "tool" }} }}
 PRODUCTS = {{ mid_tool = "bin/mid" }}
 FETCH = {{ source = "{ARCHIVE_PATH}", sha256 = "{ARCHIVE_HASH}" }}
-INSTALL = function() end
+INSTALL = function(install_dir) envy.write(install_dir .. "bin/mid", "") end
 """,
         )
         self.write_spec(

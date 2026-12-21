@@ -770,7 +770,7 @@ class TestAnchoredExecutionEnvironment(_AnchorTestBase):
             'IDENTITY = "local.shellp@v1"\n'
             'PRODUCTS = { tool = "B-TOOL" }\n'
             "FETCH = function(fetch_dir, tmp_dir, options) end\n"
-            'INSTALL = "true"\n',
+            'INSTALL = "touch B-TOOL"\n',
             directory=self.tree,
         )
         b = self.tree / "b"

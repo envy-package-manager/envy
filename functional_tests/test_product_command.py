@@ -527,9 +527,9 @@ class TestProductCommand(EnvyTestCase):
             '{ product = "tool" }',
             '  local ok, err = pcall(envy.run, "{{tool}}")\n'
             '  out = ok and "allowed" or err')
-        tool = self.fn_tool(  # validation's call passes; the phase's is the second
+        tool = self.fn_tool(  # validation's and install's calls pass; the phase's fails
             '  calls = (calls or 0) + 1\n'
-            '  if calls > 1 then error("boom") end\n'
+            '  if calls > 2 then error("boom") end\n'
             '  return { "{{py}}" }')
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", tool),
                           ("local.consumer@v1", consumer))

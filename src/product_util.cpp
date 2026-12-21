@@ -171,6 +171,19 @@ bool fills(std::vector<product_placeholder> const &holes, std::string const &e) 
          holes[0].end == e.size();
 }
 
+// `e` with each hole replaced by `fill(hole)`.
+std::string fill_holes(std::string const &e,
+                       std::vector<product_placeholder> const &holes,
+                       function_ref<std::string(product_placeholder const &)> fill) {
+  std::string out;
+  std::size_t at{ 0 };
+  for (auto const &h : holes) {
+    out.append(e, at, h.begin - at).append(fill(h));
+    at = h.end;
+  }
+  return out.append(e, at);
+}
+
 [[noreturn]] void throw_embedded(std::string_view what,
                                  std::string const &name,
                                  std::string const &text) {
@@ -263,21 +276,18 @@ struct argv_builder {
             function_ref<pkg *(std::string const &name)> owner_of,
             std::string_view what,
             std::string const &from) {
-    std::string rendered;
-    std::size_t at{ 0 };
-    for (auto const &h : holes) {
-      rendered.append(e, at, h.begin - at);
-      at = h.end;
-      if (h.escape()) {
-        rendered += h.literal;
-        continue;
-      }
-      pkg *const q{ owner_of(h.name) };
-      if (entry_of(q, h.name).is_command()) { throw_embedded(what, h.name, e); }
-      rendered += leaf(q, h.name);
-    }
-    rendered.append(e, at);
-    push(std::move(rendered), what, from);
+    push(fill_holes(e,
+                    holes,
+                    [&](product_placeholder const &h) {
+                      if (h.escape()) { return h.literal; }
+                      pkg *const q{ owner_of(h.name) };
+                      if (entry_of(q, h.name).is_command()) {
+                        throw_embedded(what, h.name, e);
+                      }
+                      return leaf(q, h.name);
+                    }),
+         what,
+         from);
   }
 
   // A command's elements, asked of `argv_of` only once the walk is known to be needed.
@@ -671,6 +681,73 @@ std::vector<std::string> product_util_predict_function(
     std::filesystem::path const &state_root) {
   if (!provider) { throw_runtime_error({ "Product '", name, "' has no provider" }); }
   return call_command_fn(provider, name, kPredicted, state_root, nullptr);
+}
+
+void product_util_check_payload(pkg *p,
+                                std::filesystem::path const &pkg_dir,
+                                bool produced,
+                                std::filesystem::path const &state_root,
+                                lua_State *held) {
+  auto const here{ [&] {  // copy: no deps_mutex across Lua; sorted for stable errors
+    std::vector<std::pair<std::string, product_value>> out;
+    std::lock_guard const deps_lock(p->deps_mutex);
+    for (auto const &[name, entry] : p->products) {
+      if (entry.on_host(p->resolved_platforms)) { out.emplace_back(name, entry.value); }
+    }
+    util_sort(out, [](auto const &a, auto const &b) { return a.first < b.first; });
+    return out;
+  }() };
+
+  // A glob or a path list (`-cp lib/*`, `a.jar:b.jar`) is no one file to find.
+#ifdef _WIN32
+  constexpr char kNotOnePath[]{ "*?[;" };
+#else
+  constexpr char kNotOnePath[]{ "*?[:" };
+#endif
+  auto const pkg_path{ [&](pkg *) { return pkg_dir; } };
+  std::string const dir{ util_path_with_separator(pkg_dir) };  // as a command fn gets it
+  std::string errors;
+  // `utf8`, the path as consumers get it, must exist; `what` names it as the spec did.
+  auto const check{
+    [&](std::string const &name, std::string const &what, std::string const &utf8) {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      fs::file_status const st{ produced ? fs::status(util_path_from_utf8(utf8), ec)
+                                         : fs::file_status{ fs::file_type::not_found } };
+      if (fs::exists(st)) { return; }
+      errors += errors.empty() ? "" : "\n";
+      errors += p->cfg->identity + ": product '" + name + "' " + what +
+                (st.type() == fs::file_type::not_found
+                     ? std::string{ ", which INSTALL did not produce" }
+                     : ": " + ec.message());
+    }
+  };
+  // An argument as rendered, escapes decoded; nullopt when it names a product.
+  auto const rendered{ [](std::string const &arg) -> std::optional<std::string> {
+    auto const holes{ product_util_placeholders(arg) };
+    if (!std::ranges::all_of(holes, &product_placeholder::escape)) { return std::nullopt; }
+    return fill_holes(arg, holes, [](product_placeholder const &h) { return h.literal; });
+  } };
+  for (auto const &[name, value] : here) {
+    envy::visit(
+        match{ [&](std::string const &path) {
+                check(name, "names " + path, product_util_path_utf8(p, name, pkg_path));
+              },
+               [](std::vector<std::string> const &) {},  // pkg/ only via {{x}}
+               [&](product_command_fn) {
+                 for (auto const &arg :
+                      call_command_fn(p, name, pkg_path, state_root, held)) {
+                   auto const text{ rendered(arg) };
+                   if (!text || !text->starts_with(dir)) { continue; }
+                   std::string const rel{ text->substr(dir.size()) };
+                   if (rel.find_first_of(kNotOnePath) == std::string::npos) {
+                     check(name, "runs <pkg>/" + rel, *text);
+                   }
+                 }
+               } },
+        value);
+  }
+  if (!errors.empty()) { throw_runtime_error({ errors }); }
 }
 
 std::optional<std::string> product_util_find_program(
