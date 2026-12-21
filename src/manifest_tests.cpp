@@ -1222,7 +1222,8 @@ PACKAGES = {}
 TEST_CASE("parse_envy_meta reads past a removed deploy, which only its pin rejects") {
   // An older pin still reads deploy: throwing at parse would stop the re-exec to it.
   auto const meta{ envy::parse_envy_meta(
-      "-- @envy version \"1.2.3\"\n-- @envy deploy \"true\"\n", "/p/envy.lua") };
+      "-- @envy version \"1.2.3\"\n-- @envy deploy \"true\"\n",
+      "/p/envy.lua") };
   CHECK(meta.unknown == std::vector<std::string>{ "deploy" });
   CHECK_NOTHROW(meta.report_unknown("1.2.4"));
   CHECK_THROWS_WITH_AS(
