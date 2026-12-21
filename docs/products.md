@@ -28,17 +28,15 @@ the manifest entry's `platforms`). An OS covers its arches, so granularity may d
 script. `script = false`
 suppresses the deployed wrapper (see `docs/commands.md` for `install`).
 
-Install checks a cache-managed payload once, as INSTALL ends: each product the host's
-platforms admit must exist — a path product's value, and every argument a command function
-returns under `pkg_dir`. A missing one fails the install, the entry left incomplete:
+A fresh cache-managed payload is checked before `envy-complete`: each path product the
+host admits must exist exactly as named — on Windows with its extension (`envy.EXE_EXT`).
+Every miss is reported; the package fails, its entry incomplete. Cache hits and imports
+(depot `pkg/`, `envy import`) are trusted.
 
 ```
-error: local.s@r0: product 'tool' names bin/typo, which INSTALL did not produce
 error: local.s@r0: product 'cmd' runs <pkg>/typo.sh, which INSTALL did not produce
+local.s@r0: product 'tool' names bin/typo, which INSTALL did not produce
 ```
-
-Table commands name only other products, so carry nothing to check. Cache hits and depot
-imports are trusted.
 
 ## Commands
 
@@ -63,10 +61,13 @@ PRODUCTS = {
 - A function `command` gets `ENV`'s arguments — `pkg_dir` (separator-terminated; nil when
   user-managed), `pkg_state_dir` (the project's in a shell, scratch in a phase, none in a
   `DEFAULT_SHELL` function), a fresh copy of the options — and returns the list, held to a
-  table's rules. It runs at each use and each resolution (validation, listing, activation),
-  often before install, and once after it, to check its `pkg_dir` files: build strings from
-  its arguments; never read the payload. Its files stay private — no product name to collide with or list. Trim a directory that ends an
-  argument: PowerShell 5.1 cannot quote a trailing `\` beside a space.
+  table's rules. It runs at each use, each resolution (validation, listing, activation)
+  and the payload check — often before install: build strings from its arguments; never
+  read the payload. The check wants each argument under `pkg_dir` that is one path (no
+  `*?[` or path-list separator); a table command reaches the payload only through
+  `{{x}}`, checked as x. Its files stay private — no product name to collide with or
+  list. Trim a directory that ends an argument: PowerShell 5.1 cannot quote a trailing
+  `\` beside a space.
 - `{{name}}` is a product of the provider or its dependency closure; the registry admits
   one provider per name, so it names exactly one. A product dependency pins the name to
   its provider, which must declare it (a weak fallback may provide it transitively). In the graph but outside the closure is

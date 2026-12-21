@@ -117,7 +117,6 @@ FETCH = {{
         # Unrelated spec (not in tool_a's dependency closure)
         tool_d_spec = f"""IDENTITY = "local.tool_d@v1"
 PRODUCTS = {{ tool_d = "bin/tool_d" }}
-INSTALL = function(install_dir) envy.write(install_dir .. "bin/tool_d", "") end
 FETCH = {{
   source = "{archive_lua_path}",
   sha256 = "{self.archive_hash}"

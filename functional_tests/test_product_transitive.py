@@ -31,6 +31,25 @@ def create_test_archive(output_path: Path) -> str:
     return hashlib.sha256(archive_data).hexdigest()
 
 
+# Leaf node that actually provides the product
+SPEC_PROVIDER = """
+IDENTITY = "local.product_transitive_provider@v1"
+
+PRODUCTS = {{
+    tool = "bin/actual_tool"
+}}
+
+FETCH = {{
+    source = "{ARCHIVE_PATH}",
+    sha256 = "{ARCHIVE_HASH}",
+}}
+
+INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/actual_tool", "")
+end
+"""
+
+
 class TestProductTransitive(EnvyTestCase):
     """Test transitive product provision validation."""
 
@@ -66,25 +85,8 @@ class TestProductTransitive(EnvyTestCase):
 
     def test_transitive_provision_chain_success(self):
         """Weak dep fallback transitively provides via dependency chain (A→B→C, C provides)."""
-        # Leaf node that actually provides the product
-        provider_spec = """
-IDENTITY = "local.product_transitive_provider@v1"
-
-PRODUCTS = {{
-    tool = "bin/actual_tool"
-}}
-
-FETCH = {{
-    source = "{ARCHIVE_PATH}",
-    sha256 = "{ARCHIVE_HASH}",
-}}
-
-INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
-  envy.write(install_dir .. "bin/actual_tool", "")
-end
-"""
         provider_path = self.write_spec(
-            "product_transitive_provider.lua", provider_spec
+            "product_transitive_provider.lua", SPEC_PROVIDER
         )
 
         # Middle node that depends on the actual provider
@@ -238,25 +240,8 @@ PACKAGES = {{
 
     def test_fallback_transitively_provides_via_dependency(self):
         """Fallback with dependency that provides product should pass validation."""
-        # Leaf node that actually provides the product
-        provider_spec = """
-IDENTITY = "local.product_transitive_provider@v1"
-
-PRODUCTS = {{
-    tool = "bin/actual_tool"
-}}
-
-FETCH = {{
-    source = "{ARCHIVE_PATH}",
-    sha256 = "{ARCHIVE_HASH}",
-}}
-
-INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
-  envy.write(install_dir .. "bin/actual_tool", "")
-end
-"""
         provider_path = self.write_spec(
-            "product_transitive_provider.lua", provider_spec
+            "product_transitive_provider.lua", SPEC_PROVIDER
         )
 
         # Middle node that depends on the actual provider
@@ -334,25 +319,8 @@ PACKAGES = {{
 
     def test_transitive_provision_with_existing_provider(self):
         """When provider exists in manifest, weak dep should use it instead of fallback."""
-        # Leaf node that actually provides the product
-        provider_spec = """
-IDENTITY = "local.product_transitive_provider@v1"
-
-PRODUCTS = {{
-    tool = "bin/actual_tool"
-}}
-
-FETCH = {{
-    source = "{ARCHIVE_PATH}",
-    sha256 = "{ARCHIVE_HASH}",
-}}
-
-INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
-  envy.write(install_dir .. "bin/actual_tool", "")
-end
-"""
         provider_path = self.write_spec(
-            "product_transitive_provider.lua", provider_spec
+            "product_transitive_provider.lua", SPEC_PROVIDER
         )
 
         # Middle node that depends on the actual provider
@@ -435,25 +403,8 @@ PACKAGES = {{
 
     def test_deep_transitive_chain(self):
         """Verify transitive provision works through multiple levels."""
-        # Leaf node that actually provides the product
-        provider_spec = """
-IDENTITY = "local.product_transitive_provider@v1"
-
-PRODUCTS = {{
-    tool = "bin/actual_tool"
-}}
-
-FETCH = {{
-    source = "{ARCHIVE_PATH}",
-    sha256 = "{ARCHIVE_HASH}",
-}}
-
-INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
-  envy.write(install_dir .. "bin/actual_tool", "")
-end
-"""
         provider_path = self.write_spec(
-            "product_transitive_provider.lua", provider_spec
+            "product_transitive_provider.lua", SPEC_PROVIDER
         )
 
         # Create a 4-level chain: consumer -> mid1 -> mid2 -> provider

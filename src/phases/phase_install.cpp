@@ -106,10 +106,8 @@ void run_programmatic_install(sol::protected_function install_func,
   }
 }
 
-// `pkg_written`: a phase of this run may have written pkg/ itself, so a populated one is
-// the payload. Otherwise anything there predates the run -- a depot import that died
-// partway once left a truncated tree -- and the staged tree replaces it, or nothing does.
-// Whether pkg/ now holds a payload.
+// Whether pkg/ now holds a payload. A populated pkg/ is it only if `pkg_written` (this
+// run wrote it); otherwise a non-empty stage replaces whatever predates the run.
 bool promote_stage_to_install(cache::scoped_entry_lock *lock, bool pkg_written) {
   auto const install_dir{ lock->install_dir() };
   auto const stage_dir{ lock->stage_dir() };
@@ -184,7 +182,7 @@ void run_install_phase(pkg *p, engine &eng) {
     }
     return true;
   }() };
-  // Once, as the entry is made: a hit trusts it. No payload lacks every file it names.
+  // Ahead of the no-payload return, so a package that produced nothing fails its paths.
   product_util_check_payload(p, final_pkg_path, lock->tmp_dir(), lua_view.lua_state());
   if (!produced) { return; }
   lock->mark_install_complete();
