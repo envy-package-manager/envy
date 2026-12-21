@@ -169,9 +169,11 @@ std::vector<std::string> product_util_predict_function(
     std::filesystem::path const &state_root);
 
 // Throws naming each product of cache-managed `p` the host admits that `pkg_dir` lacks
-// (path values; command-function args under pkg_dir). `held`: p's Lua state, locked.
+// (path values; command-function args under pkg_dir) -- all, unless `produced`. `held`:
+// p's Lua state, locked.
 void product_util_check_payload(pkg *p,
                                 std::filesystem::path const &pkg_dir,
+                                bool produced,
                                 std::filesystem::path const &state_root,
                                 lua_State *held);
 

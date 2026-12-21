@@ -12,7 +12,7 @@ from .env import EnvyTestCase
 
 OTHER_OS = "linux" if test_config.HOST_PLATFORMS == "windows" else "windows"
 WRITES = """INSTALL = function(install_dir)
-  for _, f in ipairs({ "bin/tool", "share/run.sh", "include/x.h" }) do
+  for _, f in ipairs({ "bin/tool", "share/run.sh", "share/{{x}}.json", "include/x.h" }) do
     envy.write(install_dir .. f, "")
   end
 end
@@ -29,7 +29,8 @@ class TestProductPayload(EnvyTestCase):
         return self.install(test_config.write_spec_manifest(self.work, [("local.s@r0", spec)]))
 
     def test_present_products_install(self):
-        """Arguments outside pkg_dir, globs and path lists go unchecked; pkg_dir//x is x."""
+        """Arguments outside pkg_dir, globs and path lists go unchecked; pkg_dir//x is x;
+        an escape is checked as it renders."""
         run = self.install_spec(
             """{
   tool = "bin/tool",
@@ -38,7 +39,7 @@ class TestProductPayload(EnvyTestCase):
     local sep = envy.PLATFORM == "windows" and ";" or ":"
     return { "{{tool}}", "--flag", pkg_dir .. "share/run.sh", pkg_dir .. "/bin/tool",
              pkg_dir, pkg_dir .. "lib/*", pkg_dir .. "a.jar" .. sep .. pkg_dir .. "b.jar",
-             pkg_state_dir .. "nope" }
+             pkg_state_dir .. "nope", pkg_dir .. "share/{{{{x}}}}.json" }
   end },
 }"""
         )
@@ -72,9 +73,19 @@ class TestProductPayload(EnvyTestCase):
         self.assertFalse(self.pkg_complete("local.s@r0"))
 
     def test_no_payload_fails_its_path_products(self):
-        run = self.install_spec('{ tool = "bin/tool" }', install="")
+        """Even pkg/ itself: the lock's empty dir is no payload."""
+        run = self.install_spec('{ tool = "bin/tool", root = "." }', install="")
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn("local.s@r0: product 'tool' names bin/tool", run.stderr)
+        self.assertIn("local.s@r0: product 'root' names .", run.stderr)
+        self.assertFalse(self.pkg_complete("local.s@r0"))
+
+    def test_unreachable_product_fails_install(self):
+        """A lookup that fails for any reason, not only absence, fails the product."""
+        name = "x" * 300  # past every file system's component limit
+        run = self.install_spec(f'{{ long = "bin/{name}" }}')
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn(f"local.s@r0: product 'long' names bin/{name}", run.stderr)
         self.assertFalse(self.pkg_complete("local.s@r0"))
 
     def test_products_other_platforms_admit_are_unchecked(self):

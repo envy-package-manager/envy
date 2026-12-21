@@ -898,13 +898,17 @@ TEST_CASE("product_util_check_payload: each file pkg/ lacks, for host products o
   give_functions(p.get(), fns.c_str());
 
   CHECK_THROWS_WITH_AS(
-      product_util_check_payload(p.get(), payload, "proj", nullptr),
+      product_util_check_payload(p.get(), payload, true, "proj", nullptr),
       "local.s@r0: product 'cmd' runs <pkg>/gone.sh, which INSTALL did not produce\n"
       "local.s@r0: product 'typo' names bin/typo, which INSTALL did not produce",
       std::runtime_error);
   p->products.erase("cmd");
   p->products.erase("typo");
-  CHECK_NOTHROW(product_util_check_payload(p.get(), payload, "proj", nullptr));
+  CHECK_NOTHROW(product_util_check_payload(p.get(), payload, true, "proj", nullptr));
+  CHECK_THROWS_WITH_AS(  // no payload: pkg/, empty, is no product's
+      product_util_check_payload(p.get(), payload, false, "proj", nullptr),
+      doctest::Contains("product 'dir' names real, which INSTALL did not produce"),
+      std::runtime_error);
 
   CHECK(path("x").on_host({}));
   CHECK_FALSE(p->products["off"].on_host({}));
