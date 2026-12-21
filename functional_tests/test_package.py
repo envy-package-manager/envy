@@ -701,7 +701,8 @@ PACKAGES = {{
 FETCH = {{ source = "{archive_lua_path}",
           sha256 = "{self.archive_hash}" }}
 
-INSTALL = function(ctx)
+INSTALL = function(install_dir)
+  envy.write(install_dir .. "bin/tool", "")
 end
 
 PRODUCTS = {{ test_tool = "bin/tool" }}

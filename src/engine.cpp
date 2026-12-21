@@ -1523,11 +1523,7 @@ void engine::validate_product_commands() {
       if (!package->spec_fetch_completed) { continue; }  // half-loaded; each render checks
       std::lock_guard const deps_lock(package->deps_mutex);
       for (auto const &[name, entry] : package->products) {
-        if (entry.is_command() &&
-            util_platform_matches(
-                util_platform_intersect(entry.platforms, package->resolved_platforms),
-                platform::os_name(),
-                platform::arch_name())) {
+        if (entry.is_command() && entry.on_host(package->resolved_platforms)) {
           commands.emplace_back(package.get(), name);
         }
       }

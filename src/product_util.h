@@ -168,6 +168,13 @@ std::vector<std::string> product_util_predict_function(
     std::string const &name,
     std::filesystem::path const &state_root);
 
+// Throws naming every product of cache-managed `p` this host admits that `pkg_dir` lacks:
+// a path product's value, a command function's argument under pkg_dir. `held`: p's state.
+void product_util_check_payload(pkg *p,
+                                std::filesystem::path const &pkg_dir,
+                                std::filesystem::path const &state_root,
+                                lua_State *held);
+
 // Where `program` runs from, UTF-8 in and out: absolute as is; relative anchored at
 // `root`, the project root, where SETUP runs; bare, searched on `path_list` with relative
 // entries anchored at `base` (where it will run), past `bin_dir` when it names one of

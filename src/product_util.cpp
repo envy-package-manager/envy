@@ -673,6 +673,48 @@ std::vector<std::string> product_util_predict_function(
   return call_command_fn(provider, name, kPredicted, state_root, nullptr);
 }
 
+void product_util_check_payload(pkg *p,
+                                std::filesystem::path const &pkg_dir,
+                                std::filesystem::path const &state_root,
+                                lua_State *held) {
+  auto const here{ [&] {  // a copy: no lock across a command function; sorted errors
+    std::vector<std::pair<std::string, product_value>> out;
+    std::lock_guard const deps_lock(p->deps_mutex);
+    for (auto const &[name, entry] : p->products) {
+      if (entry.on_host(p->resolved_platforms)) { out.emplace_back(name, entry.value); }
+    }
+    util_sort(out, [](auto const &a, auto const &b) { return a.first < b.first; });
+    return out;
+  }() };
+
+  std::string errors;
+  auto const check{ [&](std::string const &name, char const *says, std::string_view rel) {
+    std::error_code ec;  // status, not exists: only absence counts
+    if (std::filesystem::status(pkg_dir / util_path_from_utf8(rel), ec).type() !=
+        std::filesystem::file_type::not_found) {
+      return;
+    }
+    errors += errors.empty() ? "" : "\n";
+    errors += p->cfg->identity + ": product '" + name + "' " + says + std::string{ rel } +
+              ", which INSTALL did not produce";
+  } };
+  std::string const dir{ util_path_with_separator(pkg_dir) };  // a function's pkg_dir
+  for (auto const &[name, value] : here) {
+    envy::visit(match{ [&](std::string const &path) { check(name, "names ", path); },
+                       [](std::vector<std::string> const &) {},  // only other products
+                       [&](product_command_fn) {
+                         auto const pkg_path{ [&](pkg *) { return pkg_dir; } };
+                         for (auto const &arg :
+                              call_command_fn(p, name, pkg_path, state_root, held)) {
+                           if (!arg.starts_with(dir)) { continue; }
+                           check(name, "runs <pkg>/", arg.substr(dir.size()));
+                         }
+                       } },
+                value);
+  }
+  if (!errors.empty()) { throw_runtime_error({ errors }); }
+}
+
 std::optional<std::string> product_util_find_program(
     std::string const &program,
     std::initializer_list<std::string_view> owners,

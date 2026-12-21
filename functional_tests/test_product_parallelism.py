@@ -71,6 +71,7 @@ class TestProductParallelism(EnvyTestCase):
 
         tool_c_spec = f"""IDENTITY = "local.tool_c@v1"
 PRODUCTS = {{ tool_c = "bin/tool_c" }}
+INSTALL = function(install_dir) envy.write(install_dir .. "bin/tool_c", "") end
 FETCH = {{
   source = "{archive_lua_path}",
   sha256 = "{self.archive_hash}"
@@ -81,6 +82,7 @@ FETCH = {{
 
         tool_b_spec = f"""IDENTITY = "local.tool_b@v1"
 PRODUCTS = {{ tool_b = "bin/tool_b" }}
+INSTALL = function(install_dir) envy.write(install_dir .. "bin/tool_b", "") end
 DEPENDENCIES = {{
   {{
     spec = "local.tool_c@v1",
@@ -97,6 +99,7 @@ FETCH = {{
 
         tool_a_spec = f"""IDENTITY = "local.tool_a@v1"
 PRODUCTS = {{ tool_a = "bin/tool_a" }}
+INSTALL = function(install_dir) envy.write(install_dir .. "bin/tool_a", "") end
 DEPENDENCIES = {{
   {{
     spec = "local.tool_b@v1",
@@ -114,6 +117,7 @@ FETCH = {{
         # Unrelated spec (not in tool_a's dependency closure)
         tool_d_spec = f"""IDENTITY = "local.tool_d@v1"
 PRODUCTS = {{ tool_d = "bin/tool_d" }}
+INSTALL = function(install_dir) envy.write(install_dir .. "bin/tool_d", "") end
 FETCH = {{
   source = "{archive_lua_path}",
   sha256 = "{self.archive_hash}"

@@ -80,6 +80,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/actual_tool", "")
 end
 """
         provider_path = self.write_spec(
@@ -251,6 +252,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/actual_tool", "")
 end
 """
         provider_path = self.write_spec(
@@ -346,6 +348,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/actual_tool", "")
 end
 """
         provider_path = self.write_spec(
@@ -446,6 +449,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/actual_tool", "")
 end
 """
         provider_path = self.write_spec(

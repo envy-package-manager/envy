@@ -41,7 +41,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
-  -- No real payload needed; just mark complete to populate pkg_path
+  envy.write(install_dir .. "bin/tool", "")
 end
 """
 
@@ -261,6 +261,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/other", "")
 end
 """
         self._write_spec("product_provider_b.lua", spec_provider_b)
@@ -338,6 +339,8 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/python", "")
+  envy.write(install_dir .. "bin/pip", "")
 end
 """
         self._write_spec("product_provider_function.lua", spec_provider_function)
@@ -438,7 +441,8 @@ FETCH = {{
   source = "{self.archive_path.as_posix()}",
   sha256 = "{self.archive_hash}",
 }}
-INSTALL = function(ctx)
+INSTALL = function(install_dir)
+  envy.write(install_dir .. "bin/tool_a", "")
 end
 """
         provider_a_path = self.specs_dir / "provider_a.lua"
@@ -452,7 +456,8 @@ FETCH = {{
   source = "{self.archive_path.as_posix()}",
   sha256 = "{self.archive_hash}",
 }}
-INSTALL = function(ctx)
+INSTALL = function(install_dir)
+  envy.write(install_dir .. "bin/other", "")
 end
 """
         provider_b_path = self.specs_dir / "provider_b.lua"
@@ -634,7 +639,8 @@ FETCH = {{
   source = "{self.archive_path.as_posix()}",
   sha256 = "{self.archive_hash}",
 }}
-INSTALL = function(ctx)
+INSTALL = function(install_dir)
+  envy.write(install_dir .. "bin/gcc", "")
 end
 """
         list_provider_path = self.specs_dir / "list_provider.lua"
@@ -756,7 +762,8 @@ PACKAGES = {{
 FETCH = {{ source = "{self.archive_path.as_posix()}",
           sha256 = "{self.archive_hash}" }}
 
-INSTALL = function(ctx)
+INSTALL = function(install_dir)
+  envy.write(install_dir .. "bin/query_tool", "")
 end
 
 PRODUCTS = {{ test_query_tool = "bin/query_tool" }}

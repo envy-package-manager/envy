@@ -304,6 +304,7 @@ class TestPhaseProducts(EnvyTestCase):
             "FETCH = function() end\n"
             "INSTALL = function(install_dir)\n"
             '  envy.json.write(install_dir .. "out.json", { envy.product("own") })\n'
+            '  envy.write(install_dir .. "own.txt", "")\n'
             "end\n"
             'PRODUCTS = { own = { value = "own.txt", script = false } }\n',
         )
@@ -588,6 +589,9 @@ class TestPhaseProducts(EnvyTestCase):
         """c's own `zown` lands at INSTALL; until then its BUILD finds the host's."""
         out = self.work / "own.json"
         c = self.consumer(f'BUILD = "zown {out.as_posix()} o"\n'
+                          'INSTALL = function(install_dir)\n'
+                          '  envy.write(install_dir .. "bin/zown", "")\n'
+                          'end\n'
                           'PRODUCTS = { zown = "bin/zown" }\n')
         m = self.manifest(("local.c@v1", c), deploy=True)
         r = self.install(m, env=self.host_tool("zown"), timeout=TIMEOUT)

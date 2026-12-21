@@ -137,6 +137,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/tool", "")
 end
 """
 
@@ -153,6 +154,8 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/tool", "")
+  envy.write(install_dir .. "lib/libfoo.so", "")
 end
 """
 
@@ -167,6 +170,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/aptutil", "")
 end
 """
 
@@ -181,6 +185,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/brewtool", "")
 end
 """
 
@@ -194,6 +199,7 @@ FETCH = {{
 }}
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.write(install_dir .. "bin/cross", "")
 end
 """
 
@@ -1575,6 +1581,7 @@ PACKAGES = {{
             "}\n"
             "\n"
             "INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)\n"
+            '  envy.write(install_dir .. "bin/darwindep", "")\n'
             "end\n"
         )
         dep_spec_path = self.specs_dir / "darwin_dep.lua"

@@ -161,12 +161,16 @@ class TestCommandPlan(_ProductRunBase):
 
     def test_the_products_a_command_names_install_in_parallel(self):
         a, b = self.tree / "a.started", self.tree / "b.started"
+
+        def providing(spec: str, product: str) -> str:  # `product` names x, INSTALL's
+            write = 'envy.write(install_dir .. "x", "") '
+            return (spec.replace("FETCH", f'PRODUCTS = {{ {product} = "x" }}\nFETCH')
+                    .replace("function(install_dir) ", f"function(install_dir) {write}"))
+
         proj = self.project(
             "par",
-            {"a.lua": self.env_spec("local.a@r1", "DEP_A", a, b).replace(
-                 "FETCH", 'PRODUCTS = { pa = "x" }\nFETCH'),
-             "b.lua": self.env_spec("local.b@r1", "DEP_B", b, a).replace(
-                 "FETCH", 'PRODUCTS = { pb = "x" }\nFETCH')},
+            {"a.lua": providing(self.env_spec("local.a@r1", "DEP_A", a, b), "pa"),
+             "b.lua": providing(self.env_spec("local.b@r1", "DEP_B", b, a), "pb")},
             ['{ spec = "local.a@r1", source = "a.lua" }',
              '{ spec = "local.b@r1", source = "b.lua" }'])
         self.commands(proj, f'both = {{ {self.dump_argv("P")}, "{{{{pa}}}}", "{{{{pb}}}}" }}')

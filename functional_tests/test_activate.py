@@ -204,7 +204,8 @@ class TestActivateBash(_ActivateBase):
         lazy = self.project(
             "lazy",
             {"z.lua": 'IDENTITY = "local.z@r0"\nFETCH = function() end\n'
-             'INSTALL = function() end\nPRODUCTS = { zed = "zed" }\nENV = { LAZY = "1" }\n'},
+             'INSTALL = function(d) envy.write(d .. "zed", "") end\n'
+             'PRODUCTS = { zed = "zed" }\nENV = { LAZY = "1" }\n'},
             ['  { spec = "local.z@r0", source = "z.lua" },'],
         )
         shim = f'"{lazy}/tools/envy" product zed >/dev/null\n_envy_hook\n'  # a product shim
@@ -384,7 +385,8 @@ class TestActivateBash(_ActivateBase):
         for name in ("cmake", "ninja"):
             (bundle / "specs" / f"{name}.lua").write_text(
                 f'IDENTITY = "envy.{name}@r0"\nFETCH = function() end\n'
-                f'INSTALL = function() end\nPRODUCTS = {{ {name} = "{name}" }}\n'
+                f'INSTALL = function(d) envy.write(d .. "{name}", "") end\n'
+                f'PRODUCTS = {{ {name} = "{name}" }}\n'
             )
         return f'bundle = {{ identity = "test.tools@v1", source = "{bundle}" }}'
 
@@ -407,7 +409,8 @@ class TestActivateBash(_ActivateBase):
         # brotli -> ninja -> cmake by product, listed so brotli retries before ninja resolves.
         def spec(name: str, deps: str, rest: str) -> str:
             return (f'IDENTITY = "local.{name}@r0"\nDEPENDENCIES = {{ {deps} }}\n'
-                    f'FETCH = function() end\nINSTALL = function() end\n{rest}\n')
+                    f'FETCH = function() end\n'
+                    f'INSTALL = function(d) envy.write(d .. "{name}", "") end\n{rest}\n')
 
         chain = self.project(
             "chain",
