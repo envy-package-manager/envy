@@ -697,35 +697,34 @@ void product_util_check_payload(pkg *p,
   std::string const dir{ util_path_with_separator(pkg_dir) };  // as a command fn gets it
   std::string errors;
   // `utf8`, the path as consumers get it, must exist; `what` names it as the spec did.
-  auto const check{ [&](std::string const &name,
-                        std::string const &what,
-                        std::string const &utf8) {
-    std::error_code ec;  // not exists(): an unreadable path isn't a missing one
-    if (std::filesystem::status(util_path_from_utf8(utf8), ec).type() ==
-        std::filesystem::file_type::not_found) {
-      errors += errors.empty() ? "" : "\n";
-      errors += p->cfg->identity + ": product '" + name + "' " + what +
-                ", which INSTALL did not produce";
+  auto const check{
+    [&](std::string const &name, std::string const &what, std::string const &utf8) {
+      std::error_code ec;  // not exists(): an unreadable path isn't a missing one
+      if (std::filesystem::status(util_path_from_utf8(utf8), ec).type() ==
+          std::filesystem::file_type::not_found) {
+        errors += errors.empty() ? "" : "\n";
+        errors += p->cfg->identity + ": product '" + name + "' " + what +
+                  ", which INSTALL did not produce";
+      }
     }
-  } };
+  };
   for (auto const &[name, value] : here) {
-    envy::visit(match{ [&](std::string const &path) {
-                        check(name,
-                              "names " + path,
-                              product_util_path_utf8(p, name, pkg_path));
-                      },
-                       [](std::vector<std::string> const &) {},  // pkg/ only via {{x}}
-                       [&](product_command_fn) {
-                         for (auto const &arg :
-                              call_command_fn(p, name, pkg_path, state_root, held)) {
-                           if (!arg.starts_with(dir)) { continue; }
-                           std::string const rel{ arg.substr(dir.size()) };
-                           if (rel.find_first_of(kNotOnePath) == std::string::npos) {
-                             check(name, "runs <pkg>/" + rel, arg);
-                           }
-                         }
-                       } },
-                value);
+    envy::visit(
+        match{ [&](std::string const &path) {
+                check(name, "names " + path, product_util_path_utf8(p, name, pkg_path));
+              },
+               [](std::vector<std::string> const &) {},  // pkg/ only via {{x}}
+               [&](product_command_fn) {
+                 for (auto const &arg :
+                      call_command_fn(p, name, pkg_path, state_root, held)) {
+                   if (!arg.starts_with(dir)) { continue; }
+                   std::string const rel{ arg.substr(dir.size()) };
+                   if (rel.find_first_of(kNotOnePath) == std::string::npos) {
+                     check(name, "runs <pkg>/" + rel, arg);
+                   }
+                 }
+               } },
+        value);
   }
   if (!errors.empty()) { throw_runtime_error({ errors }); }
 }
