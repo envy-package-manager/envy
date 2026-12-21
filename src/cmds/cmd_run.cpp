@@ -9,7 +9,6 @@
 
 #include "cli_parse.h"
 
-#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -75,47 +74,39 @@ cmd_run::cmd_run(cmd_run::cfg cfg, std::optional<fs::path> const &cli_cache_root
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_run::execute() {
-  if (cfg_.command.empty()) { throw_runtime_error({ "run: no command specified" }); }
+  auto &cmd{ cfg_.command };
+  bool const verbatim{ !cmd.empty() && cmd[0] == "--" };  // ends envy's options, no more
+  if (verbatim) { cmd.erase(cmd.begin()); }
+  if (cmd.empty()) { throw_runtime_error({ "run: no command specified" }); }
 
-  // Determine start_dir for manifest discovery and build the exec command.
-  // If `--` is present, the next arg is the script path used to anchor discovery.
-  fs::path start_dir;
-  std::vector<std::string> exec_command;
-
-  auto const sentinel{ std::find(cfg_.command.begin(), cfg_.command.end(), "--") };
-  if (sentinel != cfg_.command.end()) {
-    auto const sentinel_pos{ static_cast<size_t>(
-        std::distance(cfg_.command.begin(), sentinel)) };
-    if (sentinel_pos + 1 >= cfg_.command.size()) {
+  // `<interp> -- <script> args…` is what a `#!/usr/bin/env -S envy run <interp> --`
+  // shebang expands to: the script anchors discovery. Any other `--` is the program's.
+  bool const sentinel{ !verbatim && cmd.size() > 1 && cmd[1] == "--" };
+  fs::path const anchor{ [&] {
+    if (!sentinel) {
+      fs::path const first_arg{ fs::absolute(cmd[0]) };
+      return fs::is_regular_file(first_arg) ? first_arg.parent_path() : fs::current_path();
+    }
+    if (cmd.size() < 3) {
       throw_runtime_error({ "run: '--' must be followed by a script path" });
     }
-    auto const script_path{ fs::absolute(cfg_.command[sentinel_pos + 1]) };
+    fs::path const script_path{ fs::absolute(cmd[2]) };
     if (!fs::exists(script_path)) {
       throw_runtime_error({ "run: script not found: ", script_path });
     }
     if (!fs::is_regular_file(script_path)) {
       throw_runtime_error({ "run: script is not a regular file: ", script_path });
     }
-    start_dir = script_path.parent_path();
-    // Strip sentinel only; keep script path and everything else
-    exec_command.reserve(cfg_.command.size() - 1);
-    for (size_t i{ 0 }; i < cfg_.command.size(); ++i) {
-      if (i != sentinel_pos) { exec_command.push_back(std::move(cfg_.command[i])); }
-    }
-  } else if (fs::path const first_arg{ fs::absolute(cfg_.command[0]) };
-             fs::exists(first_arg) && fs::is_regular_file(first_arg)) {
-    // No sentinel; command[0] is an existing file — use its directory
-    start_dir = first_arg.parent_path();
-    exec_command = std::move(cfg_.command);
-  } else {
-    // No sentinel, command[0] not a file — use CWD
-    start_dir = fs::current_path();
-    exec_command = std::move(cfg_.command);
-  }
+    return script_path.parent_path();
+  }() };
+  if (sentinel) { cmd.erase(cmd.begin() + 1); }
+  std::vector<std::string> exec_command{ std::move(cmd) };
 
   // --project outranks both inferences above: the caller named the project outright, so
   // there is nothing left to guess from a script path or the CWD.
-  if (cfg_.project_dir) { start_dir = manifest::discovery_start_dir(cfg_.project_dir); }
+  fs::path const start_dir{ cfg_.project_dir
+                                ? manifest::discovery_start_dir(cfg_.project_dir)
+                                : anchor };
 
   // --activate: what `envy activate` would load; an env already this project's current
   // activation passes through as the caller has it. main execs once the tui is down.

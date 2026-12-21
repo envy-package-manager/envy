@@ -50,7 +50,7 @@ Because those scripts resolve their project by walking up from the bin dir, `ins
 
 `@envy root "false"` opts out of that check: it *declares* that the walk continues past this manifest, so its bin dir resolving the enclosing project is the design. Nothing deployed into a bin dir names its own tree — no absolute paths, no project-root stamp — so a superproject checkout can restamp a nested submodule's committed bin dir in place, byte-for-byte identically to a standalone clone. `--subproject` is what targets it (nearest manifest, `@envy root` ignored).
 
-`envy run` also infers the anchor from the script it is given (`--` sentinel, or a first argument that names an existing file); `--project` outranks both.
+`envy run` also infers the anchor from the script it is given—`envy run <interp> -- <script>`, what a `#!/usr/bin/env -S envy run <interp> --` shebang expands to, or a first argument that names an existing file; `--project` outranks both. Only a `--` right after the program is that sentinel: a leading `--` ends envy's options and runs the rest verbatim (`envy run -- cargo --version`), and any later `--` is the program's (`envy run cargo test -- --nocapture`).
 
 ### Bootstrap boundary
 

@@ -210,6 +210,73 @@ class TestRunSentinelPosix(_RunTestBase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("script not found", result.stderr)
 
+    def test_later_double_dash_belongs_to_the_program(self) -> None:
+        """#456: any `--` anywhere was the sentinel; `b` was taken for a script."""
+        result = self._run_envy(["run", "echo", "a", "--", "b"], cwd=self._project)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("a -- b", result.stdout.strip())
+
+    def test_activate_later_double_dash_belongs_to_the_program(self) -> None:
+        """`cargo test -- --nocapture` shape."""
+        result = self._run_envy(
+            ["run", "--activate", "echo", "test", "--", "--nocapture"], cwd=self._project
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("test -- --nocapture", result.stdout.strip())
+
+    def test_leading_double_dash_ends_envy_options(self) -> None:
+        result = self._run_envy(["run", "--activate", "--", "echo", "hi"], cwd=self._project)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("hi", result.stdout.strip())
+
+    def test_leading_double_dash_runs_the_rest_verbatim(self) -> None:
+        """No sentinel after it: `-- b` reaches echo though `b` names no script."""
+        result = self._run_envy(["run", "--", "echo", "--", "b"], cwd=self._project)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("-- b", result.stdout.strip())
+
+    def test_leading_double_dash_script_anchors_and_keeps_its_double_dash(self) -> None:
+        script = self._make_script(
+            self._project / "gen.sh", 'echo "$ENVY_PROJECT_ROOT:$*"'
+        )
+        result = self._run_envy(
+            ["run", "--", str(script), "--", "--out", "x"], cwd=self._outside
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(f"{self._project}:-- --out x", result.stdout.strip())
+
+    def test_sentinel_script_keeps_its_own_double_dash(self) -> None:
+        script = self._make_script(
+            self._project / "args.sh", 'echo "$ENVY_PROJECT_ROOT:$*"'
+        )
+        result = self._run_envy(
+            ["run", "sh", "--", str(script), "a", "--", "b"], cwd=self._outside
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(f"{self._project}:a -- b", result.stdout.strip())
+
+    def test_lone_double_dash_is_no_command(self) -> None:
+        result = self._run_envy(["run", "--"], cwd=self._project)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("no command specified", result.stderr)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows-specific tests")
+class TestRunDoubleDashWindows(_RunTestBase):
+    """#456 through cmd.exe: only `--` right after the program is envy's."""
+
+    def test_later_double_dash_belongs_to_the_program(self) -> None:
+        result = self._run_envy(["run", "cmd", "/c", "echo", "a", "--", "b"],
+                                cwd=self._project)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("a -- b", result.stdout.strip())
+
+    def test_leading_double_dash_ends_envy_options(self) -> None:
+        result = self._run_envy(["run", "--", "cmd", "/c", "echo", "hi"],
+                                cwd=self._project)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("hi", result.stdout.strip())
+
 
 class _DeepBinTestBase(_RunTestBase):
     """A project whose bin dir sits four levels under the manifest."""
