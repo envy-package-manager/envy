@@ -390,9 +390,11 @@ IDENTITY = ""
 ---wipe-and-recopy repair.
 ---@alias envy.vendor_spec boolean|string|{ path?: string, auto_sync?: boolean }
 
----The fallback under `weak = {...}`: a complete strong declaration. It inherits the
----weak entry's needed_by and may not restate it.
----@alias envy.weak_fallback { spec: string, source: string, options?: table, product?: string, sha256?: string, ref?: string }
+---The fallback under `weak = {...}`: a complete strong declaration, or a sibling spec of
+---this spec's own bundle. It inherits the weak entry's needed_by and may not restate it.
+---@alias envy.weak_fallback
+---| { spec: string, source: string, options?: table, product?: string, sha256?: string, ref?: string }
+---| { spec: string, bundle: true, options?: table }
 
 ---Spec dependencies array. Every key an entry may carry is listed: an unknown one is
 ---an error, not an inert field.
@@ -400,7 +402,7 @@ IDENTITY = ""
 ---| { spec: string, source?: string|envy.source_table, options?: table, needed_by?: envy.needed_by, product?: string, weak?: envy.weak_fallback, setup?: string[], sha256?: string, ref?: string }
 ---| { product: string, weak?: envy.weak_fallback, options?: table, needed_by?: envy.needed_by }
 ---| { bundle: string|envy.bundle_decl, source: string|envy.source_table, needed_by?: envy.needed_by, sha256?: string, ref?: string }
----| { spec: string, bundle: string|envy.bundle_decl, options?: table, needed_by?: envy.needed_by, product?: string, setup?: string[] }
+---| { spec: string, bundle: true|string|envy.bundle_decl, options?: table, needed_by?: envy.needed_by, product?: string, setup?: string[] }
 ---@type envy.dependency[]
 DEPENDENCIES = {}
 

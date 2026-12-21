@@ -1180,6 +1180,43 @@ TEST_CASE("pkg_cfg::parse rejects setup and platforms on a weak fallback") {
       std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse hands only a weak fallback naming a bundle to the hook") {
+  sol::state lua;
+  auto const bundled{ lua_eval(
+      "result = { product = 'node', weak = { spec = 'test.node@r0', bundle = true } }",
+      lua) };
+  auto const sourced{ lua_eval(
+      "result = { product = 'node', weak = { spec = 'test.node@r0', source = '/n.lua' } }",
+      lua) };
+  auto *const hooked{ envy::pkg_cfg::parse(sol::object{ sourced.as<sol::table>()["weak"] },
+                                           fs::path("/fake"),
+                                           envy::pkg_entry_shape::WEAK_FALLBACK) };
+
+  int calls{ 0 };
+  auto const hook{ [&](sol::table const &weak) {
+    ++calls;
+    CHECK(weak["spec"].get<std::string>() == "test.node@r0");
+    return hooked;
+  } };
+
+  CHECK(envy::pkg_cfg::parse(bundled,
+                             fs::path("/fake"),
+                             envy::pkg_entry_shape::DEPENDENCY,
+                             hook)
+            ->weak == hooked);
+  CHECK(envy::pkg_cfg::parse(sourced,
+                             fs::path("/fake"),
+                             envy::pkg_entry_shape::DEPENDENCY,
+                             hook)
+            ->weak != hooked);
+  CHECK(calls == 1);
+
+  CHECK_THROWS_WITH_AS(  // no hook: nothing here can resolve a bundle
+      envy::pkg_cfg::parse(bundled, fs::path("/fake"), envy::pkg_entry_shape::DEPENDENCY),
+      doctest::Contains("weak fallback: unknown key 'bundle'"),
+      std::runtime_error);
+}
+
 TEST_CASE("parse_fetch_dependency rejects an unknown key") {
   sol::state lua;
   auto lua_val{ lua_eval(

@@ -71,7 +71,8 @@ PACKAGES = envy.PLATFORM == "darwin" and envy.extend(common, darwin_packages)
   bundles too: `darwin`, `linux` or `windows`, optionally `-x86_64`/`-arm64`; anything
   else (`posix`, `all`, `macos`) fails the load
 - `setup` — names of the spec's `SETUP` pairs to run on this host (never hashed)
-- `bundle` — a `BUNDLES` alias or an inline declaration; excludes `source`
+- `bundle` — a `BUNDLES` alias or an inline declaration; excludes `source`. In a bundled
+  spec's `DEPENDENCIES`, `true` names its own bundle (`docs/bundles.md`)
 - `product` — treat this entry as the provider of a named product (`docs/products.md`)
 - `needed_by` — the phase of the *dependent* an edge blocks; meaningful on a spec's
   `DEPENDENCIES` entries, where the dependent exists
