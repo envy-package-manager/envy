@@ -146,7 +146,6 @@ class _ProductRunBase(EnvyTestCase):
             (root / file_name).write_text(content, encoding="utf-8")
         (root / "envy.lua").write_text(
             f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
-            '-- @envy deploy "true"\n'
             f'-- @envy version "{PINNED_VERSION}"\n'
             "PACKAGES = {\n" + "".join(f"  {p},\n" for p in packages) + "}\n",
             encoding="utf-8",

@@ -98,7 +98,7 @@ class TestProductPlatforms(EnvyTestCase):
 
         manifest = self.test_dir / "envy.lua"
         manifest.write_text(
-            make_manifest("PACKAGES = {\n" + "\n".join(entries) + "\n}\n", deploy=True),
+            make_manifest("PACKAGES = {\n" + "\n".join(entries) + "\n}\n"),
             encoding="utf-8",
         )
         test_config.set_manifest_platforms(manifest, "all")

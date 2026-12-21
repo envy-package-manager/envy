@@ -369,9 +369,6 @@ HOST_PLATFORMS = "windows" if sys.platform == "win32" else "posix"
 # Required manifest header: install refuses to stamp a bin dir without '@envy platforms'.
 MANIFEST_HEADER = f'-- @envy bin "envy-bin"\n-- @envy platforms "{HOST_PLATFORMS}"\n'
 
-# Manifest header with product scripts deployed into the bin dir
-MANIFEST_HEADER_DEPLOY = MANIFEST_HEADER + '-- @envy deploy "true"\n'
-
 
 def set_manifest_platforms(manifest: Path, platforms: str) -> None:
     """Replace the manifest's single '@envy platforms' line with `platforms`."""
@@ -382,18 +379,9 @@ def set_manifest_platforms(manifest: Path, platforms: str) -> None:
     manifest.write_text("".join(lines), encoding="utf-8")
 
 
-def make_manifest(packages_content: str, deploy: bool = False) -> str:
-    """Create a manifest string with required headers.
-
-    Args:
-        packages_content: The PACKAGES table content (should start with 'PACKAGES = {')
-        deploy: If True, include deploy directive for product script creation
-
-    Returns:
-        Complete manifest string with required bin directive.
-    """
-    header = MANIFEST_HEADER_DEPLOY if deploy else MANIFEST_HEADER
-    return header + packages_content
+def make_manifest(packages_content: str) -> str:
+    """MANIFEST_HEADER, then `packages_content` (which should start 'PACKAGES = {')."""
+    return MANIFEST_HEADER + packages_content
 
 
 def spec_entry(identity, source, setup=None, options=None, needed_by=None) -> str:
@@ -412,7 +400,7 @@ def spec_entry(identity, source, setup=None, options=None, needed_by=None) -> st
     return "  { " + ", ".join(fields) + " },"
 
 
-def write_spec_manifest(manifest_dir, entries, deploy: bool = False) -> Path:
+def write_spec_manifest(manifest_dir, entries) -> Path:
     """Write an envy.lua pulling in local spec files; returns its path.
 
     Each entry is either a rendered string from spec_entry() or an
@@ -423,7 +411,7 @@ def write_spec_manifest(manifest_dir, entries, deploy: bool = False) -> Path:
     lines = [e if isinstance(e, str) else spec_entry(*e) for e in entries]
     body = "PACKAGES = {\n" + "\n".join(lines) + "\n}\n"
     path = Path(manifest_dir) / "envy.lua"
-    path.write_text(make_manifest(body, deploy=deploy), encoding="utf-8")
+    path.write_text(make_manifest(body), encoding="utf-8")
     return path
 
 

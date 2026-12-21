@@ -62,12 +62,12 @@ class TestPhaseProducts(EnvyTestCase):
         )
 
     def manifest(self, *specs: tuple[str, Path], setup: list[str] | None = None,
-                 header: str = "", deploy: bool = False) -> Path:
+                 header: str = "") -> Path:
         entries = [("local.py@v1", self.py_spec), ("local.tool@v1", self.tool_spec)]
         lines = [test_config.spec_entry(*e) for e in entries]
         for identity, path in specs:
             lines.append(test_config.spec_entry(identity, path, setup=setup))
-        m = test_config.write_spec_manifest(self.work, lines, deploy=deploy)
+        m = test_config.write_spec_manifest(self.work, lines)
         if header:
             m.write_text(m.read_text(encoding="utf-8") + header, encoding="utf-8")
         return m
@@ -497,25 +497,25 @@ class TestPhaseProducts(EnvyTestCase):
 
     def test_bare_command_product_runs_from_the_bin_dir(self):
         c = self.consumer('BUILD = "rec out.json a b"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["a", "b"], self.recorded(m))
 
     def test_a_phase_runs_the_product_a_command_overrides(self):
         """COMMANDS is the project's: a phase's bare `rec` is still the product."""
         c = self.consumer('BUILD = "rec out.json a b"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True,
+        m = self.manifest(("local.c@v1", c),
                           header='COMMANDS = { rec = { "{{py}}", "-c", "raise SystemExit(9)" } }\n')
         self.assertEqual(["a", "b"], self.recorded(m))
 
     def test_a_phase_asking_for_a_command_fails(self):
         c = self.consumer('BUILD = "envy bin --command rec out.json"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True,
+        m = self.manifest(("local.c@v1", c),
                           header='COMMANDS = { rec = { "{{py}}", "-c", "pass" } }\n')
         self.fails(m, "a phase runs products, never COMMANDS")
 
     def test_a_phase_asking_for_a_product_runs_it(self):
         c = self.consumer('BUILD = "envy bin --product rec out.json a b"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True,
+        m = self.manifest(("local.c@v1", c),
                           header='COMMANDS = { rec = { "{{py}}", "-c", "raise SystemExit(9)" } }\n')
         self.assertEqual(["a", "b"], self.recorded(m))
 
@@ -524,8 +524,7 @@ class TestPhaseProducts(EnvyTestCase):
         project's, which is no dependency of c's."""
         out = self.work / "zz.json"
         c = self.consumer(f'BUILD = "envy bin --product zz {out.as_posix()} h"\n')
-        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
-                          deploy=True)
+        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
         self.assertNotEqual(0, r.returncode, r.stderr)
         self.assertIn("bin: the build phase of local.c@v1 may not run product 'zz'",
@@ -536,7 +535,7 @@ class TestPhaseProducts(EnvyTestCase):
         out = self.work / "own.json"
         c = self.consumer(f'BUILD = "envy bin --product zown {out.as_posix()} o"\n'
                           'PRODUCTS = { zown = "bin/zown" }\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zown"), timeout=TIMEOUT)
         self.assertNotEqual(0, r.returncode, r.stderr)
         self.assertIn("may not run product 'zown'", r.stderr)
@@ -545,14 +544,14 @@ class TestPhaseProducts(EnvyTestCase):
     def test_package_stamps_the_scripts_its_phases_run(self):
         """No install ever ran: `package` stamps the bin dir before c's BUILD needs `rec`."""
         c = self.consumer('BUILD = "rec out.json a b"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["a", "b"], self.read(m, "out.json"))
         self.assertTrue((self.work / "envy-bin" / ("rec.exe" if WINDOWS else "rec")).exists())
 
     def test_product_run_stamps_the_scripts_its_phases_run(self):
         c = self.consumer('BUILD = "rec out.json r"\n'
                           'PRODUCTS = { show = { command = { "{{py}}", "-c", "print(42)" } } }\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         r = self.run_envy("bin", "show", "--manifest", m, timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("42", r.stdout.strip())
@@ -571,7 +570,7 @@ class TestPhaseProducts(EnvyTestCase):
             "open(sys.argv[1], 'w'))\" } } }\n",
         )
         c = self.consumer('BUILD = "envrec out.json"\n', deps='{ product = "envrec" }')
-        m = self.manifest(("local.envtool@v1", envtool), ("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.envtool@v1", envtool), ("local.c@v1", c))
         [state] = self.recorded(m)
         self.assertTrue(Path(state).is_relative_to(self.cache_root), state)
 
@@ -579,8 +578,7 @@ class TestPhaseProducts(EnvyTestCase):
         """As if the script weren't there: the project's `zz` is no dependency of c's."""
         out = self.work / "zz.json"
         c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n')
-        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c),
-                          deploy=True)
+        m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["h"], json.loads(out.read_text("utf-8")))
@@ -593,10 +591,20 @@ class TestPhaseProducts(EnvyTestCase):
                           '  envy.write(install_dir .. "bin/zown", "")\n'
                           'end\n'
                           'PRODUCTS = { zown = "bin/zown" }\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zown"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["o"], json.loads(out.read_text("utf-8")))
+
+    def test_a_variant_manifest_alone_leaves_bare_names_to_the_host(self):
+        """No envy.lua for the scripts' launcher to find: their bin dir would only fail, so
+        a lone `--manifest ci.lua` leaves its phases' bare names to the host's PATH."""
+        out = self.work / "ci.json"
+        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n')
+        ci = self.manifest(("local.c@v1", c)).rename(self.work / "ci.lua")
+        r = self.install(ci, env=self.host_tool("rec"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["v"], json.loads(out.read_text("utf-8")))
 
     def test_bare_name_resolves_the_graph_its_build_did(self):
         """`install local.a@v1` leaves local.b@v1 out, so `tag` is the weak fallback's; a
@@ -618,7 +626,7 @@ class TestPhaseProducts(EnvyTestCase):
             f'  envy.run("tag {bare.as_posix()}")\n'
             "end\n",
         )
-        m = self.manifest(("local.b@v1", b), ("local.a@v1", a), deploy=True)
+        m = self.manifest(("local.b@v1", b), ("local.a@v1", a))
         r = self.install(m, "local.a@v1", timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["fb"], json.loads(braces.read_text("utf-8")))
@@ -628,7 +636,7 @@ class TestPhaseProducts(EnvyTestCase):
         """No nested install: the package is mid-build, holding its own lock."""
         c = self.consumer('BUILD = "own out.json k"\n'
                           'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["k"], self.recorded(m))
 
     def test_bare_program_resolves_on_the_callers_path(self):
@@ -647,7 +655,7 @@ class TestPhaseProducts(EnvyTestCase):
             deps='{ product = "zrec" }',
         )
         m = self.manifest(("local.bare@v1", self.user_spec("bare", '{ zrec = "zrec" }')),
-                          ("local.c@v1", c), deploy=True)
+                          ("local.c@v1", c))
         self.assertEqual(["p"], self.recorded(m))
 
     # -- bare names through a third-party script ---------------------------
@@ -671,7 +679,7 @@ class TestPhaseProducts(EnvyTestCase):
         build = self.script("build", 'rec "$1" s\necho after > "$2"\n',
                             'call rec %1 s\n>"%~2" echo after\n')
         c = self.consumer(f'BUILD = "{build.as_posix()} out.json after.txt"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["s"], self.recorded(m))
         after = self.pkg_dir(m, "local.c@v1") / "after.txt"
         self.assertEqual("after", after.read_text().strip())
@@ -682,13 +690,13 @@ class TestPhaseProducts(EnvyTestCase):
         build.write_text("import subprocess, sys\n"
                          "subprocess.run(['rec', sys.argv[1], 'py'], check=True)\n")
         c = self.consumer(f'BUILD = "{PY.as_posix()} {build.as_posix()} out.json"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["py"], self.recorded(m))
 
     def test_envy_run_of_a_script_runs_a_bare_product(self):
         build = self.script("build", 'rec "$1" r\n', "call rec %1 r\n")
         c = self.consumer(f'BUILD = function() envy.run("{build.as_posix()} out.json") end\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["r"], self.recorded(m))
 
     def test_a_product_runs_another_by_bare_name(self):
@@ -696,8 +704,7 @@ class TestPhaseProducts(EnvyTestCase):
         build = self.script("build", 'outer "$1" deep\n', "call outer %1 deep\n")
         c = self.consumer(f'BUILD = "{build.as_posix()} out.json"\n',
                           deps='{ product = "rec" }, { product = "outer" }')
-        m = self.manifest(("local.outer@v1", self.outer_spec()), ("local.c@v1", c),
-                          deploy=True)
+        m = self.manifest(("local.outer@v1", self.outer_spec()), ("local.c@v1", c))
         self.assertEqual(["outer-saw", "deep"], self.recorded(m))
 
     def test_a_script_runs_its_packages_own_product(self):
@@ -705,7 +712,7 @@ class TestPhaseProducts(EnvyTestCase):
         build = self.script("build", 'own "$1" mine\n', "call own %1 mine\n")
         c = self.consumer(f'BUILD = "{build.as_posix()} out.json"\n'
                           'PRODUCTS = { own = { command = { "{{py}}", "{{rec.py}}" } } }\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["mine"], self.recorded(m))
 
     def test_parallel_builds_run_shared_products_through_scripts(self):
@@ -719,7 +726,7 @@ class TestPhaseProducts(EnvyTestCase):
             'DEPENDENCIES = { { product = "rec" }, { product = "outer" } }\n'
             f'FETCH = function() end\nBUILD = "{build.as_posix()} a.json b.json"\n'))
             for n in names]
-        m = self.manifest(*specs, deploy=True)
+        m = self.manifest(*specs)
         self.install_ok(m)
         for n in names:
             self.assertEqual(["a"], self.read(m, "a.json", f"local.{n}@v1"))
@@ -751,8 +758,7 @@ class TestPhaseProducts(EnvyTestCase):
             "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
         )
         c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n")
-        self.install_ok(self.manifest(("local.parent@v1", parent), ("local.c@v1", c),
-                                      deploy=True))
+        self.install_ok(self.manifest(("local.parent@v1", parent), ("local.c@v1", c)))
         bin_dir = os.path.realpath(self.work / "envy-bin")
         path, phase = self.probed(seen)
         self.assertNotIn(bin_dir, path)
@@ -793,7 +799,7 @@ class TestPhaseProducts(EnvyTestCase):
                  test_config.spec_entry("local.tool@v1", self.tool_spec),
                  test_config.spec_entry("local.parent@v1", parent),
                  test_config.spec_entry("local.u@v1", u, setup=["main"])]
-        m = test_config.write_spec_manifest(self.work, lines, deploy=True)
+        m = test_config.write_spec_manifest(self.work, lines)
         self.install_ok(m)
         bin_dir = os.path.realpath(self.work / "envy-bin")
         for out in (seen_fetch, seen_pair):
@@ -804,7 +810,7 @@ class TestPhaseProducts(EnvyTestCase):
 
     def test_manifest_flag_names_another_project(self):
         """`--manifest` names another project, whose tool runs instead; its own phases see
-        none of this one's ENVY_PHASE."""
+        their own ENVY_PHASE, none of this one's."""
         seen = self.work / "other.json"
         oth = self.write_spec(
             "oth.lua",
@@ -816,9 +822,10 @@ class TestPhaseProducts(EnvyTestCase):
                                                 [("local.oth@v1", oth)])
         c = self.consumer(f'BUILD = "envy bin oz --manifest {other.as_posix()} '
                           f'-- {self.rec_py.as_posix()} out.json m"\n')
-        m = self.manifest(("local.c@v1", c), deploy=True)
+        m = self.manifest(("local.c@v1", c))
         self.assertEqual(["m"], self.recorded(m))
-        self.assertIsNone(self.probed(seen)[1])
+        phase = json.loads(self.probed(seen)[1])
+        self.assertTrue(os.path.samefile(other, phase["manifest"]), phase)
 
     def test_path_outside_the_safe_set_is_refused(self):
         self.cache_root = self.make_temp_dir("cache") / "with space"

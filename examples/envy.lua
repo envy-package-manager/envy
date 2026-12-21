@@ -2,7 +2,7 @@
 -- @envy version "0.0.17"
 -- @envy bin "bin"
 -- @envy platforms "all"
--- @envy deploy "true"
+-- @envy deploy "true"   -- the pinned 0.0.17 stamps scripts only under this; drop on re-pin
 -- @envy root "true"
 
 BUNDLES = {

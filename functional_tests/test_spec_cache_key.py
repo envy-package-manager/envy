@@ -238,7 +238,7 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
         (root / "sub").mkdir(parents=True, exist_ok=True)
         sub = root / "sub" / "envy.lua"
         sub.write_text(
-            '-- @envy bin "sub-bin"\n-- @envy root "false"\n' + self.body(source),
+            '-- @envy bin "sub-bin"\n-- @envy platforms "all"\n-- @envy root "false"\n' + self.body(source),
             encoding="utf-8",
         )
         top = self.write_manifest(

@@ -143,11 +143,9 @@ class PlatformFilterBase(EnvyTestCase):
         path.write_text(spec_content, encoding="utf-8")
         return path.as_posix()
 
-    def create_manifest(self, content: str, deploy: bool = False) -> Path:
+    def create_manifest(self, content: str) -> Path:
         manifest_path = self.test_dir / "envy.lua"
-        manifest_path.write_text(
-            make_manifest(content, deploy=deploy), encoding="utf-8"
-        )
+        manifest_path.write_text(make_manifest(content), encoding="utf-8")
         return manifest_path
 
     def run_cmd(
@@ -346,12 +344,12 @@ PACKAGES = {{
 
 
 # =========================================================================
-# install with deployment on: bulk platform filtering
+# install: non-host packages resolve for their scripts
 # =========================================================================
 
 
-class TestDeployOnInstallPlatformFilter(PlatformFilterBase):
-    """With deployment on, install resolves non-host packages for scripts, never installs them."""
+class TestInstallResolvesNonHostPackages(PlatformFilterBase):
+    """Install resolves non-host packages for their scripts, never installs them."""
 
     def test_non_host_package_skipped(self):
         """Non-host package: install succeeds, nothing installed."""
@@ -363,7 +361,6 @@ PACKAGES = {{
        platforms = {{ "{_non_host_platform()}" }} }},
 }}
 """,
-            deploy=True,
         )
         result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -389,7 +386,6 @@ PACKAGES = {{
        platforms = {{ "{_non_host_platform()}" }} }},
 }}
 """,
-            deploy=True,
         )
         result = self.run_cmd("install", manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -465,7 +461,6 @@ PACKAGES = {{
        platforms = {{ "{_non_host_platform()}" }} }},
 }}
 """,
-            deploy=True,
         )
         test_config.set_manifest_platforms(manifest, "all")
         result = self.run_cmd("install", manifest, args=["--sync-only"])
@@ -689,7 +684,6 @@ PACKAGES = {{
     {{ spec = "local.mixedplat@v1", source = "{spec_path}" }},
 }}
 """,
-            deploy=True,
         )
         result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -713,7 +707,6 @@ PACKAGES = {{
     {{ spec = "local.mixedplat@v1", source = "{spec_path}" }},
 }}
 """,
-            deploy=True,
         )
         result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -737,7 +730,6 @@ PACKAGES = {{
     {{ spec = "local.mixedplat@v1", source = "{spec_path}" }},
 }}
 """,
-            deploy=True,
         )
         result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -766,7 +758,6 @@ PACKAGES = {{
     {{ spec = "local.mixedplat@v1", source = "{spec_path}" }},
 }}
 """,
-            deploy=True,
         )
         result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
@@ -797,7 +788,6 @@ PACKAGES = {{
     {{ spec = "local.mixedplat@v1", source = "{spec_path}" }},
 }}
 """,
-            deploy=True,
         )
         # Deploy once
         result = self._run_sync_only(manifest)
@@ -839,7 +829,6 @@ PACKAGES = {{
        platforms = {{ "windows" }} }},
 }}
 """,
-            deploy=True,
         )
         result = self._run_sync_only(manifest)
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")

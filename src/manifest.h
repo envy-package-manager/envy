@@ -32,7 +32,6 @@ struct envy_meta {
   std::optional<std::string> mirror;              // @envy mirror "https://..."
   std::optional<std::string> sha256sums;  // @envy sha256sums "<64 hex of SHA256SUMS>"
   std::optional<std::string> bin;         // @envy bin "relative/path/to/bin"
-  std::optional<bool> deploy;             // @envy deploy "true"/"false"
   std::optional<bool> root;               // @envy root "true"/"false"
   std::optional<std::string> platforms;   // @envy platforms; parsed where it's used
   std::vector<std::string> unknown;       // keys this envy doesn't know, in header order

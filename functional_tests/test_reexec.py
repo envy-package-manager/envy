@@ -171,8 +171,7 @@ class TestReexecDecision(_ReexecTestBase):
 
     def test_no_envy_version_in_manifest_skips_reexec(self) -> None:
         """Manifest without @envy version should never trigger re-exec."""
-        manifest = '-- @envy bin "tools"\nPACKAGES = {}\n'
-        (self._project / "envy.lua").write_text(manifest)
+        (self._project / "envy.lua").write_text(test_config.MANIFEST_HEADER + "PACKAGES = {}\n")
         (self._project / "tools").mkdir(exist_ok=True)
 
         # Even with a fake version mismatch, no re-exec should happen
@@ -210,7 +209,8 @@ class TestReexecDecision(_ReexecTestBase):
         header = f'-- @envy version "{pin}"\n' if pin else ""
         (self._project / "tools").mkdir(exist_ok=True)
         (self._project / "envy.lua").write_text(
-            header + '-- @envy bin "tools"\n-- @envy cache-locl "out/.envy"\nPACKAGES = {}\n'
+            header + '-- @envy bin "tools"\n-- @envy cache-locl "out/.envy"\n'
+            f'-- @envy platforms "{test_config.HOST_PLATFORMS}"\nPACKAGES = {{}}\n'
         )
 
     def test_the_pinned_envy_refuses_an_unknown_directive(self) -> None:

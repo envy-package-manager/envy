@@ -53,7 +53,7 @@ class _BinDirBase(EnvyTestCase):
         self.configure()
 
     def configure(self, products: str = '{ tool = "tool" }', bin: str = "envy-bin",
-                  platforms: str = "all", deploy: str = "true", extra: str = "",
+                  platforms: str = "all", extra: str = "",
                   prelude: str = "") -> None:
         """envy.lua with one user-managed package providing `products`."""
         spec = self.write_spec("tool.lua", (
@@ -63,7 +63,6 @@ class _BinDirBase(EnvyTestCase):
             "                   INSTALL = function() end } }\n"))
         self.manifest.write_text(
             f'-- @envy bin "{bin}"\n-- @envy platforms "{platforms}"\n'
-            f'-- @envy deploy "{deploy}"\n'
             f'PACKAGES = {{ {{ spec = "local.tool@r1", source = "{self.lua_path(spec)}" }} }}\n'
             + extra, encoding="utf-8")
         self.bin = self.manifest.parent / bin
@@ -242,8 +241,8 @@ class TestBinDirSweep(_BinDirBase):
                           "tool.exe"], self.listing())
 
     def test_a_pre_shim_bat_waits_for_a_pruning_install(self):
-        # A variant manifest shares envy.lua's bin dir and deployment off writes no shim:
-        # neither prunes the .bat, which may be all a Windows checkout has.
+        # A variant manifest shares envy.lua's bin dir, so it never prunes the .bat, which
+        # may be all a Windows checkout has.
         variant = self.work / "ci.lua"
         variant.write_text(self.manifest.read_text(encoding="utf-8"), encoding="utf-8")
         self.bin.mkdir()
@@ -251,10 +250,6 @@ class TestBinDirSweep(_BinDirBase):
         legacy.write_bytes(PRE_SHIM_BAT)
         self.synced(variant)
         self.assertEqual(PRE_SHIM_BAT, legacy.read_bytes())
-        self.configure(deploy="false")
-        self.synced()
-        self.assertEqual(PRE_SHIM_BAT, legacy.read_bytes())
-        self.configure()
         self.synced()
         self.assertFalse(legacy.exists())
 
@@ -266,12 +261,14 @@ class TestBinDirSweep(_BinDirBase):
         self.assertEqual(["envy", "envy.bat", "tool", "tool.exe"], self.listing())
 
     def test_an_upper_case_exe_is_a_windows_file(self):
-        # Deployment off: no prune, no rename; only '@envy platforms' decides, and only
-        # Windows' is this host's when it is Windows.
-        self.configure(platforms=HOST, deploy="false")
+        # A variant never prunes, so only '@envy platforms' decides, and only Windows' is
+        # this host's when it is Windows.
+        self.configure(platforms=HOST)
+        variant = self.work / "ci.lua"
+        variant.write_text(self.manifest.read_text(encoding="utf-8"), encoding="utf-8")
         self.bin.mkdir()
         (self.bin / "TOOL.EXE").write_bytes(MANAGED)
-        self.synced()
+        self.synced(variant)
         self.assertEqual(HOST == "windows", (self.bin / "TOOL.EXE").exists())
 
     def test_a_users_file_differing_by_case_keeps_its_name(self):

@@ -527,7 +527,7 @@ class TestBinDirNames(EnvyTestCase):
         self.bin = self.work / "envy-bin"
         self.manifest = self.work / "envy.lua"
         self.manifest.write_text(
-            '-- @envy bin "envy-bin"\n-- @envy platforms "all"\n-- @envy deploy "true"\n'
+            '-- @envy bin "envy-bin"\n-- @envy platforms "all"\n'
             f'PACKAGES = {{ {{ spec = "local.tool@r1", source = "{self.lua_path(self.spec_path)}" }} }}\n',
             encoding="utf-8")
 
@@ -642,7 +642,7 @@ class TestBinDirNames(EnvyTestCase):
         # '@envy bin "."' shares the manifest's directory: envy.lua is no name at all, and
         # a variant's own name is refused before anything is written.
         ci = self.work / "ci.lua"
-        head = '-- @envy bin "."\n-- @envy platforms "all"\n-- @envy deploy "true"\n'
+        head = '-- @envy bin "."\n-- @envy platforms "all"\n'
         for name, why in (("CI.lua", 'COMMANDS["CI.lua"] would overwrite the manifest'),
                           ("envy.lua", "which the upward walk takes for a manifest")):
             with self.subTest(name=name):

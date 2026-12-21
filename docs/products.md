@@ -26,7 +26,8 @@ constraint is its intersection with the spec's resolved platforms (spec `PLATFOR
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
 script. `script = false`
-suppresses the deployed wrapper (see `docs/commands.md` for `install`).
+suppresses the bin-dir wrapper: no bare name in a shell or a phase (see `docs/commands.md`
+for `install`).
 
 A fresh cache-managed payload is checked before `envy-complete`: each path product the
 host admits must exist exactly as named — on Windows with its extension (`envy.EXE_EXT`).

@@ -70,6 +70,7 @@ SETUP = {
             # Create manifest with custom fetch bundle
             manifest = f"""
 -- @envy bin "tools"
+-- @envy platforms "all"
 
 BUNDLES = {{
     ["custom"] = {{
@@ -172,6 +173,7 @@ SETUP = {
             # The key test is that dependencies are resolved before the fetch runs
             manifest = f"""
 -- @envy bin "tools"
+-- @envy platforms "all"
 
 BUNDLES = {{
     ["dep-bundle"] = {{
@@ -249,6 +251,7 @@ FETCH = function(dir, options) end
                 f.write(root_spec)
 
             manifest = """-- @envy bin "envy-bin"
+-- @envy platforms "all"
 PACKAGES = {
     { spec = "test.root@v1", source = "root.lua" },
 }

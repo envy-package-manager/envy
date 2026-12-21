@@ -114,7 +114,7 @@ class TestDefaultShell(EnvyTestCase):
             template.format(ARCHIVE=self.lua_path(self.archive), HASH=self.archive_hash),
         )
 
-    def _manifest(self, default_shell: str, deploy: bool = False) -> Path:
+    def _manifest(self, default_shell: str) -> Path:
         interp = self._spec("interp", SPEC_INTERPRETER)
         consumer = self._spec("consumer", SPEC_CONSUMER)
         return self.write_manifest(
@@ -125,8 +125,7 @@ PACKAGES = {{
 }}
 
 {default_shell}
-""",
-            deploy=deploy,
+"""
         )
 
     def _find_one(self, name: str) -> Path:
@@ -415,7 +414,7 @@ PACKAGES = {{
 
     def test_sync_only_does_not_install_the_interpreter(self):
         """Resolve-only commands never run a string verb, so no shell is ever needed."""
-        manifest = self._manifest(SHELL_FN, deploy=True)
+        manifest = self._manifest(SHELL_FN)
         run = self.run_envy("install", "--sync-only", "--manifest", manifest, timeout=90)
         self.assertEqual(0, run.returncode, run.stderr)
         # A PACKAGES entry, so --sync-only resolves its spec; no payload phase runs, so

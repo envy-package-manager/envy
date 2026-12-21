@@ -58,7 +58,6 @@ class TestSubproject(EnvyTestCase):
         manifest.write_text(
             f'-- @envy bin "sub-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             '-- @envy root "false"\n'
-            '-- @envy deploy "true"\n'
             f"{pin}"
             'PACKAGES = {\n'
             '  { spec = "local.subtool@v1", source = "specs/subtool.lua" },\n'
@@ -76,7 +75,6 @@ class TestSubproject(EnvyTestCase):
         manifest = self.tree / "envy.lua"
         manifest.write_text(
             f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
-            '-- @envy deploy "true"\n'
             f"{pin}"
             'local sub = envy.subproject("sub")\n'
             "PACKAGES = sub.PACKAGES\n",

@@ -159,13 +159,9 @@ class EnvyTestCase(unittest.TestCase):
 
     # -- authoring ----------------------------------------------------------
 
-    def write_manifest(
-        self, packages_content: str, deploy: bool = False, directory: Path | None = None
-    ) -> Path:
+    def write_manifest(self, packages_content: str, directory: Path | None = None) -> Path:
         manifest = (directory or self.work) / "envy.lua"
-        manifest.write_text(
-            test_config.make_manifest(packages_content, deploy=deploy), encoding="utf-8"
-        )
+        manifest.write_text(test_config.make_manifest(packages_content), encoding="utf-8")
         return manifest
 
     def write_spec(self, name: str, content: str, directory: Path | None = None) -> Path:

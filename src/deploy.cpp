@@ -97,6 +97,25 @@ std::optional<fs::path> move_aside(fs::path const &path) {
 
 constexpr int kWriteTries{ 8 };
 
+// Envys refreshing one bin dir at once write the same bytes: one holding the file, or
+// moving it aside, refuses another's write, whose next try finds the bytes there.
+template <typename Write>
+auto retry_refused(Write const &write) {
+  for (int attempt{ 1 };; ++attempt) {
+    try {
+      return write();
+    } catch (std::system_error const &e) {
+      if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
+  }
+}
+
+// A launcher, through retry_refused; true if it was written.
+bool write_launcher(fs::path const &bin_dir, platform_id plat) {
+  return retry_refused([&] { return bootstrap_write_script(bin_dir, plat); });
+}
+
 // Goes now if nothing runs it, else at a later prune.
 void drop_aside(fs::path const &aside) {
   std::error_code ec;
@@ -140,18 +159,7 @@ script_write write_product_file(fs::path const &path,
       return script_write::UPDATED;
     }
   } };
-  // Envys refreshing one bin dir at once write the same bytes: one holding the file, or
-  // moving it aside, refuses another's write, whose next try finds the bytes there.
-  script_write const done{ [&] {
-    for (int attempt{ 1 };; ++attempt) {
-      try {
-        return write_or_move_aside();
-      } catch (std::system_error const &e) {
-        if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
-    }
-  }() };
+  script_write const done{ retry_refused(write_or_move_aside) };
   if (done == script_write::UPDATED && !existing.empty() &&
       !bootstrap_head_is_envy_managed(existing)) {
     tui::warn("deploy: replaced %s, which envy did not write: the name is a product's",
@@ -376,14 +384,13 @@ script_counts write_product_scripts(fs::path const &bin_dir,
   return counts;
 }
 
-// Deletes envy's files for undeclared platforms, launchers too; with `deploy && prune`,
-// any no product names -- the .bat a Windows product had before the shim among them.
+// Deletes envy's files for undeclared platforms, launchers too; with `prune`, any no
+// product names -- the .bat a Windows product had before the shim among them.
 // Returns product files removed.
 // Case-blind: NTFS's 'TOOL.EXE' is tool's.
 size_t remove_stale_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             std::vector<platform_id> const &platforms,
-                            bool deploy,
                             bool prune) {
   auto const named{ [&](std::string_view name, platform_id plat) {
     return std::ranges::any_of(products, [&](product_info const &p) {
@@ -425,7 +432,7 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
       std::string const product{ exe || bat ? name.substr(0, name.size() - 4) : name };
       bool const launcher{ !exe && util_iequals_ascii(product, "envy") };
       bool const stale{ !declares(platforms, plat) ||
-                        (deploy && prune && !launcher && (bat || !named(product, plat))) };
+                        (prune && !launcher && (bat || !named(product, plat))) };
       if (stale && bootstrap_is_envy_managed(it->path())) {
         found.push_back({ it->path(), launcher ? std::string{} : product, plat });
       }
@@ -519,18 +526,14 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   }
 
   for (auto const plat : platforms) {
-    if (bootstrap_write_script(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
+    if (write_launcher(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
   }
 
-  bool const deploy{ meta.deploy.value_or(false) };
-  auto const counts{ deploy ? write_product_scripts(bin_dir, products, platforms)
-                            : script_counts{} };
+  auto const counts{ write_product_scripts(bin_dir, products, platforms) };
   // Deletions last, so a refusal above (a user's launcher) deletes nothing.
-  size_t const removed{
-    remove_stale_scripts(bin_dir, products, platforms, deploy, prune)
-  };
+  size_t const removed{ remove_stale_scripts(bin_dir, products, platforms, prune) };
 
-  if (deploy && (counts.created > 0 || counts.updated > 0 || removed > 0)) {
+  if (counts.created > 0 || counts.updated > 0 || removed > 0) {
     tui::info(
         "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
         "removed)",
@@ -609,9 +612,17 @@ std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
 }
 
 bool deploy_active(envy_meta const &meta) {
-  return meta.deploy.value_or(false) && meta.platforms &&
-         util_parse_platforms(*meta.platforms) &&
+  return meta.platforms && util_parse_platforms(*meta.platforms) &&
          (!meta.version || *meta.version == reexec_self_version());
+}
+
+bool deploy_launcher_finds_manifest(fs::path const &bin_dir) {
+  std::error_code ec;
+  for (fs::path d{ bin_dir }; !d.empty(); d = d.parent_path()) {
+    if (fs::is_regular_file(d / "envy.lua", ec)) { return true; }
+    if (fs::is_directory(d / ".git", ec) || d == d.parent_path()) { return false; }
+  }
+  return false;
 }
 
 void deploy_refresh(engine const &eng) {
@@ -652,7 +663,7 @@ void deploy_refresh(engine const &eng) {
     deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta);
     for (auto const &[file, product, plat] : missing) {
       if (product.empty()) {
-        bootstrap_write_script(bin_dir, plat);
+        write_launcher(bin_dir, plat);
       } else {
         write_product_file(file, deploy_stamp_product_script(product, plat), plat);
       }
