@@ -97,6 +97,25 @@ std::optional<fs::path> move_aside(fs::path const &path) {
 
 constexpr int kWriteTries{ 8 };
 
+// Envys refreshing one bin dir at once write the same bytes: one holding the file, or
+// moving it aside, refuses another's write, whose next try finds the bytes there.
+template <typename Write>
+auto retry_refused(Write const &write) {
+  for (int attempt{ 1 };; ++attempt) {
+    try {
+      return write();
+    } catch (std::system_error const &e) {
+      if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
+  }
+}
+
+// A launcher, through retry_refused; true if it was written.
+bool write_launcher(fs::path const &bin_dir, platform_id plat) {
+  return retry_refused([&] { return bootstrap_write_script(bin_dir, plat); });
+}
+
 // Goes now if nothing runs it, else at a later prune.
 void drop_aside(fs::path const &aside) {
   std::error_code ec;
@@ -140,18 +159,7 @@ script_write write_product_file(fs::path const &path,
       return script_write::UPDATED;
     }
   } };
-  // Envys refreshing one bin dir at once write the same bytes: one holding the file, or
-  // moving it aside, refuses another's write, whose next try finds the bytes there.
-  script_write const done{ [&] {
-    for (int attempt{ 1 };; ++attempt) {
-      try {
-        return write_or_move_aside();
-      } catch (std::system_error const &e) {
-        if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
-    }
-  }() };
+  script_write const done{ retry_refused(write_or_move_aside) };
   if (done == script_write::UPDATED && !existing.empty() &&
       !bootstrap_head_is_envy_managed(existing)) {
     tui::warn("deploy: replaced %s, which envy did not write: the name is a product's",
@@ -518,7 +526,7 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   }
 
   for (auto const plat : platforms) {
-    if (bootstrap_write_script(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
+    if (write_launcher(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
   }
 
   auto const counts{ write_product_scripts(bin_dir, products, platforms) };
@@ -655,7 +663,7 @@ void deploy_refresh(engine const &eng) {
     deploy_prepare_bin_dir(bin_dir, m->manifest_path, m->meta);
     for (auto const &[file, product, plat] : missing) {
       if (product.empty()) {
-        bootstrap_write_script(bin_dir, plat);
+        write_launcher(bin_dir, plat);
       } else {
         write_product_file(file, deploy_stamp_product_script(product, plat), plat);
       }
