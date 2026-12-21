@@ -1188,10 +1188,9 @@ TEST_CASE("pkg_cfg::parse hands only a weak fallback naming a bundle to the hook
   auto const sourced{ lua_eval(
       "result = { product = 'node', weak = { spec = 'test.node@r0', source = '/n.lua' } }",
       lua) };
-  auto *const hooked{ envy::pkg_cfg::parse(
-      sol::object{ sourced.as<sol::table>()["weak"] },
-      fs::path("/fake"),
-      envy::pkg_entry_shape::WEAK_FALLBACK) };
+  auto *const hooked{ envy::pkg_cfg::parse(sol::object{ sourced.as<sol::table>()["weak"] },
+                                           fs::path("/fake"),
+                                           envy::pkg_entry_shape::WEAK_FALLBACK) };
 
   int calls{ 0 };
   auto const hook{ [&](sol::table const &weak) {
@@ -1200,11 +1199,15 @@ TEST_CASE("pkg_cfg::parse hands only a weak fallback naming a bundle to the hook
     return hooked;
   } };
 
-  CHECK(envy::pkg_cfg::parse(
-            bundled, fs::path("/fake"), envy::pkg_entry_shape::DEPENDENCY, hook)
+  CHECK(envy::pkg_cfg::parse(bundled,
+                             fs::path("/fake"),
+                             envy::pkg_entry_shape::DEPENDENCY,
+                             hook)
             ->weak == hooked);
-  CHECK(envy::pkg_cfg::parse(
-            sourced, fs::path("/fake"), envy::pkg_entry_shape::DEPENDENCY, hook)
+  CHECK(envy::pkg_cfg::parse(sourced,
+                             fs::path("/fake"),
+                             envy::pkg_entry_shape::DEPENDENCY,
+                             hook)
             ->weak != hooked);
   CHECK(calls == 1);
 

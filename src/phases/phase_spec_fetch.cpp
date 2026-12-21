@@ -1039,8 +1039,11 @@ pkg_cfg *parse_weak_bundle_fallback(sol::table const &table,
   if (!pkg_cfg_identity_is_valid(spec_identity)) {  // as any weak fallback's
     throw_runtime_error({ "Invalid spec identity format: ", spec_identity });
   }
-  return spec_from_bundle(
-      table, spec_identity, own_bundle_cfg(declaring_spec), origin, "weak fallback");
+  return spec_from_bundle(table,
+                          spec_identity,
+                          own_bundle_cfg(declaring_spec),
+                          origin,
+                          "weak fallback");
 }
 
 std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,

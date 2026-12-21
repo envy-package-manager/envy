@@ -397,8 +397,7 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
 
   bool const allow_missing_source{ rules.source_optional && !has_source };
 
-  if (!allow_missing_source && !identity.empty() &&
-      !pkg_cfg_identity_is_valid(identity)) {
+  if (!allow_missing_source && !identity.empty() && !pkg_cfg_identity_is_valid(identity)) {
     throw_runtime_error({ "Invalid spec identity format: ", identity });
   }
 
