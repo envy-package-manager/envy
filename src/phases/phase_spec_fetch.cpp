@@ -827,6 +827,63 @@ constexpr std::string_view kPureBundleDepKeys[]{ "bundle",    "needed_by", "ref"
                                                  "submodules" };
 constexpr std::string_view kSpecFromBundleDepKeys[]{ "bundle",  "needed_by", "options",
                                                      "product", "setup",     "spec" };
+// `needed_by` only so the fallback's own message ("must not specify") wins the sweep.
+constexpr std::string_view kWeakBundleKeys[]{ "bundle", "needed_by", "options", "spec" };
+
+// The bundle package `declarer` was loaded from: what `bundle = true` names.
+pkg_cfg *own_bundle_cfg(pkg_cfg const &declarer) {
+  if (!declarer.is_from_bundle()) {
+    throw_runtime_error({ "'bundle = true' requires a spec loaded from a bundle" });
+  }
+  return declarer.source_dependencies.front();  // see pkg_cfg::bundle_identity
+}
+
+// The `spec` an entry naming a bundle must carry.
+std::string bundle_entry_spec(sol::table const &table, char const *context) {
+  auto spec{ sol_util_get_optional<std::string>(table, "spec", context) };
+  if (!spec || spec->empty()) {
+    throw_runtime_error(
+        { context, " with 'bundle' field (without 'source') requires 'spec' field" });
+  }
+  return std::move(*spec);
+}
+
+// A spec out of `bundle_cfg`'s bundle; that package, a source dependency, blocks its
+// spec_fetch until the bundle is materialized and registered.
+pkg_cfg *spec_from_bundle(sol::table const &table,
+                          std::string const &identity,
+                          pkg_cfg *bundle_cfg,
+                          pkg_decl_origin const &origin,
+                          char const *context) {
+  std::string serialized_options{ [&]() -> std::string {
+    sol::object const opts{ table["options"] };
+    if (opts.is<sol::table>()) { return pkg_cfg::serialize_option_table(opts); }
+    if (opts.valid() && opts.get_type() != sol::type::lua_nil) {
+      throw_runtime_error({ context, " 'options' field must be table" });
+    }
+    return "{}";
+  }() };
+
+  auto const needed_by_str{
+    sol_util_get_optional<std::string>(table, "needed_by", context)
+  };
+  auto const &src{ std::get<pkg_cfg::bundle_source>(bundle_cfg->source) };
+
+  pkg_cfg *cfg{ pkg_cfg::pool()->emplace(
+      identity,
+      pkg_cfg::bundle_source{ src },
+      std::move(serialized_options),
+      needed_by_str ? std::optional{ pkg_phase_parse_needed_by(*needed_by_str, context) }
+                    : std::nullopt,
+      nullptr,
+      nullptr,
+      std::vector<pkg_cfg *>{ bundle_cfg },
+      sol_util_get_optional<std::string>(table, "product", context),
+      origin.declaring_file) };
+
+  cfg->bundle_identity = src.bundle_identity;
+  return cfg;
+}
 
 // Parse a pure bundle dependency: {bundle = "identity", source = "...", ref = "..."}
 // Returns bundle_source if this is a pure bundle dep, nullopt otherwise
@@ -923,27 +980,17 @@ pkg_cfg *parse_spec_from_bundle_dep(sol::table const &table,
                                     pkg_decl_origin const &origin,
                                     bundle_alias_map const &aliases,
                                     bundle_alias_map const &declared_bundles,
-                                    pkg_cfg const *declaring_spec,
+                                    pkg_cfg const &declaring_spec,
                                     bundle_pkg_map &bundle_pkgs) {
   pkg_cfg_reject_platforms(table, "Spec-from-bundle dependency");
   sol_util_reject_unknown_keys(table,
                                kSpecFromBundleDepKeys,
                                "Spec-from-bundle dependency");
 
-  // Get spec identity (required for spec-from-bundle)
-  std::string const spec_identity{ [&] {
-    auto opt{ sol_util_get_optional<std::string>(table, "spec", "Dependency") };
-    if (!opt.has_value() || opt->empty()) {
-      throw_runtime_error(
-          { "Dependency with 'bundle' field (without 'source') requires 'spec' field" });
-    }
-    return std::move(*opt);
-  }() };
+  std::string const spec_identity{ bundle_entry_spec(table, "Dependency") };
+  sol::object const bundle_obj{ table["bundle"] };
 
-  sol::object bundle_obj{ table["bundle"] };
-
-  // Resolve bundle source
-  pkg_cfg::bundle_source const bundle_src{ [&]() -> pkg_cfg::bundle_source {
+  auto const declared_src{ [&]() -> pkg_cfg::bundle_source {
     if (bundle_obj.is<std::string>()) {
       std::string const &ref{ bundle_obj.as<std::string>() };
 
@@ -967,48 +1014,33 @@ pkg_cfg *parse_spec_from_bundle_dep(sol::table const &table,
       return bundle::parse_inline(bundle_obj.as<sol::table>(), origin);
     }
 
-    throw_runtime_error({ "Dependency 'bundle' field must be string or table" });
-  }() };
+    throw_runtime_error({ "Dependency 'bundle' field must be true, string or table" });
+  } };
 
-  // Parse optional fields
-  std::string serialized_options{ "{}" };
-  sol::object options_obj{ table["options"] };
-  if (options_obj.valid() && options_obj.get_type() == sol::type::table) {
-    serialized_options = pkg_cfg::serialize_option_table(options_obj);
+  pkg_cfg *const bundle_cfg{ bundle_obj.is<bool>() && bundle_obj.as<bool>()
+                                 ? own_bundle_cfg(declaring_spec)
+                                 : bundle::ensure_pkg_cfg(declared_src(),
+                                                          origin.declaring_file,
+                                                          &declaring_spec,
+                                                          bundle_pkgs) };
+  return spec_from_bundle(table, spec_identity, bundle_cfg, origin, "Dependency");
+}
+
+// A weak fallback naming a sibling spec; `bundle = true` is the only bundle form it takes.
+pkg_cfg *parse_weak_bundle_fallback(sol::table const &table,
+                                    pkg_decl_origin const &origin,
+                                    pkg_cfg const &declaring_spec) {
+  pkg_cfg_reject_platforms(table, "weak fallback");
+  sol_util_reject_unknown_keys(table, kWeakBundleKeys, "weak fallback");
+  if (sol::object const b{ table["bundle"] }; !b.is<bool>() || !b.as<bool>()) {
+    throw_runtime_error({ "weak fallback 'bundle' field must be true" });
   }
-
-  std::optional<pkg_phase> needed_by;
-  auto needed_by_str{
-    sol_util_get_optional<std::string>(table, "needed_by", "Dependency")
-  };
-  if (needed_by_str.has_value()) {
-    needed_by = pkg_phase_parse_needed_by(*needed_by_str, "Dependency");
+  std::string const spec_identity{ bundle_entry_spec(table, "weak fallback") };
+  if (!pkg_cfg_identity_is_valid(spec_identity)) {  // as any weak fallback's
+    throw_runtime_error({ "Invalid spec identity format: ", spec_identity });
   }
-
-  std::optional<std::string> product{
-    sol_util_get_optional<std::string>(table, "product", "Dependency")
-  };
-
-  std::string const bundle_identity{ bundle_src.bundle_identity };
-
-  // The bundle is its own package; depending on it blocks this spec's spec_fetch
-  // until the bundle is materialized and registered.
-  pkg_cfg *cfg{ pkg_cfg::pool()->emplace(
-      spec_identity,
-      pkg_cfg::bundle_source{ bundle_src },
-      std::move(serialized_options),
-      needed_by,
-      nullptr,
-      nullptr,
-      std::vector<pkg_cfg *>{ bundle::ensure_pkg_cfg(bundle_src,
-                                                     origin.declaring_file,
-                                                     declaring_spec,
-                                                     bundle_pkgs) },
-      std::move(product),
-      origin.declaring_file) };
-
-  cfg->bundle_identity = bundle_identity;
-  return cfg;
+  return spec_from_bundle(
+      table, spec_identity, own_bundle_cfg(declaring_spec), origin, "weak fallback");
 }
 
 std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
@@ -1138,7 +1170,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
                                                      origin,
                                                      aliases,
                                                      declared_bundles,
-                                                     &cfg,
+                                                     cfg,
                                                      bundle_pkgs) };
 
         if (!cfg.identity.starts_with("local.") &&
@@ -1155,7 +1187,13 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
       }
 
       // Standard dependency (no bundle field)
-      pkg_cfg *dep_cfg{ pkg_cfg::parse(entry, origin, pkg_entry_shape::DEPENDENCY) };
+      pkg_cfg *dep_cfg{ pkg_cfg::parse(
+          entry,
+          origin,
+          pkg_entry_shape::DEPENDENCY,
+          [&](sol::table const &weak) {
+            return parse_weak_bundle_fallback(weak, origin, cfg);
+          }) };
       if (!cfg.identity.starts_with("local.") && dep_cfg->identity.starts_with("local.")) {
         throw_runtime_error({ "non-local spec '",
                               cfg.identity,

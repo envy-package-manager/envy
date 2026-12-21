@@ -301,6 +301,21 @@ DEPENDENCIES = {
 }
 ```
 
+**Spec depending on a sibling** (`bundle = true`: the bundle this spec was loaded from):
+
+```lua
+-- envy.yarn@r0, bundled beside envy.node@r0
+DEPENDENCIES = {
+  { product = "node", needed_by = "install",        -- any node in the graph wins;
+    weak = { spec = "envy.node@r0", bundle = true,  -- else this sibling
+             options = { version = "24.24.0" } } },
+}
+```
+
+Resolves through the package that already materialized this spec's bundle—no restated
+`source` or `ref`. Valid on a spec-from-bundle `DEPENDENCIES` entry and inside
+`weak = {...}`, where it is the only bundle form; a spec not loaded from a bundle errors.
+
 **Bundle reference resolution (per-file scope):**
 
 BUNDLES aliases are **per-file only**—each file (manifest or spec) has its own BUNDLES table. This prevents alias collisions and keeps files self-contained.

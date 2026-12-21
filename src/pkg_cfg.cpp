@@ -24,22 +24,6 @@ pkg_cfg_pool g_default_pkg_cfg_pool;
 
 std::atomic<std::uint64_t> g_custom_fetch_decl_seq{ 0 };
 
-// "namespace.name@revision", with all three parts non-empty and path-safe.
-// "namespace.name" alone names a state dir, so it can't end in '.': Win32 strips it,
-// aliasing another spec.
-bool identity_is_valid(std::string const &identity) {
-  if (!util_is_safe_path_component(identity)) { return false; }
-
-  auto const at_pos{ identity.find('@') };
-  if (at_pos == std::string::npos || at_pos == 0 || at_pos == identity.size() - 1 ||
-      identity[at_pos - 1] == '.') {
-    return false;
-  }
-
-  auto const dot_pos{ identity.find('.') };
-  return dot_pos != std::string::npos && dot_pos != 0 && dot_pos + 1 < at_pos;
-}
-
 bool contains_function(sol::object const &val) {
   if (val.is<sol::function>()) { return true; }
   if (val.is<sol::table>()) {
@@ -320,13 +304,27 @@ pkg_cfg::pkg_cfg(ctor_tag,
       product(std::move(product)),
       declaring_file_path(std::move(declaring_file_path)) {}
 
+bool pkg_cfg_identity_is_valid(std::string const &identity) {
+  if (!util_is_safe_path_component(identity)) { return false; }
+
+  auto const at_pos{ identity.find('@') };
+  if (at_pos == std::string::npos || at_pos == 0 || at_pos == identity.size() - 1 ||
+      identity[at_pos - 1] == '.') {
+    return false;
+  }
+
+  auto const dot_pos{ identity.find('.') };
+  return dot_pos != std::string::npos && dot_pos != 0 && dot_pos + 1 < at_pos;
+}
+
 std::uint64_t next_custom_fetch_decl_id() { return ++g_custom_fetch_decl_seq; }
 
 pkg_cfg_pool *pkg_cfg::pool() { return &g_default_pkg_cfg_pool; }
 
 pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
                         pkg_decl_origin const &origin,
-                        pkg_entry_shape const shape) {
+                        pkg_entry_shape const shape,
+                        weak_bundle_parser const weak_bundle) {
   //  "namespace.name@version" shorthand requires url or file
   if (lua_val.is<std::string>()) {
     throw_runtime_error(
@@ -399,7 +397,8 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
 
   bool const allow_missing_source{ rules.source_optional && !has_source };
 
-  if (!allow_missing_source && !identity.empty() && !identity_is_valid(identity)) {
+  if (!allow_missing_source && !identity.empty() &&
+      !pkg_cfg_identity_is_valid(identity)) {
     throw_runtime_error({ "Invalid spec identity format: ", identity });
   }
 
@@ -457,7 +456,12 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
       throw_runtime_error({ "Spec 'weak' field must be table" });
     }
     // Weak fallback must be a strong cfg; do not allow nested weak-without-source here
-    pkg_cfg *weak_cfg{ pkg_cfg::parse(weak_obj, origin, pkg_entry_shape::WEAK_FALLBACK) };
+    sol::table const weak_table{ weak_obj.as<sol::table>() };
+    pkg_cfg *weak_cfg{
+      weak_bundle && has_value(weak_table, "bundle")
+          ? weak_bundle(weak_table)
+          : pkg_cfg::parse(weak_obj, origin, pkg_entry_shape::WEAK_FALLBACK)
+    };
     if (weak_cfg->needed_by.has_value()) {
       throw_runtime_error({ "weak fallback must not specify 'needed_by'" });
     }

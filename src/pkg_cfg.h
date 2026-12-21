@@ -51,6 +51,11 @@ inline std::filesystem::path pkg_decl_origin::project_root() const {
 inline constexpr char kEnvyBaseKey[]{ "ENVY_BASE" };
 inline constexpr char kEnvyBundlesKey[]{ "ENVY_BUNDLES" };
 
+// "namespace.name@revision", with all three parts non-empty and path-safe.
+// "namespace.name" alone names a state dir, so it can't end in '.': Win32 strips it,
+// aliasing another spec.
+bool pkg_cfg_identity_is_valid(std::string const &identity);
+
 // One id per parsed custom-fetch declaration, so copies of a declaration stay
 // recognizable as one. Monotonic, never reused, and never hashed into a cache key.
 std::uint64_t next_custom_fetch_decl_id();
@@ -168,14 +173,20 @@ struct pkg_cfg : unmovable {
   // default, which repairs.
   std::optional<bool> vendor_auto_sync;
 
-  // Bundle-related fields (for specs that come from bundles)
-  std::optional<std::string> bundle_identity;  // Which bundle contains this spec
+  // Which bundle contains this spec. A spec from one (not the bundle itself) holds that
+  // bundle's package cfg as its sole source dependency.
+  std::optional<std::string> bundle_identity;
+
+  // Resolves a `weak = {...}` naming a `bundle`, which only the declaring spec can: the
+  // one weak-fallback rule `shape` doesn't decide. Empty leaves `bundle` an unknown key.
+  using weak_bundle_parser = function_ref<pkg_cfg *(sol::table const &)>;
 
   // Parse pkg_cfg from Sol2 object (allocates via pool). `shape` names where the entry
   // was written; every rule that differs between entry positions hangs off it.
   static pkg_cfg *parse(sol::object const &lua_val,
                         pkg_decl_origin const &origin,
-                        pkg_entry_shape shape);
+                        pkg_entry_shape shape,
+                        weak_bundle_parser weak_bundle = {});
 
   // Parse pkg_cfg directly from Lua stack (for tables containing functions)
   // Used primarily for testing; production code should use parse() with sol::object
