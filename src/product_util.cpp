@@ -708,20 +708,20 @@ void product_util_check_payload(pkg *p,
   std::string const dir{ util_path_with_separator(pkg_dir) };  // as a command fn gets it
   std::string errors;
   // `utf8`, the path as consumers get it, must exist; `what` names it as the spec did.
-  auto const check{ [&](std::string const &name,
-                        std::string const &what,
-                        std::string const &utf8) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::file_status const st{ produced ? fs::status(util_path_from_utf8(utf8), ec)
-                                       : fs::file_status{ fs::file_type::not_found } };
-    if (fs::exists(st)) { return; }
-    errors += errors.empty() ? "" : "\n";
-    errors += p->cfg->identity + ": product '" + name + "' " + what +
-              (st.type() == fs::file_type::not_found
-                   ? std::string{ ", which INSTALL did not produce" }
-                   : ": " + ec.message());
-  } };
+  auto const check{
+    [&](std::string const &name, std::string const &what, std::string const &utf8) {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      fs::file_status const st{ produced ? fs::status(util_path_from_utf8(utf8), ec)
+                                         : fs::file_status{ fs::file_type::not_found } };
+      if (fs::exists(st)) { return; }
+      errors += errors.empty() ? "" : "\n";
+      errors += p->cfg->identity + ": product '" + name + "' " + what +
+                (st.type() == fs::file_type::not_found
+                     ? std::string{ ", which INSTALL did not produce" }
+                     : ": " + ec.message());
+    }
+  };
   // An argument as rendered, escapes decoded; nullopt when it names a product.
   auto const rendered{ [](std::string const &arg) -> std::optional<std::string> {
     auto const holes{ product_util_placeholders(arg) };

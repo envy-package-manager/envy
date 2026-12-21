@@ -183,8 +183,11 @@ void run_install_phase(pkg *p, engine &eng) {
     return true;
   }() };
   // Ahead of the no-payload return: a package that produced nothing fails every path.
-  product_util_check_payload(
-      p, final_pkg_path, produced, lock->tmp_dir(), lua_view.lua_state());
+  product_util_check_payload(p,
+                             final_pkg_path,
+                             produced,
+                             lock->tmp_dir(),
+                             lua_view.lua_state());
   if (!produced) { return; }
   lock->mark_install_complete();
 
