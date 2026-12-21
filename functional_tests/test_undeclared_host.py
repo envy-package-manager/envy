@@ -22,7 +22,7 @@ class TestUndeclaredHost(EnvyTestCase):
             "                   INSTALL = function() end } }\n",
         )
         entry = test_config.spec_entry("local.t@v1", spec, setup=["main"])
-        self.manifest = test_config.write_spec_manifest(self.work, [entry], deploy=True)
+        self.manifest = test_config.write_spec_manifest(self.work, [entry])
         text = self.manifest.read_text(encoding="utf-8")  # a pin nothing can fetch
         self.manifest.write_text('-- @envy version "9.9.9"\n' + text, encoding="utf-8")
         test_config.set_manifest_platforms(self.manifest, OTHER)

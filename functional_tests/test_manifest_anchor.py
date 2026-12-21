@@ -64,7 +64,6 @@ class _AnchorTestBase(EnvyTestCase):
                                directory=root)
         (root / "envy.lua").write_text(
             f'-- @envy bin "{bin_value}"\n'
-            f'-- @envy deploy "true"\n'
             f'-- @envy platforms "{platforms}"\n'
             f'-- @envy version "{version}"\n'
             f"{directives}"
@@ -559,7 +558,7 @@ class TestStampedVersionSkew(_AnchorTestBase):
         spec = self.write_spec("f.lua", _spec("local.f@v1", '{ tool = "F" }'),
                                directory=b)
         (b / "envy.lua").write_text(
-            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n-- @envy deploy "true"\n'
+            f'-- @envy bin "tools"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
             'PACKAGES = { { spec = "local.f@v1", '
             f'source = "{self.lua_path(spec)}" }} }}\n',
             encoding="utf-8",

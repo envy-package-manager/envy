@@ -672,13 +672,17 @@ char const *envy_directive_value_problem(std::string_view value) {
 
 void envy_meta::report_unknown(std::string_view self_version) const {
   if (unknown.empty()) { return; }
-  auto const where{ source.empty() ? std::string{} : source.string() + ": " };
+  // A removed key lands here too: throwing at parse would stop re-exec to an older pin.
+  auto const what{ [&](std::string const &key) {
+    return (source.empty() ? std::string{} : source.string() + ": ") +
+           (key == "deploy" ? "'@envy deploy' directive removed: install always stamps "
+                              "product scripts; delete it"
+                            : "unknown '@envy' directive '" + key + "'");
+  } };
   if (version == self_version && self_version != "0.0.0") {
-    throw_runtime_error({ where, "unknown '@envy' directive '", unknown.front(), "'" });
+    throw_runtime_error({ what(unknown.front()) });
   }
-  for (auto const &key : unknown) {
-    tui::warn("%sunknown '@envy' directive '%s'", where.c_str(), key.c_str());
-  }
+  for (auto const &key : unknown) { tui::warn("%s", what(key).c_str()); }
 }
 
 namespace {
@@ -758,8 +762,6 @@ envy_meta parse_header(std::string_view content) {
                 { "'@envy schema' must be a positive integer, got '", value, "'" });
           }
           result.schema = std::stoi(std::string{ value });
-        } else if (key == "deploy") {
-          result.deploy = boolean();
         } else if (key == "root") {
           result.root = boolean();
         } else if (key == "platforms") {

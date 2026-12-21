@@ -150,29 +150,19 @@ bool install_project(cmd_install::cfg const &cfg,
 
   fs::path const manifest_dir{ m.manifest_path.parent_path() };
   fs::path const bin_dir{ manifest_dir / *m.meta.bin };  // manifest::load requires it
-  bool const deploy{ m.meta.deploy.value_or(false) };
-  bool const stamp{ cfg.sync_only || deploy };
   bool const check_runs{ cfg.queries.empty() && !m.commands.empty() };
 
   // Before any package runs: a bad declaration or layout fails with nothing installed.
-  auto const platforms{ stamp ? deploy_platforms(m.meta) : std::vector<platform_id>{} };
-  if (stamp) { deploy_prepare_bin_dir(bin_dir, m.manifest_path, m.meta); }
-  if (cfg.sync_only && !deploy) {
-    tui::warn("deployment is disabled in %s", m.manifest_path.string().c_str());
-    tui::info("Add '-- @envy deploy \"true\"' to enable product script deployment");
-  }
+  auto const platforms{ deploy_platforms(m.meta) };
+  deploy_prepare_bin_dir(bin_dir, m.manifest_path, m.meta);
 
   auto const targets{ engine_resolve_targets(m.packages, cfg.queries, "install") };
-  if (targets.empty() && !stamp) {  // an empty manifest's bin dir still stamps
-    if (check_runs) { check_commands(m, {}); }
-    return true;
-  }
 
   engine eng{ c, &m };
   eng.set_quiet_idle_outcomes(for_run);
   if (cfg.ignore_depot) { eng.set_ignore_depot(true); }
 
-  if (stamp) { update_luarc_types_path(manifest_dir, m.meta); }
+  update_luarc_types_path(manifest_dir, m.meta);
   // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
   bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
   auto const finalize{ [&](bool prune) {
@@ -185,10 +175,7 @@ bool install_project(cmd_install::cfg const &cfg,
   } };
 
   if (cfg.sync_only || targets.empty()) {
-    // Products feed only product scripts: deployment off, launchers need no resolve.
-    if ((deploy || check_runs) && !targets.empty()) {
-      eng.resolve_graph(targets);  // installs nothing
-    }
+    if (!targets.empty()) { eng.resolve_graph(targets); }  // installs nothing
     if (check_runs) { check_commands(m, eng.collect_all_products()); }
     finalize(whole);
     return true;
@@ -209,7 +196,7 @@ bool install_project(cmd_install::cfg const &cfg,
   eng.resolve_graph(host);
   // Stamped before any phase runs: phases find their dependencies' products by bare name
   // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
-  if (stamp) { finalize(whole && other.empty()); }
+  finalize(whole && other.empty());
   eng.run_to_completion();  // throws on failure
 
   // Activation keeps state under the top project; the report reads this host's graph.
@@ -217,8 +204,10 @@ bool install_project(cmd_install::cfg const &cfg,
     pkg_state_report_unused(eng, m);
   }
 
-  if ((stamp || check_runs) && !other.empty()) { eng.resolve_graph(other); }
-  if (stamp && !other.empty()) { finalize(whole); }
+  if (!other.empty()) {
+    eng.resolve_graph(other);
+    finalize(whole);
+  }
   if (check_runs) { check_commands(m, eng.collect_all_products()); }
   return true;
 }

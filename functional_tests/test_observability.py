@@ -229,7 +229,6 @@ class TestDeployObservability(EnvyTestCase):
         )
         (self.project / "envy.lua").write_text(
             f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
-            '-- @envy deploy "true"\n'
             f'PACKAGES = {{ {{ spec = "local.deploytool@v1", '
             f'source = "{lua_path(spec)}" }} }}\n',
             encoding="utf-8",

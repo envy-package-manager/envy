@@ -2,7 +2,6 @@
 -- @envy version "0.0.17"
 -- @envy bin "bin"
 -- @envy platforms "all"
--- @envy deploy "true"
 -- @envy root "true"
 
 BUNDLES = {

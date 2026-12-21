@@ -2911,12 +2911,10 @@ TEST_CASE("cli_parse: --name=value form lands the value for every option kind") 
                                                    "b",
                                                    "--mirror=https://m/",
                                                    "--envy-version=1.2.3",
-                                                   "--deploy=false",
                                                    "--root=false",
                                                    "--platform=all" }) };
     CHECK(*cfg.mirror == "https://m/");
     CHECK(*cfg.envy_version == "1.2.3");
-    CHECK(cfg.deploy == std::optional<bool>{ false });
     CHECK(cfg.root == std::optional<bool>{ false });
     CHECK(cfg.platform_flag == "all");
   }
@@ -3027,15 +3025,12 @@ TEST_CASE("cli_parse: --name value form lands the same values") {
                                                    "https://m/",
                                                    "--envy-version",
                                                    "1.2.3",
-                                                   "--deploy",
-                                                   "false",
                                                    "--root",
                                                    "false",
                                                    "--platform",
                                                    "all" }) };
     CHECK(*cfg.mirror == "https://m/");
     CHECK(*cfg.envy_version == "1.2.3");
-    CHECK(cfg.deploy == std::optional<bool>{ false });
     CHECK(cfg.root == std::optional<bool>{ false });
     CHECK(cfg.platform_flag == "all");
   }
@@ -3197,7 +3192,7 @@ TEST_CASE("cli_parse: options that need a value must get one") {
   rejects({ "envy", "package", "a", "--manifest" });
   rejects({ "envy", "install", "--manifest" });
   rejects({ "envy", "init", "a", "b", "--platform", "all", "--mirror" });
-  rejects({ "envy", "init", "a", "b", "--platform", "all", "--deploy" });
+  rejects({ "envy", "init", "a", "b", "--platform", "all", "--root" });
   rejects({ "envy", "merge-depot", kOtherFile, "--retain" });
   SUBCASE("an empty '=' value counts as no value at all") {
     rejects({ "envy", "install", "--manifest=" });
@@ -3259,9 +3254,9 @@ TEST_CASE("cli_parse: repeated options") {
               "b",
               "--platform",
               "all",
-              "--deploy",
+              "--root",
               "true",
-              "--deploy",
+              "--root",
               "false" });
     rejects({ "envy", "use", "1.2.3", "--mirror", "a", "--mirror", "b" });
     rejects({ "envy", "merge-depot", kOtherFile, "--retain", "a", "--retain", "b" });
@@ -3647,19 +3642,18 @@ TEST_CASE("cli_parse: help is available everywhere and runs nothing") {
 }
 
 TEST_CASE("cli_parse: cmd_init boolean directives") {
-  SUBCASE("both default to an engaged true") {
+  SUBCASE("root defaults to an engaged true") {
     auto const cfg{ accepts<envy::cmd_init::cfg>(
         { "envy", "init", "p", "b", "--platform", "all" }) };
-    CHECK(cfg.deploy == std::optional<bool>{ true });
     CHECK(cfg.root == std::optional<bool>{ true });
   }
 
   SUBCASE("truthy and falsey spellings") {
     for (char const *t : { "true", "1", "yes", "on" }) {
-      INFO("--deploy ", t);
+      INFO("--root ", t);
       CHECK(accepts<envy::cmd_init::cfg>(
-                { "envy", "init", "p", "b", "--platform", "all", "--deploy", t })
-                .deploy == std::optional<bool>{ true });
+                { "envy", "init", "p", "b", "--platform", "all", "--root", t })
+                .root == std::optional<bool>{ true });
     }
     for (char const *f : { "false", "0", "no", "off" }) {
       INFO("--root ", f);
@@ -3670,8 +3664,11 @@ TEST_CASE("cli_parse: cmd_init boolean directives") {
   }
 
   SUBCASE("anything else is an error") {
-    rejects({ "envy", "init", "p", "b", "--platform", "all", "--deploy", "bogus" });
     rejects({ "envy", "init", "p", "b", "--platform", "all", "--root", "maybe" });
+  }
+
+  SUBCASE("--deploy is gone: every project stamps its product scripts") {
+    rejects({ "envy", "init", "p", "b", "--platform", "all", "--deploy", "true" });
   }
 }
 

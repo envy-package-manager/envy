@@ -1216,44 +1216,20 @@ PACKAGES = {}
 }
 
 // ============================================================================
-// @envy deploy directive tests
+// @envy deploy (removed) tests
 // ============================================================================
 
-TEST_CASE("parse_envy_meta extracts deploy true") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin "tools"
--- @envy deploy "true"
-PACKAGES = {}
-)") };
-
-  REQUIRE(directives.deploy.has_value());
-  CHECK(*directives.deploy == true);
-}
-
-TEST_CASE("parse_envy_meta extracts deploy false") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin "tools"
--- @envy deploy "false"
-PACKAGES = {}
-)") };
-
-  REQUIRE(directives.deploy.has_value());
-  CHECK(*directives.deploy == false);
-}
-
-TEST_CASE("parse_envy_meta deploy absent yields nullopt") {
-  auto directives{ envy::parse_envy_meta(R"(
--- @envy bin "tools"
-PACKAGES = {}
-)") };
-
-  CHECK_FALSE(directives.deploy.has_value());
-}
-
-TEST_CASE("parse_envy_meta rejects a deploy that is not true or false") {
-  CHECK_THROWS_WITH_AS(envy::parse_envy_meta("-- @envy deploy \"invalid\"\n"),
-                       doctest::Contains("'@envy deploy' must be \"true\" or \"false\""),
-                       std::runtime_error);
+TEST_CASE("parse_envy_meta reads past a removed deploy, which only its pin rejects") {
+  // An older pin still reads deploy: throwing at parse would stop the re-exec to it.
+  auto const meta{ envy::parse_envy_meta(
+      "-- @envy version \"1.2.3\"\n-- @envy deploy \"true\"\n", "/p/envy.lua") };
+  CHECK(meta.unknown == std::vector<std::string>{ "deploy" });
+  CHECK_NOTHROW(meta.report_unknown("1.2.4"));
+  CHECK_THROWS_WITH_AS(
+      meta.report_unknown("1.2.3"),
+      doctest::Contains("/p/envy.lua: '@envy deploy' directive removed: install always "
+                        "stamps product scripts; delete it"),
+      std::runtime_error);
 }
 
 // ============================================================================

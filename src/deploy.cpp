@@ -376,14 +376,13 @@ script_counts write_product_scripts(fs::path const &bin_dir,
   return counts;
 }
 
-// Deletes envy's files for undeclared platforms, launchers too; with `deploy && prune`,
-// any no product names -- the .bat a Windows product had before the shim among them.
+// Deletes envy's files for undeclared platforms, launchers too; with `prune`, any no
+// product names -- the .bat a Windows product had before the shim among them.
 // Returns product files removed.
 // Case-blind: NTFS's 'TOOL.EXE' is tool's.
 size_t remove_stale_scripts(fs::path const &bin_dir,
                             std::vector<product_info> const &products,
                             std::vector<platform_id> const &platforms,
-                            bool deploy,
                             bool prune) {
   auto const named{ [&](std::string_view name, platform_id plat) {
     return std::ranges::any_of(products, [&](product_info const &p) {
@@ -425,7 +424,7 @@ size_t remove_stale_scripts(fs::path const &bin_dir,
       std::string const product{ exe || bat ? name.substr(0, name.size() - 4) : name };
       bool const launcher{ !exe && util_iequals_ascii(product, "envy") };
       bool const stale{ !declares(platforms, plat) ||
-                        (deploy && prune && !launcher && (bat || !named(product, plat))) };
+                        (prune && !launcher && (bat || !named(product, plat))) };
       if (stale && bootstrap_is_envy_managed(it->path())) {
         found.push_back({ it->path(), launcher ? std::string{} : product, plat });
       }
@@ -522,15 +521,11 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
     if (bootstrap_write_script(bin_dir, plat)) { tui::info("Updated bootstrap script"); }
   }
 
-  bool const deploy{ meta.deploy.value_or(false) };
-  auto const counts{ deploy ? write_product_scripts(bin_dir, products, platforms)
-                            : script_counts{} };
+  auto const counts{ write_product_scripts(bin_dir, products, platforms) };
   // Deletions last, so a refusal above (a user's launcher) deletes nothing.
-  size_t const removed{
-    remove_stale_scripts(bin_dir, products, platforms, deploy, prune)
-  };
+  size_t const removed{ remove_stale_scripts(bin_dir, products, platforms, prune) };
 
-  if (deploy && (counts.created > 0 || counts.updated > 0 || removed > 0)) {
+  if (counts.created > 0 || counts.updated > 0 || removed > 0) {
     tui::info(
         "deploy: %zu product script(s) (%zu created, %zu updated, %zu unchanged, %zu "
         "removed)",
@@ -609,8 +604,7 @@ std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
 }
 
 bool deploy_active(envy_meta const &meta) {
-  return meta.deploy.value_or(false) && meta.platforms &&
-         util_parse_platforms(*meta.platforms) &&
+  return meta.platforms && util_parse_platforms(*meta.platforms) &&
          (!meta.version || *meta.version == reexec_self_version());
 }
 

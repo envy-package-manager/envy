@@ -277,8 +277,8 @@ class TestCommandInstall(_ProductRunBase):
         proj = self.project("subs", {}, [])
         sub = proj / "sub"
         sub.mkdir()
-        header = "".join((proj / "envy.lua").read_text(encoding="utf-8")
-                         .splitlines(keepends=True)[:4])
+        header = "".join(l for l in (proj / "envy.lua").read_text(encoding="utf-8")
+                         .splitlines(keepends=True) if l.startswith("-- @envy "))
         (sub / "probe.lua").write_text(self.probe_spec(), encoding="utf-8")
         (sub / "slow.lua").write_text(self.slow_spec(), encoding="utf-8")
         (sub / "envy.lua").write_text(
@@ -355,22 +355,19 @@ class TestCommandInstall(_ProductRunBase):
 
     # -- what a whole install checks ------------------------------------------
 
-    def undeployed(self, name: str, specs: dict[str, str], packages: list[str],
-                   commands: str) -> Path:
-        """A project without `@envy deploy`, whose COMMANDS are `commands`."""
+    def with_commands(self, name: str, specs: dict[str, str], packages: list[str],
+                      commands: str) -> Path:
+        """A project whose COMMANDS are `commands`."""
         proj = self.project(name, specs, packages)
-        text = (proj / "envy.lua").read_text(encoding="utf-8")
-        self.assertIn('-- @envy deploy "true"\n', text)
-        (proj / "envy.lua").write_text(
-            text.replace('-- @envy deploy "true"\n', "") + f"COMMANDS = {{ {commands} }}\n",
-            encoding="utf-8")
+        with (proj / "envy.lua").open("a", encoding="utf-8") as f:
+            f.write(f"COMMANDS = {{ {commands} }}\n")
         return proj
 
     def test_a_whole_install_checks_commands_against_every_platforms_products(self):
-        """Deployed or not: a product only another OS's package provides is provided."""
+        """A product only another OS's package provides is provided."""
         non_host = "linux" if WINDOWS else "windows"
-        proj = self.undeployed(
-            "undeployed",
+        proj = self.with_commands(
+            "other-os",
             {"t.lua": self.tool_spec("local.t@r1", "T"),
              "o.lua": self.user_spec("local.o@r1", '{ other = "x" }')},
             ['{ spec = "local.t@r1", source = "t.lua" }',
@@ -384,13 +381,13 @@ class TestCommandInstall(_ProductRunBase):
 
     def test_an_install_of_nothing_checks_commands_and_one_of_queries_does_not(self):
         bad = 'x = { "{{nope}}" }'
-        empty = self.undeployed("empty", {}, [], bad)
+        empty = self.with_commands("empty", {}, [], bad)
         r = self.run_envy("install", "--manifest", empty / "envy.lua", env=self.env)
         self.assertNotEqual(0, r.returncode)
         self.assertIn("runs '{{nope}}', which no package provides", r.stderr)
 
-        proj = self.undeployed("queried", {"t.lua": self.tool_spec("local.t@r1", "T")},
-                               ['{ spec = "local.t@r1", source = "t.lua" }'], bad)
+        proj = self.with_commands("queried", {"t.lua": self.tool_spec("local.t@r1", "T")},
+                                  ['{ spec = "local.t@r1", source = "t.lua" }'], bad)
         r = self.run_envy("install", "local.t", "--manifest", proj / "envy.lua",
                           env=self.env)
         self.assertEqual(0, r.returncode, r.stderr)

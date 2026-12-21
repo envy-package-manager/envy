@@ -37,8 +37,6 @@ class TestEnvyInit(EnvyTestCase):
 
         if "mirror" in kwargs:
             cmd.append(f"--mirror={kwargs['mirror']}")
-        if "deploy" in kwargs:
-            cmd.append(f"--deploy={kwargs['deploy']}")
         if "root" in kwargs:
             cmd.append(f"--root={kwargs['root']}")
         if (platform := kwargs.get("platform", test_config.HOST_PLATFORMS)) is not None:
@@ -313,32 +311,11 @@ class TestEnvyInit(EnvyTestCase):
         self.assertIn("---@meta", content)
         self.assertIn("envy", content)
 
-    def test_init_deploy_true_stamps_directive(self) -> None:
-        """--deploy=true stamps deploy directive into manifest."""
-        result = self._run_init(deploy="true")
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        manifest = self._project_dir / "envy.lua"
-        content = manifest.read_text()
-        self.assertIn('@envy deploy "true"', content)
-
-    def test_init_deploy_false_stamps_directive(self) -> None:
-        """--deploy=false stamps deploy directive into manifest."""
-        result = self._run_init(deploy="false")
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        manifest = self._project_dir / "envy.lua"
-        content = manifest.read_text()
-        self.assertIn('@envy deploy "false"', content)
-
-    def test_init_default_deploy_is_true(self) -> None:
-        """Without --deploy, manifest has deploy=true by default."""
+    def test_init_writes_no_deploy_directive(self) -> None:
+        """Every project stamps its product scripts: there is no deploy switch."""
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        manifest = self._project_dir / "envy.lua"
-        content = manifest.read_text()
-        self.assertIn('@envy deploy "true"', content)
+        self.assertNotIn("@envy deploy", (self._project_dir / "envy.lua").read_text())
 
     def test_init_root_true_stamps_directive(self) -> None:
         """--root=true stamps root directive into manifest."""
@@ -366,16 +343,6 @@ class TestEnvyInit(EnvyTestCase):
         manifest = self._project_dir / "envy.lua"
         content = manifest.read_text()
         self.assertIn('@envy root "true"', content)
-
-    def test_init_both_deploy_and_root_stamps_both(self) -> None:
-        """--deploy and --root together stamp both directives."""
-        result = self._run_init(deploy="true", root="false")
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        manifest = self._project_dir / "envy.lua"
-        content = manifest.read_text()
-        self.assertIn('@envy deploy "true"', content)
-        self.assertIn('@envy root "false"', content)
 
     def test_init_requires_platform(self) -> None:
         """--platform has no default; omitting it fails before any write."""

@@ -72,9 +72,9 @@ One form, read identically by envy, both launchers and all four shell hooks: `--
 - a header comment starting `@envy` in any other form (`--@envy`, `version"1.2.3"`, unquoted, `Version`);
 - a value that is empty, padded, non-ASCII, holds a control byte or `!` (envy.bat reads the codepage and expands `!`);
 - a key given twice—no "last wins" for readers to disagree on;
-- `version` not `MAJOR.MINOR.PATCH`; `root`/`deploy` not `"true"`/`"false"`; the removed `bin-dir` (hooks read `bin`).
+- `version` not `MAJOR.MINOR.PATCH`; `root` not `"true"`/`"false"`; the removed `bin-dir` (hooks read `bin`).
 
-An unknown key is an error under the envy `version` pins (a typo) and a warning under any other—unpinned, a `0.0.0` dev build, `ENVY_NO_REEXEC`—which must read past it to re-exec. Errors name the file. Spec and bundle headers share this grammar. Launchers and hooks ignore unknown keys, but the launchers refuse before any network what envy rejects only after they acted: a malformed, padded, empty or repeated directive, or a non-`MAJOR.MINOR.PATCH` `version`. One gap: envy.bat cannot see `!`—delayed expansion eats it first.
+An unknown key is an error under the envy `version` pins (a typo) and a warning under any other—unpinned, a `0.0.0` dev build, `ENVY_NO_REEXEC`—which must read past it to re-exec. The removed `deploy` is judged the same way, naming its removal: every install stamps product scripts. Errors name the file. Spec and bundle headers share this grammar. Launchers and hooks ignore unknown keys, but the launchers refuse before any network what envy rejects only after they acted: a malformed, padded, empty or repeated directive, or a non-`MAJOR.MINOR.PATCH` `version`. One gap: envy.bat cannot see `!`—delayed expansion eats it first.
 
 ### Available Directives
 
@@ -84,8 +84,7 @@ An unknown key is an error under the envy `version` pins (a typo) and a warning 
 | `version` | Yes* | `MAJOR.MINOR.PATCH` envy release to pin |
 | `root` | Optional | `"false"` keeps the upward walk going past this manifest |
 | `bin` | Optional | Directory holding the bootstrap launchers, relative to the manifest. No drive letter, leading separator, `~`, `$` or `%`; `.` and `..` are legal, and `install` judges an escaping one |
-| `platforms` | When the bin dir is stamped | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
-| `deploy` | Optional | `"true"` stamps product and `COMMANDS` entries into `bin`; absent or `"false"`, none |
+| `platforms` | For `install` | `"posix"` (darwin, linux), `"windows"` or `"all"`: the OSs the bin dir serves. See **Platforms** below |
 | `cache-local` | Optional | Project-local cache tree, **relative to the manifest**. Declaring it makes local the project's default |
 | `cache-mode` | Optional | `"local"` or `"shared"`; only needed to override what `cache-local` implies |
 | `state-dir` | Optional | Where the override markers live, relative to the manifest. Default: the manifest's own directory |
@@ -231,7 +230,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 
 ### Platforms
 
-`@envy platforms` fixes a bin dir's contents: `install` writes the launcher—and, under `@envy deploy "true"`, product scripts—for each declared OS and deletes envy's own for any other, so the bin dir depends on the manifest, not the host. Without it `install` refuses to stamp; a host default would let a macOS run restamp `envy` and leave `envy.bat` stale.
+`@envy platforms` fixes a bin dir's contents: `install` writes the launcher and product scripts for each declared OS and deletes envy's own for any other, so the bin dir depends on the manifest, not the host. Without it `install` refuses to stamp; a host default would let a macOS run restamp `envy` and leave `envy.bat` stale.
 
 ```lua
 -- @envy platforms "all"     -- was "posix": next install adds envy.bat + every *.exe
@@ -346,7 +345,7 @@ cd my-project
 
 # 3. IDE setup (one-time)
 #   - .luarc.json already exists in repo
-#   - install rewrote .luarc.json's types path for this machine (under @envy deploy)
+#   - install rewrote .luarc.json's types path for this machine
 ```
 
 **Result:** Bob clones and runs. Zero manual installation.

@@ -54,8 +54,8 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
 std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
                                              manifest const &m);
 
-// install's bin-dir step: stamp declared launchers, product scripts per '@envy deploy';
-// then delete envy's own for undeclared OSs and, with `prune`, scripts no product names.
+// install's bin-dir step: stamp declared launchers and product scripts; then delete
+// envy's own for undeclared OSs and, with `prune`, scripts no product names.
 void deploy_finalize(std::filesystem::path const &bin_dir,
                      std::vector<product_info> const &products,
                      std::vector<platform_id> const &platforms,
@@ -63,8 +63,8 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
                      envy_meta const &meta,
                      bool prune);
 
-// Whether this envy keeps the bin dir's product scripts and phases may run them: '@envy
-// deploy', readable platforms, and no '@envy version' or this envy's.
+// Whether this envy keeps the bin dir's product scripts and phases may run them: readable
+// '@envy platforms', and no '@envy version' or this envy's.
 bool deploy_active(envy_meta const &meta);
 
 // Creates the launchers and product scripts missing from the bin dir for `eng`'s resolved

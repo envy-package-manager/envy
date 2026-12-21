@@ -239,6 +239,7 @@ class TestDisplay(EnvyTestCase):
             )
             + "\n}\n"
         )
+        self.assertEqual(0, self.install(manifest, "--sync-only").returncode)  # a checkout's bin
         code, out = self._run_on_pty("install", "--manifest", manifest)
         self.assertEqual(0, code, out)
         return out
@@ -507,6 +508,7 @@ class TestNoWorkIsSilent(EnvyTestCase):
         manifest = test_config.write_spec_manifest(
             both, [("local.loud@v1", loud), ("local.quiet@v1", quiet)]
         )
+        self.assertEqual(0, self.install(manifest, "--sync-only").returncode)  # a checkout's bin
         code, out = self._run_on_pty("install", "--manifest", manifest)
         self.assertEqual(0, code, out)
 

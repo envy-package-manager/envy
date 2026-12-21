@@ -57,6 +57,7 @@ class TestLoadenvBasic(EnvyTestCase):
 
         # Create manifest that loads helper
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 local helper = envy.loadenv("helper")
 PACKAGES = helper.PACKAGES or {{}}
 """
@@ -97,6 +98,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.loadenv-test@v1", source = "{self.lua_path(spec_path)}" }},
 }}
@@ -136,6 +138,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.phase-loadenv@v1", source = "{self.lua_path(spec_path)}" }},
 }}
@@ -188,6 +191,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.sandbox-test@v1", source = "{self.lua_path(spec_path)}" }},
 }}
@@ -232,6 +236,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.relative-path@v1", source = "{self.lua_path(spec_path)}" }},
 }}
@@ -254,6 +259,7 @@ PACKAGES = {{
 
         # Create manifest using loadenv and extend
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 local helper = envy.loadenv("packages")
 PACKAGES = envy.extend(helper.HELPER_PACKAGES or {{}}, {{
     -- Additional packages would go here
@@ -306,6 +312,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.stdlib-access@v1", source = "{self.lua_path(spec_path)}" }},
 }}
@@ -368,6 +375,7 @@ SETUP = {
         spec_path.write_text(spec_content, encoding="utf-8")
 
         manifest_content = f"""-- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {{
     {{ spec = "local.missing-file@v1", source = "{self.lua_path(spec_path)}" }},
 }}

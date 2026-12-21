@@ -44,7 +44,6 @@ cli_cmd &cmd_init::register_cli(cli_cmd &app, cfg &c) {
            c.pin_sums,
            "Fetch this release's SHA256SUMS and pin its hash in @envy sha256sums, so "
            "bootstrap attests every envy binary it downloads");
-  sub.opt("--deploy", c.deploy, "Set @envy deploy directive (true/false)");
   sub.opt("--root", c.root, "Set @envy root directive (true/false)");
   sub.opt("--platform",
           c.platform_flag,
@@ -103,7 +102,6 @@ std::string stamp_manifest_placeholders(std::string_view content,
                                         std::optional<std::string> const &mirror,
                                         std::string_view bin_dir,
                                         std::string_view platforms,
-                                        std::optional<bool> deploy,
                                         std::optional<bool> root,
                                         std::optional<std::string> const &sums_pin) {
   std::string result{ content };
@@ -125,15 +123,6 @@ std::string stamp_manifest_placeholders(std::string_view content,
     replace_all(result, "@@MIRROR_DIRECTIVE@@", "-- @envy mirror \"" + *mirror + "\"\n");
   } else {
     replace_all(result, "@@MIRROR_DIRECTIVE@@", "");
-  }
-
-  // Add deploy directive if specified
-  if (deploy.has_value()) {
-    replace_all(result,
-                "@@DEPLOY_DIRECTIVE@@",
-                *deploy ? "-- @envy deploy \"true\"\n" : "-- @envy deploy \"false\"\n");
-  } else {
-    replace_all(result, "@@DEPLOY_DIRECTIVE@@", "");
   }
 
   // Add root directive if specified
@@ -250,7 +239,6 @@ void write_manifest(fs::path const &project_dir,
                     std::string_view relative_bin,
                     std::string_view platforms,
                     std::optional<std::string> const &mirror,
-                    std::optional<bool> deploy,
                     std::optional<bool> root,
                     std::optional<std::string> const &sums_pin) {
   fs::path const manifest_path{ project_dir / "envy.lua" };
@@ -258,7 +246,6 @@ void write_manifest(fs::path const &project_dir,
                                                          mirror,
                                                          relative_bin,
                                                          platforms,
-                                                         deploy,
                                                          root,
                                                          sums_pin) };
   util_write_file(manifest_path, content);
@@ -391,7 +378,6 @@ void cmd_init::execute() {
                  relative_bin,
                  cfg_.platform_flag,
                  cfg_.mirror,
-                 cfg_.deploy,
                  cfg_.root,
                  sums_pin);
 

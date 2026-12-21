@@ -1639,6 +1639,7 @@ SETUP = {
         ) as tmp:
             tmp.write("""
 -- @envy bin "tools"
+-- @envy platforms "all"
 PACKAGES = {
   { spec = "local.missing@v1", source = "nonexistent_source.lua" }
 }
