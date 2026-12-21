@@ -596,6 +596,16 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["o"], json.loads(out.read_text("utf-8")))
 
+    def test_a_variant_manifest_alone_leaves_bare_names_to_the_host(self):
+        """No envy.lua for the scripts' launcher to find: their bin dir would only fail, so
+        a lone `--manifest ci.lua` leaves its phases' bare names to the host's PATH."""
+        out = self.work / "ci.json"
+        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n')
+        ci = self.manifest(("local.c@v1", c)).rename(self.work / "ci.lua")
+        r = self.install(ci, env=self.host_tool("rec"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["v"], json.loads(out.read_text("utf-8")))
+
     def test_bare_name_resolves_the_graph_its_build_did(self):
         """`install local.a@v1` leaves local.b@v1 out, so `tag` is the weak fallback's; a
         bare name's process resolves those roots too, not the whole manifest."""

@@ -608,6 +608,15 @@ bool deploy_active(envy_meta const &meta) {
          (!meta.version || *meta.version == reexec_self_version());
 }
 
+bool deploy_launcher_finds_manifest(fs::path const &bin_dir) {
+  std::error_code ec;
+  for (fs::path d{ bin_dir }; !d.empty(); d = d.parent_path()) {
+    if (fs::is_regular_file(d / "envy.lua", ec)) { return true; }
+    if (fs::is_directory(d / ".git", ec) || d == d.parent_path()) { return false; }
+  }
+  return false;
+}
+
 void deploy_refresh(engine const &eng) {
   manifest const *const m{ eng.get_manifest() };
   if (!m || !deploy_active(m->meta)) { return; }

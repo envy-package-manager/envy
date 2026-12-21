@@ -67,6 +67,10 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
 // '@envy platforms', and no '@envy version' or this envy's.
 bool deploy_active(envy_meta const &meta);
 
+// Whether `bin_dir`'s launcher walk, up to a '.git' dir or the root, meets an envy.lua;
+// without one every script there fails. False for an empty path.
+bool deploy_launcher_finds_manifest(std::filesystem::path const &bin_dir);
+
 // Creates the launchers and product scripts missing from the bin dir for `eng`'s resolved
 // graph, before its phases run; install reconciles the rest. A failure only warns.
 void deploy_refresh(engine const &eng);

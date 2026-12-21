@@ -108,10 +108,11 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
   // fetches and bootstrap members build mid-resolution; SETUP pairs probe the host.
   bool const payload{ phase >= pkg_phase::pkg_fetch && phase <= pkg_phase::pkg_install };
   manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
-  std::filesystem::path const bin{ payload && !p->in_any_closure() && m &&
-                                           deploy_active(m->meta)
-                                       ? product_bin_dir(p)
-                                       : std::filesystem::path{} };
+  std::filesystem::path const bin{ [&]() -> std::filesystem::path {
+    if (!payload || p->in_any_closure() || !m || !deploy_active(m->meta)) { return {}; }
+    auto dir{ product_bin_dir(p) };
+    return deploy_launcher_finds_manifest(dir) ? dir : std::filesystem::path{};
+  }() };
   if (!bin.empty()) {
     env_ops_apply(env,
                   { { .name = "PATH",
