@@ -317,7 +317,8 @@ esac
 echo "Downloading envy $ENVY_VERSION..." >&2
 # mktemp, not $$: a predictable name in a sticky /tmp is another user's to pre-create.
 ENVY_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/envy-XXXXXXXX")"
-die() { echo "ERROR: $1" >&2; rm -rf "$ENVY_TMP_DIR"; exit 1; }
+trap 'rm -rf "$ENVY_TMP_DIR"' EXIT  # Ctrl-C too, but not an exec: envy may run from there
+die() { echo "ERROR: $1" >&2; exit 1; }
 ENVY_ARCHIVE="envy-$ENVY_PLATFORM-$ENVY_ARCH.tar.gz"
 ENVY_URL="$ENVY_MIRROR/v$ENVY_VERSION/$ENVY_ARCHIVE"
 
@@ -329,7 +330,7 @@ if [[ -n "$ENVY_SUMS_PIN" ]]; then
     mirror_cat "$ENVY_SUMS_URL" > "$ENVY_TMP_DIR/SHA256SUMS" || die "Failed to download $ENVY_SUMS_URL"
 
     # Anchor the chain on the manifest's pin before trusting anything the sums file says.
-    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/SHA256SUMS")" || { rm -rf "$ENVY_TMP_DIR"; exit 1; }
+    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/SHA256SUMS")" || exit 1
     hex_eq "$ENVY_GOT" "$ENVY_SUMS_PIN" || die "SHA256SUMS does not match the pinned '@envy sha256sums':
        expected $ENVY_SUMS_PIN
        got      $ENVY_GOT
@@ -341,7 +342,7 @@ if [[ -n "$ENVY_SUMS_PIN" ]]; then
         "$ENVY_TMP_DIR/SHA256SUMS" | head -1)"
     [[ -n "$ENVY_WANT" ]] || die "SHA256SUMS lists no entry for $ENVY_ARCHIVE"
 
-    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/$ENVY_ARCHIVE")" || { rm -rf "$ENVY_TMP_DIR"; exit 1; }
+    ENVY_GOT="$(sha256_file "$ENVY_TMP_DIR/$ENVY_ARCHIVE")" || exit 1
     hex_eq "$ENVY_GOT" "$ENVY_WANT" || die "$ENVY_ARCHIVE failed attestation:
        SHA256SUMS says $ENVY_WANT
        downloaded      $ENVY_GOT"

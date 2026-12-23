@@ -14,6 +14,8 @@ import os
 import platform as plat
 import re
 import shutil
+import signal
+import socket
 import socketserver
 import stat
 import subprocess
@@ -1028,6 +1030,29 @@ class BootstrapIntegrationTest(EnvyTestCase):
         cached = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
         self.assertEqual(cached.resolve(), self._running_binary(result.stderr).resolve())
         self.assertEqual([], list(tmp.iterdir()))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX signals")
+    def test_an_interrupted_download_leaves_no_temp(self) -> None:
+        bootstrap = self._setup_test_project("simple.lua")
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            with self.subTest(signal=name), socket.create_server(("127.0.0.1", 0)) as silent:
+                silent.settimeout(20)
+                tmp = self.make_temp_dir("tmp")
+                env = {**os.environ, "TMPDIR": str(tmp),
+                       "ENVY_CACHE_ROOT": str(self._temp_dir / "cache"),
+                       "ENVY_MIRROR": f"http://127.0.0.1:{silent.getsockname()[1]}"}
+                proc = subprocess.Popen([str(bootstrap), "version"], env=env,
+                                        start_new_session=True, stderr=subprocess.DEVNULL)
+                self.addCleanup(proc.kill)
+                with silent.accept()[0] as asked:  # curl's request, never answered
+                    asked.recv(1)
+                    self.assertEqual(1, len(os.listdir(tmp)))
+                    os.killpg(proc.pid, getattr(signal, name))  # as Ctrl-C and a hangup do
+                    self.assertNotEqual(0, proc.wait(timeout=20))
+                deadline = time.monotonic() + 5  # its `rm` can outlast a killed bash
+                while os.listdir(tmp) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual([], os.listdir(tmp))
 
     def test_a_download_that_cannot_install_runs_and_keeps_only_itself(self) -> None:
         """An unwritable cache: the download runs from temp, minus its archive and sums."""

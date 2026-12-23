@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -154,6 +155,23 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         code, stderr, took = self.signal_mid_script(manifest, "SIGTERM")
         self.assertEqual(128 + signal.SIGTERM, code, stderr)
         self.assertLess(took, 10.0)
+
+    def test_a_stalled_git_fetch(self):
+        """macOS hands libgit2 the system's certificates through a file in TMPDIR."""
+        with socket.create_server(("127.0.0.1", 0)) as silent:  # accepts, never answers
+            url = f"http://127.0.0.1:{silent.getsockname()[1]}/r.git"
+            manifest = self.manifest(f'FETCH = {{ source = "{url}", ref = "main" }}')
+            proc = subprocess.Popen(
+                self.argv(manifest), env=self.env(), cwd=self.work,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self.addCleanup(proc.stderr.close)
+            self.addCleanup(proc.kill)
+            silent.settimeout(20)
+            with silent.accept()[0] as asked:
+                asked.recv(1)  # the request is out, so the certificates are loaded
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(128 + signal.SIGTERM, proc.wait(timeout=20))
+        self.assertEqual([], os.listdir(self.tmp), "left in TMPDIR")
 
     def test_the_next_install_is_not_written_to(self):
         def body(word: str) -> str:
