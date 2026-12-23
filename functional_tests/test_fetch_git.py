@@ -336,6 +336,39 @@ class TestFetchGit(EnvyTestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("ref", result.stderr.lower())
 
+    def fetch_into(self, dest: Path, repo: Path, ref: str):
+        return test_config.run(
+            [str(self.envy), "fetch", str(repo), str(dest), "--ref", ref],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_a_directory_with_files_in_it_is_refused(self):
+        """A clone once began by deleting whatever the destination held."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        dest = self.make_temp_dir("mine")
+        (dest / "notes").mkdir()
+        (dest / "notes" / "n.txt").write_text("precious")
+        for ref in ("nosuch", "main"):
+            with self.subTest(ref):
+                result = self.fetch_into(dest, repo, ref)
+                self.assertNotEqual(0, result.returncode, result.stderr)
+                self.assertEqual("precious", (dest / "notes" / "n.txt").read_text())
+                self.assertIn("not an empty directory", result.stderr)
+
+    def test_a_failed_clone_leaves_the_destination_as_it_was(self):
+        """So correcting the ref and running it again is not refused."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        empty = self.make_temp_dir("empty")
+        for dest, was_there in ((empty, True), (empty / "new", False)):
+            with self.subTest(was_there=was_there):
+                self.assertNotEqual(0, self.fetch_into(dest, repo, "nosuch").returncode)
+                self.assertEqual(was_there, dest.exists())
+                self.assertEqual([], list(dest.glob("*")))
+        result = self.fetch_into(empty, repo, "main")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("from git", (empty / "g.txt").read_text())
+
     # ========================================================================
     # Edge Cases
     # ========================================================================

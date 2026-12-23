@@ -110,6 +110,36 @@ fetch_result fetch_local_file(std::string const &canonical_path,
                        .resolved_destination = dest };
 }
 
+// As git clone: only a new or an empty destination, left as it was found on failure, so
+// the caller's own files are safe and trying again is not refused.
+void fetch_git_into(fetch_request_git const &req,
+                    std::filesystem::path const &dest,
+                    std::string const &trace_spec,
+                    std::mutex &predicates) {
+  std::error_code ec;
+  bool const existed{ std::filesystem::exists(dest, ec) };
+  if (ec || (existed && (!std::filesystem::is_directory(dest, ec) ||
+                         !std::filesystem::is_empty(dest, ec) || ec))) {
+    throw_runtime_error({ "fetch: git destination exists and is not an empty directory: ",
+                          dest });
+  }
+
+  try {
+    fetch_git(req, dest, trace_spec, predicates);
+  } catch (...) {
+    if (!existed) {
+      tree_remove_best_effort(dest);
+    } else {
+      std::vector<std::filesystem::directory_entry> const partial{
+        std::filesystem::directory_iterator{ dest, ec },
+        std::filesystem::directory_iterator{}
+      };
+      for (auto const &entry : partial) { tree_remove_best_effort(entry.path()); }
+    }
+    throw;
+  }
+}
+
 fetch_result fetch_single(fetch_request const &request,
                           std::string const &trace_spec,
                           std::mutex &predicates) {
@@ -123,7 +153,7 @@ fetch_result fetch_single(fetch_request const &request,
     return info;
   } };
 
-  // Each attempt re-runs the backend's own setup, including the destination wipe.
+  // Each attempt re-runs the backend's own setup, including truncating the destination.
   auto const retrying{ [&](auto const &req, auto const &attempt) -> fetch_result {
     std::optional<fetch_result> result;
     fetch_retrying([&] { result = attempt(); }, req.progress, trace_spec, req.source);
@@ -171,8 +201,7 @@ fetch_result fetch_single(fetch_request const &request,
           // Retried per repository inside: one blip must not restart a submodule tree.
           [&](fetch_request_git const &req) -> fetch_result {
             auto const dest{ prepare_destination(req.destination) };
-            tree_remove_best_effort(dest);
-            fetch_git(req, dest, trace_spec, predicates);
+            fetch_git_into(req, dest, trace_spec, predicates);
             return fetch_result{ .scheme = req.scheme,
                                  .resolved_source = std::filesystem::path{ req.source },
                                  .resolved_destination = dest };
