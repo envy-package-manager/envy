@@ -531,8 +531,25 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   if (!counts.shim.empty()) { warn_if_git_ignores(counts.shim); }  // one probe, if any
 }
 
-std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> provided,
                                              manifest const &m) {
+  // One entry per name, for every platform any of its providers serves with a script.
+  std::vector<product_info> products;
+  for (auto &p : provided) {
+    auto const same{
+      std::ranges::find(products, p.product_name, &product_info::product_name)
+    };
+    if (same == products.end()) {
+      products.push_back(std::move(p));
+    } else if (p.script && !same->script) {
+      *same = std::move(p);
+    } else if (p.script && (p.platforms.empty() || same->platforms.empty())) {
+      same->platforms.clear();
+    } else if (p.script) {
+      same->platforms.insert(same->platforms.end(), p.platforms.begin(), p.platforms.end());
+    }
+  }
+
   // Everywhere: off its platforms a command's entry runs nothing, rather than not exist
   // for a hook or build script that calls it on every OS.
   for (auto const &c : m.commands) {

@@ -313,6 +313,8 @@ script_write util_write_script(std::filesystem::path const &path,
 struct platform_target {
   std::string_view os;
   std::string_view arch;
+
+  bool operator==(platform_target const &) const = default;
 };
 
 // Empty constraints = match all. Checks target_os or "target_os-target_arch" membership.

@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include "deploy.h"
+#include "envy_release.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_error_formatter.h"
 #include "manifest.h"
@@ -468,9 +469,10 @@ void engine::wire_dependency(pkg *parent,
   propagate_closures(parent, dep);
 }
 
-engine::engine(cache &cache, manifest const *manifest)
+engine::engine(cache &cache, manifest const *manifest, platform_target target)
     : cache_(cache),
       manifest_(manifest),
+      target_(target),
       default_shell_decl_(manifest ? manifest->get_default_shell() : default_shell_decl{}),
       core_(make_trace_observer()) {}
 
@@ -676,8 +678,11 @@ pkg *engine::ensure_pkg(pkg_cfg const *cfg) {
     }
 
     // Merge explicit SETUP selection across referrers (union). Selection is
-    // explicit-only: a referrer that omits `setup` requests nothing.
-    if (cfg->setup) { merge_setup_selection(result, *cfg->setup, cfg->parent); }
+    // explicit-only: a referrer that omits `setup` requests nothing. Another platform's
+    // entry selects nothing here, even in its own graph, whose fetch closures run.
+    if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
+      merge_setup_selection(result, *cfg->setup, cfg->parent);
+    }
 
     // Task creation must be atomic with the packages_ insert (still under
     // mutex_; engine mutex -> core mutex ordering, never reversed): a second
@@ -704,7 +709,7 @@ pkg *engine::find_exact(pkg_key const &key) const {
 pkg *engine::find_product_provider(std::string const &product_name) const {
   std::lock_guard const lock(mutex_);
   auto const it{ product_registry_.find(product_name) };
-  return it == product_registry_.end() ? nullptr : it->second;
+  return it == product_registry_.end() ? nullptr : it->second.p;
 }
 
 std::vector<product_info> engine::collect_all_products() const {
@@ -750,7 +755,8 @@ std::vector<product_info> engine::collect_all_products() const {
   }
 
   util_sort(infos, [](product_info const &a, product_info const &b) {
-    return a.product_name < b.product_name;
+    return std::tie(a.product_name, a.provider_canonical) <
+           std::tie(b.product_name, b.provider_canonical);
   });
 
   return infos;
@@ -1422,14 +1428,60 @@ void engine::process_fetch_dependencies(pkg *p) {
   }
 }
 
+namespace {
+
+std::vector<pkg_cfg const *> filter_platform(std::vector<pkg_cfg const *> cfgs,
+                                             platform_target on) {
+  std::erase_if(cfgs, [&](auto const *cfg) {
+    return !util_platform_matches(cfg->platforms, on);
+  });
+  return cfgs;
+}
+
+}  // namespace
+
 std::vector<pkg_cfg const *> engine_filter_host_platform(
     std::vector<pkg_cfg const *> const &cfgs) {
-  std::vector<pkg_cfg const *> result;
-  result.reserve(cfgs.size());
-  for (auto const *cfg : cfgs) {
-    if (util_platform_matches(cfg->platforms, platform::host())) { result.push_back(cfg); }
+  return filter_platform(cfgs, platform::host());
+}
+
+std::vector<foreign_platform> engine_foreign_platforms(manifest const &m) {
+  auto const roots_on{ [&](platform_target on) {
+    return filter_platform({ m.packages.begin(), m.packages.end() }, on);
+  } };
+  std::vector<foreign_platform> found{ { platform::host(), roots_on(platform::host()) } };
+  for (auto const on : kEnvyReleaseTargets) {
+    auto roots{ roots_on(on) };
+    if (!roots.empty() &&
+        std::ranges::find(found, roots, &foreign_platform::roots) == found.end()) {
+      found.push_back({ on, std::move(roots) });
+    }
   }
-  return result;
+  found.erase(found.begin());
+  return found;
+}
+
+void engine_visit_foreign(cache &c,
+                          manifest const &m,
+                          std::vector<foreign_platform> const &platforms,
+                          bool ignore_depot,
+                          function_ref<void(engine &)> visit) {
+  for (auto const &[on, roots] : platforms) {
+    engine eng{ c, &m, on };
+    eng.set_quiet_idle_outcomes(true);
+    eng.set_ignore_depot(ignore_depot);
+    try {
+      eng.resolve_graph(roots);
+    } catch (unresolved_reference_error const &e) {
+      // Specs load as this host's: one of its branches may name a package only it has.
+      tui::debug("resolve: %s-%s: %s",
+                 std::string{ on.os }.c_str(),
+                 std::string{ on.arch }.c_str(),
+                 e.what());
+    }
+    visit(eng);
+    for (pkg const *p : eng.packages()) { tui::section_delete(p->tui_section); }
+  }
 }
 
 std::vector<pkg_cfg const *> engine_resolve_targets(
@@ -1528,11 +1580,13 @@ void engine::register_products(pkg *p) {
   // nested, so this never inverts the resolution loop's mutex_ → deps_mutex
   // order. Sorted so a package declaring several colliding products always
   // reports the same one first.
-  auto const names{ [p] {
-    std::vector<std::string> n;
+  auto const names{ [&] {
+    std::vector<std::pair<std::string, bool>> n;
     std::lock_guard const deps_lock(p->deps_mutex);
     n.reserve(p->products.size());
-    for (auto const &[product_name, _] : p->products) { n.push_back(product_name); }
+    for (auto const &[product_name, entry] : p->products) {
+      n.emplace_back(product_name, entry.admits(target_, p->resolved_platforms));
+    }
     util_sort(n);
     return n;
   }() };
@@ -1540,13 +1594,24 @@ void engine::register_products(pkg *p) {
   if (names.empty()) { return; }
 
   std::lock_guard const lock(mutex_);
-  for (auto const &product_name : names) {
-    auto const [it, inserted]{ product_registry_.emplace(product_name, p) };
-    if (inserted || it->second == p) { continue; }
+  for (auto const &[product_name, here] : names) {
+    auto const [it, inserted]{ product_registry_.emplace(product_name,
+                                                             product_provider{ p, here }) };
+    product_provider &held{ it->second };
+    if (inserted || held.p == p) { continue; }
+
+    // One provider per platform. Another platform's rule breaks there, not here: its specs
+    // ran as this host's, so its graph is a guess.
+    if (!here || !held.here || target_ != platform::host()) {
+      if (here != held.here ? here : p->key.canonical() < held.p->key.canonical()) {
+        held = { p, here };
+      }
+      continue;
+    }
 
     // Whichever provider registered first is scheduling-dependent; name them in
     // sorted order so the message is reproducible.
-    auto const &a{ it->second->cfg->identity };
+    auto const &a{ held.p->cfg->identity };
     auto const &b{ p->cfg->identity };
     throw_runtime_error({ "Product '",
                           product_name,
@@ -1603,7 +1668,7 @@ void engine::validate_product_commands() {
       if (!package->spec_fetch_completed) { continue; }  // half-loaded; each render checks
       std::lock_guard const deps_lock(package->deps_mutex);
       for (auto const &[name, entry] : package->products) {
-        if (entry.is_command() && entry.on_host(package->resolved_platforms)) {
+        if (entry.is_command() && entry.admits(target_, package->resolved_platforms)) {
           commands.emplace_back(package.get(), name);
         }
       }
@@ -1789,7 +1854,7 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
   }
 
   validate_product_fallbacks();
-  validate_product_commands();
+  if (target_ == platform::host()) { validate_product_commands(); }  // runs its functions
   validate_setup_selections();
   resolving_ = false;
 }

@@ -72,18 +72,17 @@ struct product_entry {
   std::vector<std::string> platforms;  // empty = inherit from package
 
   bool is_command() const;
-  // Whether its platforms and its package's both admit this host.
-  bool on_host(std::vector<std::string> const &pkg_platforms) const;
+  // Whether its platforms and its package's both admit `on`.
+  bool admits(platform_target on, std::vector<std::string> const &pkg_platforms) const;
 };
 
 inline bool product_entry::is_command() const {
   return !std::holds_alternative<std::string>(value);
 }
 
-inline bool product_entry::on_host(std::vector<std::string> const &pkg_platforms) const {
-  return util_platform_matches(util_platform_intersect(platforms, pkg_platforms),
-                               platform::os_name(),
-                               platform::arch_name());
+inline bool product_entry::admits(platform_target on,
+                                  std::vector<std::string> const &pkg_platforms) const {
+  return util_platform_matches(platforms, on) && util_platform_matches(pkg_platforms, on);
 }
 
 struct pkg {

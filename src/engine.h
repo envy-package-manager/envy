@@ -6,6 +6,7 @@
 #include "pkg_cfg.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
+#include "platform.h"
 #include "product_value.h"
 #include "shell.h"
 #include "task_engine.h"
@@ -81,8 +82,13 @@ class run_failures : public std::runtime_error {
 // resolution, registries) live here; scheduling lives in task_engine.
 class engine : unmovable {
  public:
-  engine(cache &cache, manifest const *manifest = nullptr);
+  // `target`: the platform whose graph this resolves; only the host's may run.
+  engine(cache &cache,
+         manifest const *manifest = nullptr,
+         platform_target target = platform::host());
   ~engine();
+
+  platform_target target() const { return target_; }
 
   pkg *ensure_pkg(pkg_cfg const *cfg);
 
@@ -280,6 +286,7 @@ class engine : unmovable {
 
   cache &cache_;
   manifest const *manifest_{ nullptr };  // For bundle fetch function lookup
+  platform_target const target_;
 
   // DEFAULT_SHELL: the declaration is parsed at construction (so a malformed one
   // fails the run early), the function form evaluated by the #default_shell task.
@@ -318,8 +325,12 @@ class engine : unmovable {
   std::atomic_bool resolving_{ false };              // inside resolve_graph, or it threw
   std::unordered_set<std::string> logged_failures_;  // guarded by mutex_
 
-  // Product registry: maps product name → provider package (built during resolution)
-  std::unordered_map<std::string, pkg *> product_registry_;
+  // Product name → its one provider on target_, or a package offering it elsewhere alone.
+  struct product_provider {
+    pkg *p;
+    bool here;  // the entry's platforms admit target_
+  };
+  std::unordered_map<std::string, product_provider> product_registry_;
 
   // Bundle registry: maps bundle identity → bundle (populated during fetch)
   std::unordered_map<std::string, std::unique_ptr<bundle>> bundle_registry_;
@@ -343,6 +354,21 @@ resolved_shell pkg_default_shell(pkg *p);
 
 // `p`'s shell if it resolves now (see default_shell_known), else nullopt.
 std::optional<resolved_shell> pkg_known_shell(pkg *p);
+
+// A platform whose PACKAGES entries are neither this host's nor those of one listed before.
+struct foreign_platform {
+  platform_target on;
+  std::vector<pkg_cfg const *> roots;
+};
+std::vector<foreign_platform> engine_foreign_platforms(manifest const &m);
+
+// Calls `visit` with each one's graph, resolved in a throwaway engine: what the project
+// provides there. Installs nothing but what a spec fetch needs.
+void engine_visit_foreign(cache &c,
+                          manifest const &m,
+                          std::vector<foreign_platform> const &platforms,
+                          bool ignore_depot,
+                          function_ref<void(engine &)> visit);
 
 // Filter pkg_cfgs to those matching the current host platform.
 // Packages with empty platforms match all hosts.

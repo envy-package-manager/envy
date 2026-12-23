@@ -167,16 +167,9 @@ bool install_project(cmd_install::cfg const &cfg,
   deploy_prepare_bin_dir(bin_dir, m.manifest_path, m.meta);
 
   auto const host{ engine_resolve_targets(m.packages, cfg.queries, "install") };
-  auto const other{
-    [&] {  // their scripts live here too (a query names host packages only)
-      std::vector<pkg_cfg const *> v;
-      if (!cfg.queries.empty()) { return v; }
-      std::ranges::copy_if(m.packages, std::back_inserter(v), [&](auto const *t) {
-        return std::ranges::find(host, t) == host.end();
-      });
-      return v;
-    }()
-  };
+  // Their scripts live here too (a query names host packages only).
+  auto const foreign{ cfg.queries.empty() ? engine_foreign_platforms(m)
+                                          : std::vector<foreign_platform>{} };
 
   engine eng{ c, &m };
   eng.set_quiet_idle_outcomes(for_run);
@@ -185,9 +178,16 @@ bool install_project(cmd_install::cfg const &cfg,
   update_luarc_types_path(manifest_dir, m.meta);
   // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
   bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
-  auto const finalize{ [&](bool prune) {
+  auto const all_products{ [&] {
+    auto products{ eng.collect_all_products() };
+    engine_visit_foreign(c, m, foreign, cfg.ignore_depot, [&](engine &other) {
+      std::ranges::move(other.collect_all_products(), std::back_inserter(products));
+    });
+    return products;
+  } };
+  auto const finalize{ [&](std::vector<product_info> products, bool prune) {
     deploy_finalize(bin_dir,
-                    deploy_bin_entries(eng.collect_all_products(), m),
+                    deploy_bin_entries(std::move(products), m),
                     platforms,
                     m.manifest_path,
                     m.meta,
@@ -195,11 +195,10 @@ bool install_project(cmd_install::cfg const &cfg,
   } };
 
   if (cfg.sync_only || m.packages.empty()) {
-    if (!m.packages.empty()) {  // installs nothing
-      eng.resolve_graph({ m.packages.begin(), m.packages.end() });
-    }
-    if (check_runs) { check_commands(m, eng.collect_all_products()); }
-    finalize(whole);
+    if (!host.empty()) { eng.resolve_graph(host); }  // installs nothing
+    auto const products{ all_products() };
+    if (check_runs) { check_commands(m, products); }
+    finalize(products, whole);
     return true;
   }
 
@@ -207,7 +206,7 @@ bool install_project(cmd_install::cfg const &cfg,
   eng.resolve_graph(host);
   // Stamped before any phase runs: phases find their dependencies' products by bare name
   // in the bin dir. Other platforms' packages resolve after the run, so pruning waits.
-  finalize(whole && other.empty());
+  finalize(eng.collect_all_products(), whole && foreign.empty());
   eng.run_to_completion();  // throws on failure
 
   // Activation keeps state under the top project; the report reads this host's graph.
@@ -215,11 +214,9 @@ bool install_project(cmd_install::cfg const &cfg,
     pkg_state_report_unused(eng, m);
   }
 
-  if (!other.empty()) {
-    eng.resolve_graph(other);
-    finalize(whole);
-  }
-  if (check_runs) { check_commands(m, eng.collect_all_products()); }
+  auto const products{ all_products() };
+  if (!foreign.empty()) { finalize(products, whole); }
+  if (check_runs) { check_commands(m, products); }
   return true;
 }
 

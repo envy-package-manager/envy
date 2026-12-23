@@ -959,9 +959,105 @@ class TestPerPlatformEntries(PlatformFilterBase):
 
     # -- SETUP --------------------------------------------------------------
 
+    def test_per_platform_setup_selection_installs(self):
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here", "there"))
+        m = self.manifest(
+            self.entry("x", 'setup = { "here" }', HOST),
+            self.entry("x", 'setup = { "there" }', FOREIGN),
+        )
+        self.ok(m, "install")
+        self.assertEqual(["here"], self.done())
+        self.ok(m, "install", "--sync-only")
+
+    def test_a_foreign_packages_dependency_may_select_a_pair(self):
+        self.cached("x", self.pairs("there"))
+        self.spec(
+            "w",
+            'DEPENDENCIES = { { spec = "local.x@v1", source = "x.lua",'
+            ' setup = { "there" } } }\nUSER_MANAGED = true\n' + self.pairs("m"),
+        )
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "install")
+        self.assertEqual([], self.done())
+
     # -- references across the platform line --------------------------------
 
+    def test_a_foreign_package_may_reference_an_unconstrained_one(self):
+        self.cached("x")
+        self.cached("w", 'DEPENDENCIES = { { spec = "local.x" } }')
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "install")
+
+    def test_a_host_branch_may_reference_a_host_only_package(self):
+        """Specs load as this host even for another platform's graph, whose roots lack
+        what this host's branch names."""
+        self.cached("brew")
+        self.cached(
+            "x",
+            f'if envy.PLATFORM == "{HOST}" then\n'
+            '  DEPENDENCIES = { { spec = "local.brew" } }\nend\n'
+            'PRODUCTS = { xt = "payload" }',
+        )
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        m = self.manifest(
+            self.entry("brew", platforms=HOST),
+            self.entry("x"),
+            self.entry("w", platforms=FOREIGN),
+        )
+        self.ok(m, "install")
+        self.assertLessEqual({"xt", "xt.exe"}, set(self.scripts()))
+
     # -- products -----------------------------------------------------------
+
+    def test_disjoint_entries_may_provide_one_product(self):
+        for name in ("here", "there"):
+            self.cached(name, 'PRODUCTS = { python = "payload" }', f'f:write("{name}")')
+        m = self.manifest(
+            self.entry("here", platforms=HOST), self.entry("there", platforms=FOREIGN)
+        )
+        want = ["python", "python.exe"]
+        for cmd in (["install"], ["install", "--sync-only"], ["install"]):
+            self.ok(m, *cmd)
+            self.assertEqual(want, self.scripts(), cmd)
+        self.assertIn("local.here@v1", self.ok(m, "product").stderr)
+        listed = json.loads(self.ok(m, "product", "--json").stdout)
+        self.assertIn("local.here@v1", listed["python"])
+        self.assertEqual("here", self.payload(self.ok(m, "package", "local.here")))
+
+    def test_disjoint_product_platforms_may_share_a_name(self):
+        """The platforms sit on the products, not the entries: both packages install."""
+        for name, on in (("here", HOST), ("there", FOREIGN)):
+            self.cached(
+                name,
+                f'PRODUCTS = {{ python = {{ value = "payload", platforms = {{ "{on}" }} }} }}',
+            )
+        m = self.manifest(self.entry("here"), self.entry("there"))
+        self.ok(m, "install")
+        self.assertEqual(["python", "python.exe"], self.scripts())
+        listed = json.loads(self.ok(m, "product", "--json").stdout)
+        self.assertIn("local.here@v1", listed["python"])
+        self.assertIn("local.here@v1", self.ok(m, "product", "python").stdout)
+
+    def test_two_providers_on_one_platform_still_collide(self):
+        for name in ("a", "b"):
+            self.cached(name, 'PRODUCTS = { python = "payload" }')
+        m = self.manifest(self.entry("a"), self.entry("b", platforms=HOST))
+        r = self.run_cmd("install", m)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Product 'python' provided by multiple specs", r.stderr)
+
+    def test_a_split_entry_stamps_what_one_entry_does(self):
+        self.cached("t", 'PRODUCTS = { tt = "payload" }')
+        here = self.entry("t", platforms=HOST)
+        there = self.entry("t", platforms=FOREIGN)
+        self.ok(self.manifest(self.entry("t")), "install")
+        want = self.scripts()
+        self.assertEqual(["tt", "tt.exe"], want)
+        for entries in ((here, there), (there, here)):
+            m = self.manifest(*entries)
+            for cmd in (["install"], ["install", "--sync-only"]):
+                self.ok(m, *cmd)
+                self.assertEqual(want, self.scripts(), (entries, cmd))
 
     # -- queries ------------------------------------------------------------
 

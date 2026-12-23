@@ -25,7 +25,8 @@ relative path with no `..` component. `platforms` narrows one product; the effec
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
-script. `script = false`
+script. A name has one provider per platform: a darwin-only and a windows-only package may
+both provide `python`. `script = false`
 suppresses the bin-dir wrapper: no bare name in a shell or a phase (see `docs/commands.md`
 for `install`).
 
@@ -70,7 +71,7 @@ PRODUCTS = {
   list. Trim a directory that ends an argument: PowerShell 5.1 cannot quote a trailing
   `\` beside a space.
 - `{{name}}` is a product of the provider or its dependency closure; the registry admits
-  one provider per name, so it names exactly one. A product dependency pins the name to
+  one provider per name here, so it names exactly one. A product dependency pins the name to
   its provider, which must declare it (a weak fallback may provide it transitively). In the graph but outside the closure is
   an error, checked once resolution converges (`validate_product_commands`) for every
   command whose `platforms` admit the host. An edge that exists only for a command can
@@ -207,8 +208,9 @@ an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs a
 `$(envy product x)` stays quiet; a lazy install still reports. A name `COMMANDS`
 also declares still answers with the product: naming the product asks for it. A name only
 `COMMANDS` runs fails, saying how it runs, or that it doesn't on this host. Running is `envy bin`'s, what deployed scripts call (see
-`docs/commands.md`). With no argument it lists every product:
+`docs/commands.md`). With no argument it lists every platform's products, each name once,
+as this host provides it if it does:
 aligned `name  value  provider (user-managed)` rows on stderr (a command as declared; a function's result, or `(function)` off its platforms), or
 with `--json` a `{ name: resolved_value }` object on stdout, a command as its argv array
-(`null` where its `platforms` exclude the host, since nothing validated what it names) —
+(`null` where this host has no such command, since nothing validated what it names) —
 which needs no install, since paths are recomputed from the providers' cache keys.

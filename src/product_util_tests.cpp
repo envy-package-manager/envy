@@ -912,12 +912,12 @@ TEST_CASE("product_util_check_payload: each file pkg/ lacks, for host products o
       doctest::Contains("product 'dir' names real, which INSTALL did not produce"),
       std::runtime_error);
 
-  CHECK(path("x").on_host({}));
-  CHECK_FALSE(p->products["off"].on_host({}));
+  CHECK(path("x").admits(platform::host(), {}));
+  CHECK_FALSE(p->products["off"].admits(platform::host(), {}));
   CHECK_FALSE(product_entry{ .value = std::string{ "x" },
                              .script = false,
                              .platforms = { "linux" } }
-                  .on_host({ "windows" }));
+                  .admits(platform::host(), { "windows" }));
 }
 
 }  // namespace envy

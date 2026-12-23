@@ -47,11 +47,12 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
                             std::filesystem::path const &manifest_path,
                             envy_meta const &meta);
 
-// What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
-// platform -- the product's file where one shares its name. Throws for two whose names
-// differ by case alone on an OS '@envy platforms' declares: NTFS and APFS hold one file.
-// Throws for one whose file would be the manifest itself ('@envy bin "."').
-std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+// What the bin dir holds a file for: each name in `provided` once, for every platform any
+// of its providers scripts it on, plus each of `m`'s COMMANDS everywhere -- the product's
+// file where one shares its name. Throws for two whose names differ by case alone on an OS
+// '@envy platforms' declares: NTFS and APFS hold one file. Throws for one whose file would
+// be the manifest itself ('@envy bin "."').
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> provided,
                                              manifest const &m);
 
 // install's bin-dir step: stamp declared launchers and product scripts; then delete
