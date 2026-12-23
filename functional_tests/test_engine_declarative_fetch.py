@@ -367,6 +367,27 @@ end
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual({"sdk.txt"}, payload)
 
+    def test_a_pin_beside_a_list_of_sources_is_an_error(self):
+        """The author believes the download is verified; it was not."""
+        source = self.lua_path("simple.lua")
+        pin = f'sha256 = "{"0" * 64}"'
+        for name, fetch in (
+            ("pin_string", f'{{ "{source}", {pin} }}'),
+            ("pin_table", f'{{ {{ source = "{source}" }}, {pin} }}'),
+            (
+                "pin_envy_fetch",
+                f'function(tmp) envy.fetch({{ "{source}", {pin} }}, {{ dest = tmp }}) end',
+            ),
+            (
+                "pin_commit_fetch",
+                f'function(tmp) envy.commit_fetch({{ "simple.lua", {pin} }}) end',
+            ),
+        ):
+            with self.subTest(fetch):
+                run, _ = self.install_spec(name, f"FETCH = {fetch}")
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertIn("has the key 'sha256'", run.stderr)
+
     def test_declarative_fetch_destination_resolves_collision(self):
         """dest field can resolve what would otherwise be a filename collision."""
         subdir1 = self.test_files_dir / "a"
