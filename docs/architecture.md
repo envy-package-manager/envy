@@ -651,7 +651,8 @@ Commands implement `void execute()`; failure is an exception, which the CLI turn
 **Simple commands:** Synchronous work, no parallelism needed.
 
 **Package commands:** create an engine over the loaded manifest and hand it the targets;
-failure is an exception carrying every package's message, deduplicated and sorted.
+failure is a `run_failures` carrying every package's message, deduplicated and sorted
+(`docs/spec_resolution.md`, Error Propagation).
 ```cpp
 void cmd_vendor::execute() {
   auto const [m, c]{ cmd_startup_load("vendor", ..., cmd_load::MUTATE) };

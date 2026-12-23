@@ -14,6 +14,7 @@
 
 #include "cli_parse.h"
 
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -119,19 +120,25 @@ void cmd_export::execute() {
   eng.resolve_graph(targets);
   deploy_refresh(eng);
 
-  // Extend all targets to completion and wait
+  // Extend all targets to completion and wait. A failure still lists what was exported:
+  // those archives are finished, and their hashes are what a depot needs.
   for (auto const &key : target_keys) { eng.extend_to_completion(key); }
-  for (auto const &key : target_keys) { eng.wait_for_completion(key); }
+  std::exception_ptr failure;
+  try {
+    eng.wait_for_completion(target_keys);
+  } catch (run_failures const &) { failure = std::current_exception(); }
 
-  // Delete TUI sections, then print results in deterministic target order
+  // Delete TUI sections (after a failure they say who failed), then print results in
+  // deterministic target order
   for (auto const &key : target_keys) {
     pkg *p{ eng.find_exact(key) };
-    if (p && p->tui_section) { tui::section_delete(p->tui_section); }
+    if (p && p->tui_section && !failure) { tui::section_delete(p->tui_section); }
   }
   for (auto const &key : target_keys) {
     auto const *line{ eng.get_export_result(key) };
     if (line && !line->empty()) { tui::print_stdout("%s", line->c_str()); }
   }
+  if (failure) { std::rethrow_exception(failure); }
 }
 
 }  // namespace envy

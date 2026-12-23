@@ -1,6 +1,7 @@
 #include "aws_util.h"
 #include "cli.h"
 #include "cmd.h"
+#include "engine.h"
 #include "env_ops.h"
 #include "libgit2_util.h"
 #include "product_shim.h"
@@ -115,6 +116,9 @@ int main(int argc, char *argv[]) {
       }
     } catch (envy::exec_request &er) {
       exec = std::move(er);
+    } catch (envy::run_failures const &ex) {
+      for (auto const &error : ex.unsaid) { envy::tui::error("%s", error.c_str()); }
+      return EXIT_FAILURE;
     } catch (std::exception const &ex) {
       envy::tui::error("%s", ex.what());
       return EXIT_FAILURE;

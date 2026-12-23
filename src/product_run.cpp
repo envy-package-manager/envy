@@ -16,7 +16,10 @@ namespace envy {
 
 void product_run_install(engine &eng, std::vector<pkg *> const &providers) {
   for (pkg *p : providers) { eng.extend_dependencies_to_completion(p); }
-  for (pkg *p : providers) { eng.wait_for_completion(p->key); }
+  std::vector<pkg_key> keys;
+  keys.reserve(providers.size());
+  for (pkg const *p : providers) { keys.push_back(p->key); }
+  eng.wait_for_completion(keys);
 }
 
 std::string product_run_program(std::string const &value,

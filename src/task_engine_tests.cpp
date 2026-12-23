@@ -1023,6 +1023,34 @@ TEST_CASE("task_engine: on_failed fires exactly once per failure mode") {
   run_mode("edge-wait");
 }
 
+TEST_CASE("task_engine: a failure keeps its text and its origin down a chain") {
+  // c waits on b inside a step, b on a's edge: both store a's words, reworded once, and
+  // say whose they are.
+  task_engine te;
+  auto const add{ [&te](std::string const &key, auto step, char const *edge) {
+    task_engine::task_config cfg;
+    cfg.key = key;
+    cfg.step_count = 1;
+    cfg.step = step;
+    if (edge) {
+      cfg.edges = [edge](int) { return std::vector<task_engine::edge>{ { edge, 1 } }; };
+    }
+    cfg.describe_error = [key](std::string const &e) { return key + ": " + e; };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  } };
+  add("a", [](int) -> bool { throw std::runtime_error("boom"); }, nullptr);
+  add("b", [](int) { return false; }, "a");
+  add("c", [&te](int) { return te.wait_at("b", 1), false; }, nullptr);
+  for (char const *key : { "a", "b", "c" }) { te.start_task(key, 1); }
+  te.join_all();
+
+  for (char const *key : { "a", "b", "c" }) {
+    auto const f{ te.failure_of(key) };
+    CHECK(f.error == "a: boom");
+    CHECK(f.origin == (f.key == "a" ? "" : "a"));
+  }
+}
+
 TEST_CASE("task_engine: before_spawn throw fails the task instead of stranding it") {
   task_engine te;
   task_engine::task_config cfg;
@@ -1041,7 +1069,7 @@ TEST_CASE("task_engine: before_spawn throw fails the task instead of stranding i
   te.join_all();
   auto const failures{ te.collect_failures() };
   REQUIRE(failures.size() == 1);
-  CHECK(failures.front().second == "spawn boom");
+  CHECK(failures.front().error == "spawn boom");
 }
 
 TEST_CASE("task_engine: edges callback throw fails the task") {
@@ -1307,11 +1335,14 @@ TEST_CASE("task_engine: worker spawn failure settles the task instead of spinnin
   cfg.key = "t";
   cfg.step_count = 1;
   cfg.step = [](int) { return false; };
+  int hook_calls{ 0 };
+  cfg.on_failed = [&hook_calls] { ++hook_calls; };
   REQUIRE(te->ensure_task(std::move(cfg)));
 
   te->spawn_failure_hook = [] { throw std::runtime_error("spawn boom"); };
   CHECK_THROWS_WITH(te->start_task("t", 1), "spawn boom");
   CHECK(te->failed("t"));  // waiters must see an error, not a task that can never run
+  CHECK(hook_calls == 1);  // no worker will ever settle the owner's state for it
 
   std::atomic_bool joined{ false };
   std::thread joiner{ [te, &joined] {
@@ -1327,7 +1358,7 @@ TEST_CASE("task_engine: worker spawn failure settles the task instead of spinnin
   joiner.join();
   auto const failures{ te->collect_failures() };
   REQUIRE(failures.size() == 1);
-  CHECK(failures.front().second == "spawn boom");
+  CHECK(failures.front().error == "spawn boom");
   delete te;
 }
 
@@ -1364,7 +1395,7 @@ TEST_CASE("task_engine: watchdog sees a wait nested inside a step") {
   te->join_all();
   auto const failures{ te->collect_failures() };
   REQUIRE(failures.size() == 2);
-  for (auto const &[key, msg] : failures) {
+  for (auto const &[key, msg, origin] : failures) {
     CHECK(msg.find("a step 0 waits for b@1") != std::string::npos);
     CHECK(msg.find("b step 0 waits for a@1") != std::string::npos);
   }

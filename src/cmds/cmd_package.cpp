@@ -99,7 +99,7 @@ void cmd_package::execute() {
   pkg *p{ eng.find_exact(target_key) };
   if (!p) { throw_runtime_error({ "package: spec not found in graph" }); }
 
-  eng.wait_for_completion(p->key);
+  eng.wait_for_completion({ p->key });
 
   if (p->type != pkg_type::CACHE_MANAGED) {
     throw_runtime_error({ "package: package is not cache-managed" });

@@ -57,6 +57,7 @@ struct captured_output {
   }
 
   captured_output() {
+    envy::tui::sections_clear();  // the rows other tests' failed packages kept
     envy::tui::set_output_handler(
         [this](std::string_view value) { messages.emplace_back(value); });
   }

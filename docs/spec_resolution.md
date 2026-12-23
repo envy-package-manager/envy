@@ -67,8 +67,8 @@ fallback was spawned"; no progress with references left is an error listing them
 Finally `validate_product_fallbacks`, `validate_product_commands` and
 `validate_setup_selections` run once, against a fully resolved graph.
 
-`run_full` adds the rest: extend every task to completion, join, then throw one error
-built from *all* failures, deduplicated and sorted (a dependent re-reports its
+`run_full` adds the rest: extend every task to completion, join, then throw
+`run_failures` with *all* failures, deduplicated and sorted (a dependent stores its
 dependency's message verbatim, so duplicates are the common case).
 
 ## Cycle Detection
@@ -194,6 +194,13 @@ parse time.
 
 Parse and wiring errors (unknown keys, cycles, conflicting sources, `local.*` violations)
 throw from the worker that found them and are reported with the entry's context.
-Execution failures mark the task failed; dependents fail with the same message, and
-independent branches keep running. `run_full` aggregates, deduplicates and sorts every
-message into one error, so a broken shared dependency reports once.
+Execution failures mark the task failed; dependents fail with the same message and its
+origin, and independent branches keep running.
+
+One place adds context: the task boundary. An error that does not name its package gets
+`<identity>: <PHASE>: ` in front, and a package the manifest does not list gets its
+provenance chain behind. Once the graph is resolved an error prints when it happens, not
+when its siblings finish; the run closes with
+`error: failed: local.a@v1 (BUILD); skipped: local.d@v1`, and an interactive terminal
+keeps a `failed:`/`skipped:` row for each. Failures *during* resolution are thrown for the
+caller to report: `envy activate` skips the package instead.

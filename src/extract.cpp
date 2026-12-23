@@ -423,6 +423,14 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
   archive_reader reader{ bare_name.has_value() };
   archive_writer writer;
+  auto const throw_write_error{ [&](std::filesystem::path const &file) {
+    throw_runtime_error({ "Failed to extract ",
+                          archive_path,
+                          " to ",
+                          file,
+                          ": ",
+                          error_text(writer.handle) });
+  } };
 
   if (archive_read_open_filename(reader.handle, archive_path.string().c_str(), 10240) !=
       ARCHIVE_OK) {
@@ -574,8 +582,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
     if (int const write_header_result{ archive_write_header(writer.handle, entry) };
         write_header_result != ARCHIVE_OK && write_header_result != ARCHIVE_WARN) {
-      throw_runtime_error(
-          { "Failed to write entry header: ", error_text(writer.handle) });
+      throw_write_error(full_path);
     }
     wrote_any = true;
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
@@ -587,8 +594,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       if (archive_write_data(writer.handle,
                              buffer.data(),
                              static_cast<size_t>(bytes_read)) < 0) {
-        throw_runtime_error(
-            { "Failed to write entry data: ", error_text(writer.handle) });
+        throw_write_error(full_path);
       }
 
       processed += static_cast<std::uint64_t>(bytes_read);
@@ -603,7 +609,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
 
     if (archive_write_finish_entry(writer.handle) != ARCHIVE_OK) {
-      throw_runtime_error({ "Failed to finish entry: ", error_text(writer.handle) });
+      throw_write_error(full_path);
     }
   }
   platform::retype_symlinks(links);

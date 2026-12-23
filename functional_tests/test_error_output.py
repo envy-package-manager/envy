@@ -499,6 +499,44 @@ class TestFailureReports(EnvyTestCase):
         self.assertNotEqual(0, run.returncode, run.stderr)
         return run
 
+    def dependency(self, name: str, needed_by: str = "") -> str:
+        return (
+            f'DEPENDENCIES = {{ {{ spec = "local.{name}@v1", source = "{name}.lua"'
+            + (f', needed_by = "{needed_by}"' if needed_by else "")
+            + " } }"
+        )
+
+    def test_corrupt_archives_each_name_package_phase_and_file(self):
+        """Two packages failing alike are two failures, not one anonymous line."""
+        specs = {}
+        for name in ("one", "two"):
+            junk = self.work / f"{name}.tar.gz"
+            junk.write_text("<html>not found</html>")
+            specs[name] = f'FETCH = "{self.lua_path(junk)}"'
+        run = self.fail_install(self.write_project(specs))
+
+        for name in ("one", "two"):
+            mine = [e for e in self.errors(run) if f"{name}.tar.gz" in e]
+            self.assertEqual(1, len(mine), run.stderr)
+            self.assertIn(f"local.{name}@v1", mine[0])
+            self.assertIn("STAGE", mine[0])
+
+    def test_wrong_spec_hashes_each_name_their_package(self):
+        """Specs whose pins are wrong the same way are reported apart."""
+        body = self.write_spec("served/x.lua", 'IDENTITY = "local.x@v1"\n')
+        url = self.serve_directory(body.parent)
+        entries = "".join(
+            f'  {{ spec = "acme.{name}@v1", source = "{url}/x.lua", '
+            f'sha256 = "{"0" * 64}" }},\n'
+            for name in ("one", "two")
+        )
+        run = self.fail_install(self.write_manifest(f"PACKAGES = {{\n{entries}}}\n"))
+
+        mismatches = [e for e in self.errors(run) if "SHA256 mismatch" in e]
+        self.assertEqual(2, len(mismatches), run.stderr)
+        for name in ("one", "two"):
+            self.assertIn(f"acme.{name}@v1", "".join(mismatches))
+
     def test_fetch_function_names_the_source_and_the_cause(self):
         """envy.fetch puts each cause on its own line; the report keeps them."""
         present = self.write_spec("present.txt", "payload")
@@ -519,6 +557,111 @@ class TestFailureReports(EnvyTestCase):
         run = self.fail_install(self.write_project(specs))
         self.assertIn("first line", run.stderr)
         self.assertIn("THE CAUSE", run.stderr)
+
+    def test_failing_default_shell_dependency_is_named(self):
+        """Commands that run one package's closure say why the project's shell failed."""
+        specs = {
+            "sh": 'INSTALL = function() error("THE REAL CAUSE") end',
+            "tool": 'INSTALL = "exit 0"\nPRODUCTS = { ptool = "ptool" }',
+        }
+        manifest = self.write_project(
+            specs,
+            header='DEFAULT_SHELL = { DEPENDS = { "local.sh@v1" }, SHELL = function()\n'
+            '  return { inline = { "sh", "-c" } }\nend }',
+        )
+        for command in (["package", "local.tool@v1"], ["product", "ptool"]):
+            with self.subTest(command=command):
+                run = self.run_envy(*command, "--manifest", manifest)
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertEqual(1, run.stderr.count("THE REAL CAUSE"), run.stderr)
+                self.assertIn("local.sh@v1", run.stderr)
+
+    def test_failing_depot_dependency_is_named(self):
+        specs = {
+            "auth": 'INSTALL = function() error("THE REAL CAUSE") end',
+            "tool": 'INSTALL = "exit 0"',
+        }
+        manifest = self.write_project(
+            specs,
+            header='PACKAGE_DEPOTS = { { DEPENDS = { "local.auth@v1" }, '
+            'FETCH = function() return "" end } }',
+        )
+        run = self.run_envy("package", "local.tool@v1", "--manifest", manifest)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual(1, run.stderr.count("THE REAL CAUSE"), run.stderr)
+        self.assertIn("local.auth@v1", run.stderr)
+
+    def test_export_reports_every_failure_and_the_archives_it_finished(self):
+        payload = self.write_spec("payload.txt", "payload")
+        specs = {
+            "good": f'FETCH = "{self.lua_path(payload)}"',
+            "bad": 'INSTALL = function() error("bad broke") end',
+            "worse": 'INSTALL = function() error("worse broke") end',
+        }
+        manifest = self.write_project(specs, roots=["bad", "good", "worse"])
+        out = self.work / "out"
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("bad broke", run.stderr)
+        self.assertIn("worse broke", run.stderr)
+        self.assertIn("local.good@v1", run.stdout, run.stderr)
+
+    def test_a_command_reports_every_broken_provider(self):
+        specs = {
+            name: f'INSTALL = function() error("{name} broke") end\n'
+            f'PRODUCTS = {{ {name}tool = "{name}tool" }}'
+            for name in ("a", "b")
+        }
+        manifest = self.write_project(
+            specs, header='COMMANDS = { both = { run = { "{{atool}}", "{{btool}}" } } }'
+        )
+        run = self.run_envy("bin", f"--manifest={manifest}", "both")
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("a broke", run.stderr)
+        self.assertIn("b broke", run.stderr)
+
+    def test_a_transitive_failure_says_who_asked_for_the_package(self):
+        """`c` is nowhere in the manifest, so its failure names what pulled it in."""
+        broken = {
+            "build": 'BUILD = "exit 4"',
+            "syntax": "this is not lua",
+        }
+        for kind, body in broken.items():
+            with self.subTest(kind=kind):
+                manifest = self.write_project(
+                    {"a": self.dependency("b"), "b": self.dependency("c"), "c": body},
+                    roots=["a"],
+                )
+                run = self.fail_install(manifest)
+                self.assertIn("local.c@v1", run.stderr)
+                self.assertIn("declared in b.lua", run.stderr)
+                self.assertIn("local.a@v1", run.stderr)
+
+    def test_a_failure_is_reported_before_its_siblings_finish(self):
+        """`a` fails at once, `b` takes a while, `d` needs `a`."""
+        specs = {
+            "a": f'BUILD = "{_stderr_line("BOOM")}; exit 2"',
+            "b": 'BUILD = "sleep 1.5; echo x > x.txt"',
+            "d": self.dependency("a"),
+        }
+        env = {**os.environ, "ENVY_TEST_FALLBACK_THROTTLE_MS": "100"}
+        run = self.fail_install(self.write_project(specs), env=env)
+
+        lines = run.stderr.splitlines()
+
+        def first(needle: str) -> int:
+            return next((i for i, l in enumerate(lines) if needle in l), len(lines))
+
+        failed = first("failed for local.a@v1 (exit code 2)")
+        self.assertLess(failed, first("[local.b@v1] installed"), run.stderr)
+        self.assertEqual(
+            [], [l for l in lines[failed:] if l.startswith("[local.a@v1]")], run.stderr
+        )
+        self.assertEqual(1, run.stderr.count("failed for local.a@v1"), run.stderr)
+        skipped = [l for l in lines if l.startswith("[local.d@v1] skipped")]
+        self.assertEqual(1, len(skipped), run.stderr)
+        self.assertIn("local.a@v1", skipped[0])
 
     def test_a_string_verb_failure_shows_its_command(self):
         run = self.fail_install(self.write_project({"quiet": 'BUILD = "exit 7"'}))

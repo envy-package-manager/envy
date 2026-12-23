@@ -34,6 +34,46 @@ std::vector<pkg_cfg const *> build_provenance_chain(pkg_cfg const *spec) {
   return chain;
 }
 
+namespace {
+
+// Who asked for `cfg`, one line per level; empty for a manifest's own package.
+std::string provenance_text(pkg_cfg const &cfg) {
+  auto const chain{ build_provenance_chain(&cfg) };
+  if (chain.size() < 2) { return {}; }
+  std::string out{ "Provenance chain:\n" };
+  for (size_t i{ 0 }; i < chain.size(); ++i) {
+    out.append(2 * (i + 1), ' ').append("<- ").append(chain[i]->identity);
+    if (auto const &file{ chain[i]->declaring_file_path }; !file.empty()) {
+      out += " (declared in " + file.filename().string() + ")";
+    }
+    out += '\n';
+  }
+  return out;
+}
+
+// Whether `text` says `identity`; as a path component (its cache entry) doesn't count.
+bool names_package(std::string_view text, std::string_view identity) {
+  for (size_t at{ text.find(identity) }; at != std::string_view::npos;
+       at = text.find(identity, at + 1)) {
+    if (at == 0 || (text[at - 1] != '/' && text[at - 1] != '\\')) { return true; }
+  }
+  return false;
+}
+
+}  // namespace
+
+std::string format_pkg_error(pkg_cfg const &cfg,
+                             std::string_view phase,
+                             std::string const &error) {
+  std::string out{ names_package(error, cfg.identity)
+                       ? error
+                       : cfg.identity + ": " + std::string{ phase } + ": " + error };
+  if (auto const chain{ provenance_text(cfg) }; out.find(chain) == std::string::npos) {
+    out += "\n" + chain;
+  }
+  return out;
+}
+
 struct parsed_lua_error {
   std::string message;                    // Every line ahead of the traceback
   std::vector<std::string> stack_frames;  // Cleaned stack frames
@@ -128,19 +168,8 @@ std::string format_lua_error(lua_error_context const &ctx) {
   }
 
   // Provenance chain (if nested dependencies)
-  auto chain{ build_provenance_chain(ctx.r->cfg) };
-  if (chain.size() > 1) {
-    oss << "\nProvenance chain:\n";
-    for (size_t i{ 0 }; i < chain.size(); ++i) {
-      oss << "  ";
-      for (size_t j{ 0 }; j < i; ++j) { oss << "  "; }
-      oss << "<- " << chain[i]->identity;
-      if (!chain[i]->declaring_file_path.empty()) {
-        oss << " (declared in " << chain[i]->declaring_file_path.filename().string()
-            << ")";
-      }
-      oss << "\n";
-    }
+  if (auto const chain{ provenance_text(*ctx.r->cfg) }; !chain.empty()) {
+    oss << "\n" << chain;
   }
 
   return oss.str();

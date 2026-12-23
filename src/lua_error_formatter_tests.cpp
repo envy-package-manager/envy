@@ -166,6 +166,32 @@ TEST_CASE("format_lua_error includes error message") {
   CHECK(result.find("assertion failed: version required") != std::string::npos);
 }
 
+TEST_CASE("format_pkg_error names a package that the error does not") {
+  formatter_test_fixture const f{ "local.a@v1" };
+  auto const describe{ [&f](std::string const &error) {
+    return format_pkg_error(*f.cfg, "STAGE", error);
+  } };
+
+  CHECK(describe("disk full") == "local.a@v1: STAGE: disk full");
+  CHECK(describe("Spec must define 'FETCH': local.a@v1") ==
+        "Spec must define 'FETCH': local.a@v1");
+  // Its cache entry's path is not a name a reader looks for.
+  CHECK(describe("cannot open /c/packages/local.a@v1/x") ==
+        "local.a@v1: STAGE: cannot open /c/packages/local.a@v1/x");
+}
+
+TEST_CASE("format_pkg_error says once who asked for the package") {
+  formatter_test_fixture const root{ "local.root@v1", "{}", "/p/envy.lua" };
+  formatter_test_fixture const f{ "local.a@v1", "{}", "/p/root.lua", root.cfg };
+  std::string const chain{ "\nProvenance chain:\n"
+                           "  <- local.a@v1 (declared in root.lua)\n"
+                           "    <- local.root@v1 (declared in envy.lua)\n" };
+
+  std::string const once{ format_pkg_error(*f.cfg, "BUILD", "boom") };
+  CHECK(once == "local.a@v1: BUILD: boom" + chain);
+  CHECK(format_pkg_error(*f.cfg, "BUILD", once) == once);
+}
+
 TEST_CASE("format_lua_error keeps every line of the message") {
   formatter_test_fixture f;
   lua_error_context ctx{ .lua_error_message =

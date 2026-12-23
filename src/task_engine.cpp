@@ -92,13 +92,15 @@ bool task_engine::start_task(std::string const &key,
   } catch (...) {
     // `started` is latched and no worker will ever exist: settle the spawn so
     // join_all stops rescanning for it, fail the task so waiters see an error
-    // instead of hanging, then surface to the caller. on_failed is NOT invoked
-    // — it is a worker-side hook.
+    // instead of hanging, then surface to the caller. on_failed runs here: with
+    // no worker, nobody else will settle what before_spawn published.
     {
       std::lock_guard const task_lock(t->mutex);
       t->spawn_settled = true;
     }
-    fail_task(t, current_exception_message());  // notifies start_task losers too
+    fail_task_with_current_exception(t);  // notifies start_task losers too
+    if (t->cfg.on_failed) { t->cfg.on_failed(); }
+    notify_global();
     throw;
   }
 
@@ -149,8 +151,8 @@ void task_engine::wait_on(task *t,
   if (t->completed >= watermark) { return; }
   lock.unlock();
   std::lock_guard const task_lock(t->mutex);
-  if (t->error.empty()) { throw_runtime_error({ "Task failed: ", key }); }
-  throw_runtime_error({ t->error });
+  throw task_failed_error{ t->error.empty() ? "Task failed: " + key : t->error,
+                           t->origin.empty() ? key : t->origin };
 }
 
 void task_engine::wait_locked(std::unique_lock<std::mutex> &lock,
@@ -306,16 +308,22 @@ void task_engine::join_all() {
   }
 }
 
-std::vector<std::pair<std::string, std::string>> task_engine::collect_failures() const {
-  std::vector<std::pair<std::string, std::string>> failures;
+std::vector<task_engine::failure> task_engine::collect_failures() const {
+  std::vector<failure> failures;
   std::lock_guard const lock(mutex_);
   for (auto const &[key, t] : tasks_) {
     if (t->failed) {
       std::lock_guard const task_lock(t->mutex);
-      failures.emplace_back(key, t->error);
+      failures.push_back({ key, t->error, t->origin });
     }
   }
   return failures;
+}
+
+task_engine::failure task_engine::failure_of(std::string const &key) const {
+  task *t{ find(key) };
+  std::lock_guard const task_lock(t->mutex);
+  return { key, t->error, t->origin };
 }
 
 void task_engine::notify_global() {
@@ -414,7 +422,7 @@ void task_engine::run_worker(task *t) {
       notify_global();  // wake cross-task watermark waiters
     }
   } catch (...) {
-    fail_task(t, current_exception_message());
+    fail_task_with_current_exception(t);
     failed = true;
   }
 
@@ -426,18 +434,26 @@ void task_engine::run_worker(task *t) {
   }
 }
 
-std::string task_engine::current_exception_message() {
-  try {
-    throw;  // rethrow the in-flight exception to inspect it
-  } catch (std::exception const &e) { return e.what(); } catch (...) {
-    return "unknown exception";
-  }
-}
+void task_engine::fail_task_with_current_exception(task *t) {
+  std::string origin;
+  std::string error{ [&]() -> std::string {
+    try {
+      throw;  // rethrow the in-flight exception to inspect it
+    } catch (task_failed_error const &e) {
+      origin = e.origin;
+      return e.what();
+    } catch (std::exception const &e) { return e.what(); } catch (...) {
+      return "unknown exception";
+    }
+  }() };
+  if (origin.empty() && t->cfg.describe_error) { error = t->cfg.describe_error(error); }
 
-void task_engine::fail_task(task *t, std::string error_msg) {
   {
     std::lock_guard const task_lock(t->mutex);
-    if (t->error.empty()) { t->error = std::move(error_msg); }  // first cause wins
+    if (t->error.empty()) {  // first cause wins
+      t->error = std::move(error);
+      t->origin = std::move(origin);
+    }
     t->failed = true;
   }
   t->cv.notify_all();

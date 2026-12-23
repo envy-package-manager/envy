@@ -64,6 +64,17 @@ class unresolved_reference_error : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// Every failure of a run, each once. what() joins them all; `unsaid` is what the CLI has
+// left to print, an error apiece: the engine logs a failure when it happens if siblings
+// are still running, leaving a closing line naming who failed and who was skipped.
+class run_failures : public std::runtime_error {
+ public:
+  explicit run_failures(std::vector<std::string> messages)
+      : std::runtime_error{ util_join(messages, "\n") }, unsaid{ std::move(messages) } {}
+
+  std::vector<std::string> unsaid;
+};
+
 // Domain adapter over task_engine: packages are tasks whose steps are the
 // pkg_phase ladder; SETUP pairs are one-step tasks spawned by their package's
 // setup phase. All envy semantics (spec parsing, weak-reference/product
@@ -99,12 +110,12 @@ class engine : unmovable {
   // Ratchet a package's target to full completion (no wait).
   void extend_to_completion(pkg_key const &key);
 
-  // Block until the package has fully completed; throws its failure message.
-  void wait_for_completion(pkg_key const &key);
+  // Block until every package has completed or failed; throws run_failures.
+  void wait_for_completion(std::vector<pkg_key> const &keys);
 
   // Spawn one single-step task per selected SETUP pair of `parent` (sibling
   // DEPENDS become edges), wait for all of them, and re-throw the first failure
-  // verbatim (each pair stores its own). Called by the parent's setup phase.
+  // (each pair stores and reports its own). Called by the parent's setup phase.
   void run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pair_names);
 
   // Shell for `p`'s string verbs. A DEFAULT_SHELL function is evaluated on first
@@ -134,7 +145,7 @@ class engine : unmovable {
   // exactly these, or its weak references could pick other providers.
   std::vector<std::string> resolved_roots() const;
 
-  // Runs every resolved package to completion; throws the aggregated failures.
+  // Runs every resolved package to completion; throws run_failures.
   void run_to_completion();
 
   struct weak_resolution_result {
@@ -219,9 +230,15 @@ class engine : unmovable {
   std::string trace_display(std::string const &key) const;
   void process_fetch_dependencies(pkg *p);
 
-  // Every failed task's message, deduplicated and sorted, newline-joined. A
-  // dependent re-stores its dependency's message verbatim, so the raw list repeats.
-  std::string aggregated_failures() const;
+  // Every failed task's message, deduplicated and sorted: a dependent re-stores its
+  // dependency's message verbatim, so the raw list repeats.
+  std::vector<std::string> failure_messages() const;
+  void throw_if_failed();  // run_failures, less what log_failure already printed
+
+  // Failure hooks, on the failed task's worker. An error a task raised itself prints once,
+  // unless resolve_graph is running: it throws what fails, for its caller to report.
+  void log_failure(std::string const &key);
+  void report_failed_pkg(pkg *p);  // and its row's last word: failed or skipped
 
   // Intern DEFAULT_SHELL.DEPENDS and flag the closure. resolve_graph calls it before
   // any worker exists, so a member's own string verbs see the carve-out without
@@ -253,6 +270,7 @@ class engine : unmovable {
   static constexpr char kDepotTaskKey[]{ "#depot" };
   static constexpr char kDefaultShellTaskKey[]{ "#default_shell" };
 
+  void start_shared_task(char const *key);  // a throw would lose the once_flag's latch
   void ensure_depot_task_started();
   std::vector<pkg *> spawn_depot_dependencies();  // #depot on_start (worker thread)
   void run_depot_step();                          // #depot step 0 (worker thread)
@@ -267,13 +285,13 @@ class engine : unmovable {
   // fails the run early), the function form evaluated by the #default_shell task.
   // Callers block on the global condition until READY/FAILED (or their own closure
   // membership lands). default_shell_deps_ is written once, before any worker can
-  // read it; the value and the error are written before the state flips.
+  // read it; the value is written before the state flips. A failure is the task's own:
+  // waiting on it throws what it, or the dependency it inherited it from, died of.
   default_shell_decl default_shell_decl_;
   std::vector<pkg *> default_shell_deps_;
   std::once_flag default_shell_task_once_;
   std::atomic<task_state> default_shell_state_{ task_state::NOT_READY };
   default_shell_cfg_t default_shell_;
-  std::string default_shell_error_;
   std::unique_ptr<pkg> default_shell_consumer_;
 
   // Depot state machine: importers block on the global condition until READY/
@@ -282,7 +300,6 @@ class engine : unmovable {
   std::once_flag depot_task_once_;
   std::optional<package_depot_index> depot_index_;
   std::atomic<task_state> depot_state_{ task_state::NOT_READY };
-  std::string depot_error_;  // written by #depot worker before FAILED publishes
   std::atomic_bool depot_pre_set_{ false };
   std::atomic_bool depot_ignored_{ false };
 
@@ -297,6 +314,9 @@ class engine : unmovable {
   std::atomic_int pending_spec_fetches_{ 0 };
 
   std::vector<std::string> resolved_roots_;  // guarded by mutex_
+
+  std::atomic_bool resolving_{ false };              // inside resolve_graph, or it threw
+  std::unordered_set<std::string> logged_failures_;  // guarded by mutex_
 
   // Product registry: maps product name → provider package (built during resolution)
   std::unordered_map<std::string, pkg *> product_registry_;
