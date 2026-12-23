@@ -76,9 +76,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
       std::string filename{
         sol_util_get_required<std::string>(tbl, "filename", "envy.commit_fetch")
       };
-      auto sha256{
-        sol_util_get_optional<std::string>(tbl, "sha256", "envy.commit_fetch")
-      };
+      auto sha256{ sol_util_get_sha256(tbl, "envy.commit_fetch") };
       entries.push_back({ filename, sha256.value_or("") });
     } else if (first_elem.is<std::string>()) {
       // Array of strings: {"file1", "file2"}
@@ -99,9 +97,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
             item_tbl,
             "filename",
             "envy.commit_fetch array element") };
-        auto sha256{
-          sol_util_get_optional<std::string>(item_tbl, "sha256", "envy.commit_fetch")
-        };
+        auto sha256{ sol_util_get_sha256(item_tbl, "envy.commit_fetch") };
         entries.push_back({ filename, sha256.value_or("") });
       }
     } else {

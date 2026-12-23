@@ -966,9 +966,7 @@ std::optional<pkg_cfg::bundle_source> try_parse_pure_bundle_dep(
   }
 
   // Remote source
-  auto sha256_opt{
-    sol_util_get_optional<std::string>(table, "sha256", "Bundle dependency")
-  };
+  auto sha256_opt{ sol_util_get_sha256(table, "Bundle dependency") };
   return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
                                  .fetch_source = pkg_cfg::remote_source{
                                      .url = info.canonical,

@@ -435,6 +435,26 @@ TEST_CASE("pkg_cfg::parse errors on non-string source") {
                        std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse errors on an empty sha256") {
+  sol::state lua;
+  CHECK_THROWS_WITH(
+      envy::pkg_cfg::parse(
+          lua_eval("result = { spec = 'a.b@v2', source = './b.lua', sha256 = '' }", lua),
+          fs::path("/fake"),
+          envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("sha256 cannot be empty"));
+}
+
+TEST_CASE("pkg_cfg::parse errors on ref beside a source that is not git") {
+  sol::state lua;
+  CHECK_THROWS_WITH(
+      envy::pkg_cfg::parse(
+          lua_eval("result = { spec = 'a.b@v2', source = 'https://h/r', ref = 'v1' }", lua),
+          fs::path("/fake"),
+          envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("ref requires a git source, not https://h/r"));
+}
+
 TEST_CASE("pkg_cfg::parse keeps a pinned local file's own name") {
   sol::state lua;
   auto const *cfg{ envy::pkg_cfg::parse(

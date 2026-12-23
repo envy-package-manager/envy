@@ -148,6 +148,10 @@ std::vector<std::string> sol_util_get_string_list(sol::table const &table,
 // A Lua string argument as is: never a coerced number, never nil. Errors name `fn`.
 std::string_view sol_util_string_arg(sol::stack_object arg, std::string_view fn);
 
+// A download's `sha256`, unset when absent. An empty one is an error, never "unverified".
+std::optional<std::string> sol_util_get_sha256(sol::table const &table,
+                                               std::string_view context);
+
 // Reject every string key `allowed` does not list: a key no parser reads does nothing at
 // all, silently. Write `allowed` sorted; the error lists it verbatim.
 void sol_util_reject_unknown_keys(sol::table const &table,

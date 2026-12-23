@@ -125,7 +125,7 @@ bundle_decl parse_decl(sol::table const &table, pkg_decl_origin const &caller_or
              info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
     decl.source = bundle_local_source(info, origin);
   } else {
-    auto sha256_opt{ sol_util_get_optional<std::string>(table, "sha256", "Bundle") };
+    auto sha256_opt{ sol_util_get_sha256(table, "Bundle") };
     decl.source = bundle_decl::remote_source{ .url = info.canonical,
                                               .sha256 = sha256_opt.value_or("") };
   }

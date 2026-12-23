@@ -101,7 +101,7 @@ fetch_entry fetch_entry_parse(sol::table const &tbl, std::string_view context) {
   }
 
   return { .source = source.as<std::string>(),
-           .sha256 = sol_util_get_optional<std::string>(tbl, "sha256", context),
+           .sha256 = sol_util_get_sha256(tbl, context),
            .ref = sol_util_get_optional<std::string>(tbl, "ref", context),
            .post_data = sol_util_get_optional<std::string>(tbl, "post_data", context),
            .dest = sol_util_get_optional<std::string>(tbl, "dest", context),
@@ -137,6 +137,22 @@ fetch_request url_to_fetch_request(fetch_entry const &entry,
   }
   if (entry.submodules && !git) {
     throw_runtime_error({ "submodules requires a git source in ", context, ": ", url });
+  }
+  if (ref && !git) {
+    throw_runtime_error({ "ref requires a git source in ",
+                          context,
+                          ": ",
+                          url,
+                          " (did you mean ",
+                          url,
+                          ".git?)" });
+  }
+  if (entry.sha256 && git) {
+    throw_runtime_error({ "sha256 cannot verify a git source in ",
+                          context,
+                          ": ",
+                          url,
+                          " (a full commit id in 'ref' pins it)" });
   }
 
   switch (info.scheme) {

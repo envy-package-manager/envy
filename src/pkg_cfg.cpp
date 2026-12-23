@@ -136,7 +136,7 @@ pkg_cfg::source_t parse_source_string(std::string const &source_uri,
     return std::move(*git);
   }
 
-  auto const sha256{ sol_util_get_optional<std::string>(table, "sha256", "Spec source") };
+  auto const sha256{ sol_util_get_sha256(table, "Spec source") };
 
   // If SHA256 is provided, always treat as remote_source (needs verification)
   // Otherwise, local files use local_source, remote URIs use remote_source
@@ -701,6 +701,9 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
     if (submodules) {
       throw_runtime_error(
           { context, ": submodules requires a git source, not ", info.canonical });
+    }
+    if (has_value(table, "ref")) {
+      throw_runtime_error({ context, ": ref requires a git source, not ", info.canonical });
     }
     return std::nullopt;
   }

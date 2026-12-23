@@ -66,6 +66,15 @@ TEST_CASE("bundle::parse_inline parses remote source with sha256") {
   CHECK(remote->sha256 == "abc123");
 }
 
+TEST_CASE("bundle::parse_inline errors on an empty sha256") {
+  sol::state lua;
+  auto table{ lua_eval_table("result = { identity = 'acme.toolchain@v1', source = "
+                             "'https://example.com/bundle.tar.gz', sha256 = '' }",
+                             lua) };
+  CHECK_THROWS_WITH(envy::bundle::parse_inline(table, fs::path("/fake/envy.lua")),
+                    doctest::Contains("sha256 cannot be empty"));
+}
+
 TEST_CASE("bundle::parse_inline parses remote source without sha256") {
   sol::state lua;
   auto table{ lua_eval_table(

@@ -198,7 +198,7 @@ Specs define verbs describing how to acquire, validate, and install packages:
 
 - **`fetch`** — Acquire source materials. Can be:
   - String: `FETCH = "https://..."` (no verification)
-  - Single file: `FETCH = {source="...", sha256="..."}` (optional verification); entries take `source`, `sha256`, `ref`, `submodules`, `post_data`, `dest`—any other key is an error, as in `envy.fetch`; a relative local `source`, in any declared or returned form, is beside the spec
+  - Single file: `FETCH = {source="...", sha256="..."}` (optional verification); entries take `source`, `sha256`, `ref`, `submodules`, `post_data`, `dest`—any other key is an error, as in `envy.fetch`, and so is `ref` or `submodules` without a git source, `post_data` without an http one, `sha256` with a git one (a full commit id in `ref` pins it) or left empty; a relative local `source`, in any declared or returned form, is beside the spec
   - Multiple files: `FETCH = {{source="..."}, {source="..."}}` (concurrent, optional verification per-file)
   - Custom function: `FETCH = function(tmp_dir, options) envy.fetch(...) end` (imperative with `envy.fetch()` API)
   - Function returning declarative: `FETCH = function(tmp_dir, options) return "https://..." end` (enables templating with options; return value can be any declarative form: string, table, array; can mix with imperative `envy.fetch()` calls)

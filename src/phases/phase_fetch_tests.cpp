@@ -256,6 +256,35 @@ TEST_CASE("url_to_fetch_request submodules on a non-git source throws") {
       std::runtime_error);
 }
 
+TEST_CASE("url_to_fetch_request ref on a non-git source throws") {
+  CHECK_THROWS_WITH_AS(
+      url_to_fetch_request({ .source = "https://example.com/org/repo", .ref = "v1" },
+                           "/tmp/a",
+                           "test"),
+      "ref requires a git source in test: https://example.com/org/repo (did you mean "
+      "https://example.com/org/repo.git?)",
+      std::runtime_error);
+}
+
+TEST_CASE("url_to_fetch_request sha256 on a git source throws") {
+  CHECK_THROWS_WITH_AS(
+      url_to_fetch_request({ .source = "https://example.com/r.git",
+                             .sha256 = "ab",
+                             .ref = "main" },
+                           "/tmp/a",
+                           "test"),
+      "sha256 cannot verify a git source in test: https://example.com/r.git (a full "
+      "commit id in 'ref' pins it)",
+      std::runtime_error);
+}
+
+TEST_CASE("fetch_entry_parse rejects an empty sha256") {
+  sol::state lua;
+  lua.script("t = { source = 'https://h/f.tgz', sha256 = '' }");
+  CHECK_THROWS_WITH(fetch_entry_parse(lua["t"].get<sol::table>(), "test"),
+                    "test: sha256 cannot be empty");
+}
+
 TEST_CASE("fetch_entry_parse reads every key and rejects the rest") {
   sol::state lua;
   auto table{ [&](char const *script) {

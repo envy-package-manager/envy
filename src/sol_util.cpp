@@ -96,6 +96,15 @@ std::string sol_util_dump_table(sol::table const &tbl) {
   return result;
 }
 
+std::optional<std::string> sol_util_get_sha256(sol::table const &table,
+                                               std::string_view context) {
+  auto sha256{ sol_util_get_optional<std::string>(table, "sha256", context) };
+  if (sha256 && sha256->empty()) {
+    throw_runtime_error({ context, ": sha256 cannot be empty" });
+  }
+  return sha256;
+}
+
 std::vector<std::string> sol_util_get_string_list(sol::table const &table,
                                                   std::string_view key,
                                                   std::string_view context) {
