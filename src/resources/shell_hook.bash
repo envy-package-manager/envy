@@ -127,7 +127,7 @@ _envy_legacy_leave() {
   unset ENVY_PROJECT_ROOT
 }
 
-_envy_hook() {
+_envy_update() {
   if [ "${ENVY_SHELL_HOOK_DISABLE:-}" = "1" ]; then return; fi
 
   # `envy install` bumps the project's generation file; the next prompt re-activates.
@@ -144,8 +144,9 @@ _envy_hook() {
   if [ -n "$ENVY_HOOK_MANIFEST" ]; then
     ENVY_HOOK_BIN_VAL=$(_envy_parse_bin "$ENVY_HOOK_MANIFEST")
     if [ -n "$ENVY_HOOK_BIN_VAL" ]; then
-      ENVY_HOOK_BIN="$(cd "$ENVY_HOOK_MANIFEST/$ENVY_HOOK_BIN_VAL" 2>/dev/null && pwd)" ||
-        ENVY_HOOK_BIN=""
+      # `builtin`, silent: a user's own cd may print
+      ENVY_HOOK_BIN="$(builtin cd "$ENVY_HOOK_MANIFEST/$ENVY_HOOK_BIN_VAL" >/dev/null 2>&1 &&
+        builtin pwd)" || ENVY_HOOK_BIN=""
     fi
   fi
 
@@ -167,6 +168,12 @@ _envy_hook() {
   if [ -n "${ENVY_ACTIVATE_KEY:-}" ]; then _envy_deactivate; fi
   if [ -n "${_ENVY_BIN_DIR:-}" ]; then _envy_legacy_leave; fi
   _envy_unset_prompt
+}
+
+_envy_hook() {  # leaves $? as it was, for the prompt and the PROMPT_COMMANDs after it
+  local ENVY_HOOK_STATUS=$?
+  _envy_update
+  return "$ENVY_HOOK_STATUS"
 }
 
 if [[ "${PROMPT_COMMAND:-}" != *"_envy_hook"* ]]; then

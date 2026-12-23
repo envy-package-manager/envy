@@ -64,6 +64,18 @@ def _path_entries(raw: str) -> list[str]:
     return [_real(e) for e in raw.strip().split(os.pathsep) if e]
 
 
+def _init_project(project: Path, cache: Path) -> dict[str, str]:
+    """`envy init` at `project`; the env its launcher finds this envy in `cache` with."""
+    env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(cache)}
+    result = test_config.run(
+        [str(test_config.get_envy_executable()), "init", str(project),
+         str(project / "tools"), "--platform", test_config.HOST_PLATFORMS],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return {k: v for k, v in env.items() if not k.startswith(("ENVY_SHELL_", "ENVY_ACTIVATE_"))}
+
+
 def _write_deep_project(parent_dir: Path, name: str) -> tuple[Path, Path]:
     """A project whose bin dir sits four levels under its manifest."""
     project = parent_dir / name
@@ -661,6 +673,47 @@ class TestBashHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("envy: entering", result.stderr)
         self.assertNotIn("\U0001f99d", result.stdout)
+
+    # --- the user's own shell setup ---
+
+    def test_a_prompt_command_sees_the_last_commands_status(self) -> None:
+        """The hook runs ahead of the user's PROMPT_COMMAND, whose `$?` is the command's."""
+        project = self._make_envy_project("proj-status")
+        rc = self._temp_dir / "rc"
+        rc.write_text(
+            "unset HISTFILE\nPS1=\n"
+            '__prompt() { local ec=$?; echo "ec=$ec"; }\nPROMPT_COMMAND=__prompt\n'
+            f'source "{self._hook_path}"\n'
+        )
+        result = test_config.run(
+            ["bash", "--rcfile", str(rc), "-i"],
+            input=f'false\n(exit 42)\ncd "{project}"; (exit 43)\n(exit 44)\nexit 0\n',
+            capture_output=True, text=True, timeout=10, env=self._hook_test_env(),
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(["ec=0", "ec=1", "ec=42", "ec=43", "ec=44"],
+                         [ln for ln in result.stdout.splitlines() if ln.startswith("ec=")])
+        self.assertIn("envy: entering proj-status", result.stderr)
+
+    def test_a_cd_that_prints_does_not_reach_path(self) -> None:
+        """`cd() { builtin cd "$@" && ls; }` is a common .bashrc line."""
+        project = self._temp_dir / "proj-cd"
+        env = _init_project(project, self._cache_dir)
+        script = (
+            'cd() { builtin cd "$@" && ls; }\n'
+            f'source "{self._hook_path}"\n'
+            f'cd "{project}" > /dev/null\n'
+            "_envy_hook\n"
+            'echo "key=${ENVY_ACTIVATE_KEY:-}"\n'
+            'echo "path=$PATH"'
+        )
+        result = test_config.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                 timeout=30, env=env)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        key, path = result.stdout.split("\npath=")
+        self.assertEqual(f"key={project}", key)
+        self.assertEqual(_real(project / "tools"), _path_entries(path)[0])
+        self.assertNotIn("\n", path.rstrip("\n"))
 
 
 @unittest.skipUnless(shutil.which("zsh"), "zsh not installed")
