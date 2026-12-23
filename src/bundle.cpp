@@ -209,11 +209,11 @@ pkg_cfg::bundle_source bundle::parse_inline(sol::table const &table,
   // A subproject's BUNDLES entry carries its own anchor; every other one
   // resolves against whatever declared it.
   auto tag{ sol_util_get_optional<std::string>(table, kEnvyBaseKey, "Bundle") };
-  return parse_source(std::move(*identity),
-                      table,
-                      tag ? pkg_decl_origin{ origin.declaring_file, std::move(*tag) }
-                          : origin,
-                      "Bundle");
+  return parse_source(
+      std::move(*identity),
+      table,
+      tag ? pkg_decl_origin{ origin.declaring_file, std::move(*tag) } : origin,
+      "Bundle");
 }
 
 pkg_cfg::bundle_source bundle::parse_source(std::string identity,
@@ -263,10 +263,8 @@ pkg_cfg::bundle_source bundle::parse_source(std::string identity,
     return { .bundle_identity = std::move(identity), .fetch_source = std::move(local) };
   }
   if (std::filesystem::is_directory(local.file_path)) {
-    throw_runtime_error({ context,
-                          ": '",
-                          local.file_path,
-                          "' is a directory; sha256 pins an archive" });
+    throw_runtime_error(
+        { context, ": '", local.file_path, "' is a directory; sha256 pins an archive" });
   }
   // As a spec's pinned path: fetched into the cache and verified, keyed on the digest.
   return { .bundle_identity = std::move(identity),

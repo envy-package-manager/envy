@@ -281,9 +281,9 @@ void cmd_import::execute() {
   auto const checksums{ cfg_.checksums_path
                             ? std::optional{ parse_checksums_map(*cfg_.checksums_path) }
                             : std::nullopt };
-  auto depot{ package_depot_index::build_from_directory(
-      *cfg_.dir,
-      checksums ? &*checksums : nullptr) };
+  auto depot{
+    package_depot_index::build_from_directory(*cfg_.dir, checksums ? &*checksums : nullptr)
+  };
 
   if (depot.empty()) {
     tui::warn("import: no .tar.zst files found in %s", cfg_.dir->string().c_str());

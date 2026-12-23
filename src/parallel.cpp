@@ -47,18 +47,18 @@ void parallel_for(std::size_t count,
                   unsigned workers,
                   function_ref<void(std::size_t)> fn) {
   std::atomic<std::size_t> next{ 0 };
-  parallel_workers(
-      static_cast<unsigned>(std::min<std::size_t>(count, workers)),
-      [&](unsigned) {
-        try {
-          for (std::size_t i{ next.fetch_add(1) }; i < count; i = next.fetch_add(1)) {
-            fn(i);
-          }
-        } catch (...) {
-          next.store(count);
-          throw;
-        }
-      });
+  parallel_workers(static_cast<unsigned>(std::min<std::size_t>(count, workers)),
+                   [&](unsigned) {
+                     try {
+                       for (std::size_t i{ next.fetch_add(1) }; i < count;
+                            i = next.fetch_add(1)) {
+                         fn(i);
+                       }
+                     } catch (...) {
+                       next.store(count);
+                       throw;
+                     }
+                   });
 }
 
 }  // namespace envy

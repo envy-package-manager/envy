@@ -15,9 +15,7 @@ namespace envy::tui_actions {
 
 // ==== run_progress ====
 
-namespace {
-constexpr std::size_t kShownLines{ 3 };
-}
+namespace { constexpr std::size_t kShownLines{ 3 }; }
 
 run_progress::run_progress(tui::section_handle section,
                            std::string const &pkg_identity,

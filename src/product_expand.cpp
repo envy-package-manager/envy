@@ -873,17 +873,16 @@ void product_run_phase_script(pkg *p,
                                            .cwd = cwd,
                                            .state_root = state_root,
                                            .held = held }) };
-  tui_actions::run_phase_shell_script(text,
-                                      label,
-                                      cwd,
-                                      p->cfg->identity,
-                                      shell,
-                                      section,
-                                      cache_root,
-                                      std::move(env),
-                                      phase == pkg_phase::pkg_setup
-                                          ? shell_terminal::SHARED
-                                          : shell_terminal::DETACHED);
+  tui_actions::run_phase_shell_script(
+      text,
+      label,
+      cwd,
+      p->cfg->identity,
+      shell,
+      section,
+      cache_root,
+      std::move(env),
+      phase == pkg_phase::pkg_setup ? shell_terminal::SHARED : shell_terminal::DETACHED);
 }
 
 }  // namespace envy

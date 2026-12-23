@@ -102,18 +102,16 @@ std::string listed_value(listed_product const &p,
     for (auto const &arg : argv) { v += (v.empty() ? "" : " ") + arg; }
     return v;
   } };
-  return envy::visit(match{ [](std::string const &path) { return path; },
-                            [&](std::vector<std::string> const &argv) {
-                              return join(argv);
-                            },
-                            [&](product_command_fn) {
-                              return p.runs ? join(product_util_predict_function(
-                                                  p.provider,
-                                                  p.info.product_name,
-                                                  project_root))
-                                            : std::string{ "(function)" };
-                            } },
-                     p.info.value);
+  return envy::visit(
+      match{ [](std::string const &path) { return path; },
+             [&](std::vector<std::string> const &argv) { return join(argv); },
+             [&](product_command_fn) {
+               return p.runs ? join(product_util_predict_function(p.provider,
+                                                                  p.info.product_name,
+                                                                  project_root))
+                             : std::string{ "(function)" };
+             } },
+      p.info.value);
 }
 
 void print_products_aligned(engine &eng, cache &c, manifest const &m) {
@@ -124,10 +122,11 @@ void print_products_aligned(engine &eng, cache &c, manifest const &m) {
   };
   std::vector<row> rows;
   visit_products(eng, c, m, [&](listed_product const &p) {
-    rows.push_back({ p.info.product_name,
-                     listed_value(p, eng.project_root()),
-                     p.info.provider_canonical +
-                         (p.info.type == pkg_type::USER_MANAGED ? " (user-managed)" : "") });
+    rows.push_back(
+        { p.info.product_name,
+          listed_value(p, eng.project_root()),
+          p.info.provider_canonical +
+              (p.info.type == pkg_type::USER_MANAGED ? " (user-managed)" : "") });
   });
   if (rows.empty()) {
     tui::info("No products defined");
@@ -167,7 +166,7 @@ void cmd_product::run(std::string &out) {
       cfg_.product_name.empty() ? cmd_load::QUERY : cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
   eng.set_quiet_idle_outcomes(true);  // `$(envy product x)` wants the value, not news
-  eng.resolve_graph(  // what `envy bin --product` runs
+  eng.resolve_graph(                  // what `envy bin --product` runs
       engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
 
   if (cfg_.product_name.empty()) {
@@ -190,12 +189,12 @@ void cmd_product::run(std::string &out) {
                           product_run_command_hint(*m, cfg_.product_name) });
   }
   product_run_install(eng, { provider });
-  out = product_util_is_command(provider, cfg_.product_name)
-            ? shell_quote_argv(
-                  product_run_plan(eng, *m, provider, cfg_.product_name, "product").argv,
-                  kShellPlatformDefault)
-            : product_util_run_argv(provider, cfg_.product_name, eng.project_root())
-                  .front();
+  out =
+      product_util_is_command(provider, cfg_.product_name)
+          ? shell_quote_argv(
+                product_run_plan(eng, *m, provider, cfg_.product_name, "product").argv,
+                kShellPlatformDefault)
+          : product_util_run_argv(provider, cfg_.product_name, eng.project_root()).front();
   out += '\n';
 }
 

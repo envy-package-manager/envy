@@ -47,9 +47,7 @@ bool iequals(std::string_view lhs, std::string_view rhs) {
 }
 
 // Anything else is a local path (or scp-like), whose '#', '?' and '%' are its own.
-bool is_url(std::string_view value) {
-  return value.find("://") != std::string_view::npos;
-}
+bool is_url(std::string_view value) { return value.find("://") != std::string_view::npos; }
 
 // A malformed escape is left as written.
 std::string percent_decode(std::string_view encoded) {

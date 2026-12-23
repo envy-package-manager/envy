@@ -697,7 +697,8 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
           { context, ": submodules requires a git source, not ", info.canonical });
     }
     if (has_value(table, "ref")) {
-      throw_runtime_error({ context, ": ref requires a git source, not ", info.canonical });
+      throw_runtime_error(
+          { context, ": ref requires a git source, not ", info.canonical });
     }
     return std::nullopt;
   }

@@ -268,11 +268,10 @@ TEST_CASE("url_to_fetch_request ref on a non-git source throws") {
 
 TEST_CASE("url_to_fetch_request sha256 on a git source throws") {
   CHECK_THROWS_WITH_AS(
-      url_to_fetch_request({ .source = "https://example.com/r.git",
-                             .sha256 = "ab",
-                             .ref = "main" },
-                           "/tmp/a",
-                           "test"),
+      url_to_fetch_request(
+          { .source = "https://example.com/r.git", .sha256 = "ab", .ref = "main" },
+          "/tmp/a",
+          "test"),
       "sha256 cannot verify a git source in test: https://example.com/r.git (a full "
       "commit id in 'ref' pins it)",
       std::runtime_error);

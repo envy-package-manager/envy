@@ -201,7 +201,8 @@ TEST_CASE("vendor_resolve refuses a destination whose wipe would take a reserved
   // Inside one is harmless, and all there is under '@envy bin "."'.
   CHECK(dest_of(resolve_one("t/bin/v", kept), "a.one@r1") == "t/bin/v");
   CHECK(dest_of(resolve_one("t/binary", kept), "a.one@r1") == "t/binary");
-  CHECK(dest_of(resolve_one("v", { (kRoot / ".").lexically_normal() }), "a.one@r1") == "v");
+  CHECK(dest_of(resolve_one("v", { (kRoot / ".").lexically_normal() }), "a.one@r1") ==
+        "v");
 
   CHECK_THROWS_WITH(
       envy::vendor_resolve({ derived("a.bin@r1") }, std::string{ "t" }, kRoot, kept),

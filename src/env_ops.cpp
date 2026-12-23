@@ -314,7 +314,8 @@ namespace {
 // Whether a PATH entry is a project's bin dir, by the launcher envy wrote there. A link to
 // a launcher claims nothing: ~/bin may hold one among the user's own tools.
 bool is_bin_dir(std::string_view entry) {
-  if (entry.size() > 1 && entry.front() == '"' && entry.back() == '"') {  // as cmd reads it
+  if (entry.size() > 1 && entry.front() == '"' &&
+      entry.back() == '"') {  // as cmd reads it
     entry = entry.substr(1, entry.size() - 2);
   }
   if (entry.empty()) { return false; }

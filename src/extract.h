@@ -80,10 +80,10 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
 // Selectors span the set as a union, progress/selector_matched ignored, kInvalidSection =
 // silent.
 std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
-                          std::filesystem::path const &dest_dir,
-                          extract_options const &options,
-                          std::string const &pkg_identity,
-                          tui::section_handle section);
+                                 std::filesystem::path const &dest_dir,
+                                 extract_options const &options,
+                                 std::string const &pkg_identity,
+                                 tui::section_handle section);
 
 // envy's trailer on the .tar.zst it writes: a zstd skippable frame stating the contents
 // (layout in docs/architecture.md). Decode accepts only what encode produces.

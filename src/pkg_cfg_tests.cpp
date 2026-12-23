@@ -449,7 +449,8 @@ TEST_CASE("pkg_cfg::parse errors on ref beside a source that is not git") {
   sol::state lua;
   CHECK_THROWS_WITH(
       envy::pkg_cfg::parse(
-          lua_eval("result = { spec = 'a.b@v2', source = 'https://h/r', ref = 'v1' }", lua),
+          lua_eval("result = { spec = 'a.b@v2', source = 'https://h/r', ref = 'v1' }",
+                   lua),
           fs::path("/fake"),
           envy::pkg_entry_shape::MANIFEST_PACKAGE),
       doctest::Contains("ref requires a git source, not https://h/r"));
@@ -458,7 +459,8 @@ TEST_CASE("pkg_cfg::parse errors on ref beside a source that is not git") {
 TEST_CASE("pkg_cfg::parse keeps a pinned local file's own name") {
   sol::state lua;
   auto const *cfg{ envy::pkg_cfg::parse(
-      lua_eval("result = { spec = 'a.b@v2', source = './100%25.lua', sha256 = 'ab' }", lua),
+      lua_eval("result = { spec = 'a.b@v2', source = './100%25.lua', sha256 = 'ab' }",
+               lua),
       fs::path("/fake/envy.lua"),
       envy::pkg_entry_shape::MANIFEST_PACKAGE) };
   auto const &url{ std::get<envy::pkg_cfg::remote_source>(cfg->source).url };
@@ -1403,8 +1405,9 @@ TEST_CASE("options that nest too deep or hold themselves are an error naming the
       "local o = { leaf = 7 } for _ = 1, 50 do o = { n = o } end "
       "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }") };
   lua["back"] = lua.script("return " + deep).get<sol::table>();
-  CHECK(lua.script("local o = back for _ = 1, 50 do o = o.n end return o.leaf")
-            .get<int>() == 7);
+  CHECK(
+      lua.script("local o = back for _ = 1, 50 do o = o.n end return o.leaf").get<int>() ==
+      7);
 }
 
 TEST_CASE("serialize_option_table refuses a number Lua cannot read back") {

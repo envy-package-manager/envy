@@ -2876,7 +2876,8 @@ TEST_CASE("COMMANDS: an install query names one package per platform") {
 )" } + linux_entries + R"(}
 COMMANDS = { x = { install = { "tool" } } })");
   } };
-  CHECK_NOTHROW(load(R"({ spec = "local.tool@v2", source = "t.lua", platforms = { "linux" } })"));
+  CHECK_NOTHROW(
+      load(R"({ spec = "local.tool@v2", source = "t.lua", platforms = { "linux" } })"));
   CHECK_THROWS_WITH(load(R"(
       { spec = "local.tool@v2", source = "t.lua", platforms = { "linux" } },
       { spec = "local.tool@v1", source = "t.lua", platforms = { "linux-arm64" } })"),

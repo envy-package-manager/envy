@@ -2,8 +2,8 @@
 #error "shell_posix.cpp should not be compiled on Windows builds"
 #else
 
-#include "shell.h"
 #include "platform.h"
+#include "shell.h"
 #include "termination.h"
 
 #include "tui.h"
@@ -464,9 +464,7 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   inherited_fds inherited;
 
   pid_t const pid{ child.fork(cfg.terminal == shell_terminal::DETACHED) };
-  if (pid == -1) {
-    throw_system_error(errno, std::generic_category(), { "fork failed" });
-  }
+  if (pid == -1) { throw_system_error(errno, std::generic_category(), { "fork failed" }); }
   if (pid == 0) {  // unpiped output is all stderr: envy's stdout is its own
     exec_child_process({ .in = interactive ? STDIN_FILENO : -1,
                          .out = piped ? out->write_end.get() : STDERR_FILENO,

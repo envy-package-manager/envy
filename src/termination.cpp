@@ -12,9 +12,7 @@ BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
   switch (ctrl_type) {
     case CTRL_C_EVENT:
     case CTRL_BREAK_EVENT:
-    case CTRL_CLOSE_EVENT:
-      envy::tui::show_cursor_from_signal();
-      ::ExitProcess(130);
+    case CTRL_CLOSE_EVENT: envy::tui::show_cursor_from_signal(); ::ExitProcess(130);
     default: return FALSE;
   }
 }
@@ -145,11 +143,11 @@ struct pid_set {
 #if defined(__APPLE__)
     for (std::size_t i{ 0 }; i < size && size < kCapacity; ++i) {  // reaches those it adds
       pid_t *const found{ pids + size };
-      int const bytes{ ::proc_listpids(PROC_PPID_ONLY,
-                                       static_cast<std::uint32_t>(pids[i]),
-                                       found,
-                                       static_cast<int>((kCapacity - size) *
-                                                        sizeof(pid_t))) };
+      int const bytes{ ::proc_listpids(
+          PROC_PPID_ONLY,
+          static_cast<std::uint32_t>(pids[i]),
+          found,
+          static_cast<int>((kCapacity - size) * sizeof(pid_t))) };
       for (int k{ 0 }; k < bytes / static_cast<int>(sizeof(pid_t)); ++k) {
         if (found[k] > 0) { add(found[k]); }  // compacts over the ones already known
       }
@@ -192,9 +190,11 @@ struct pid_set {
   }
 
   bool any_running() {  // forgets the dead, whose pids may be reused
-    size = static_cast<std::size_t>(std::remove_if(pids, pids + size, [](pid_t p) {
-                                      return ::kill(p, 0) == -1 && errno == ESRCH;
-                                    }) - pids);
+    size = static_cast<std::size_t>(
+        std::remove_if(pids,
+                       pids + size,
+                       [](pid_t p) { return ::kill(p, 0) == -1 && errno == ESRCH; }) -
+        pids);
     return size != 0;
   }
 
@@ -328,7 +328,7 @@ void termination_handler_install() {
   for (auto &h : s_handled) {
     struct sigaction sa{};
     sa.sa_handler = h.handler;
-    sa.sa_flags = SA_RESTART;    // a stop and continue interrupts no library's call
+    sa.sa_flags = SA_RESTART;  // a stop and continue interrupts no library's call
     sigfillset(&sa.sa_mask);
     ::sigaction(h.sig, &sa, &h.inherited);
     if (h.keep_ignored && h.inherited.sa_handler == SIG_IGN) {

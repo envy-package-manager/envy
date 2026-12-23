@@ -12,9 +12,7 @@ namespace envy {
 void parallel_workers(unsigned n, function_ref<void(unsigned)> worker);
 
 // fn(i) for each i < count, at most `workers` at a time. After one throws, no more start.
-void parallel_for(std::size_t count,
-                  unsigned workers,
-                  function_ref<void(std::size_t)> fn);
+void parallel_for(std::size_t count, unsigned workers, function_ref<void(std::size_t)> fn);
 
 #ifdef ENVY_UNIT_TEST
 inline void (*parallel_spawn_hook)(unsigned worker){ nullptr };  // throws for a refusal

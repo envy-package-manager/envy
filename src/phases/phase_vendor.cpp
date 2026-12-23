@@ -293,14 +293,18 @@ void run_vendor_phase(pkg *p, engine &eng) {
 
     if (!dry) {
       thread_budget const budget{ plan->threads };
-      copy_entries(p->pkg_path, staged, entries, budget.threads(), [&](std::uint64_t done) {
-        bar(p,
-            label,
-            100.0 * static_cast<double>(done) /
-                static_cast<double>(std::max<std::int64_t>(total, 1)),
-            std::to_string(done) + "/" + std::to_string(total) + " files",
-            false);
-      });
+      copy_entries(p->pkg_path,
+                   staged,
+                   entries,
+                   budget.threads(),
+                   [&](std::uint64_t done) {
+                     bar(p,
+                         label,
+                         100.0 * static_cast<double>(done) /
+                             static_cast<double>(std::max<std::int64_t>(total, 1)),
+                         std::to_string(done) + "/" + std::to_string(total) + " files",
+                         false);
+                   });
       platform::atomic_rename(staged, dest);
     }
 

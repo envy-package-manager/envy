@@ -809,11 +809,7 @@ std::filesystem::path const kProjectRoot{ "/proj" };
 
 TEST_CASE("product_util_find_program: a path is the project root's, or absolute") {
   auto const find{ [](std::string const &program) {
-    return product_util_find_program(program,
-                                     { "tool" },
-                                     kProjectRoot,
-                                     "",
-                                     "elsewhere");
+    return product_util_find_program(program, { "tool" }, kProjectRoot, "", "elsewhere");
   } };
 #ifdef _WIN32
   CHECK(find("C:/x/tool.exe") == "C:/x/tool.exe");

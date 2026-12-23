@@ -136,8 +136,8 @@ void fetch_git_into(fetch_request_git const &req,
   bool const existed{ std::filesystem::exists(dest, ec) };
   if (ec || (existed && (!std::filesystem::is_directory(dest, ec) ||
                          !std::filesystem::is_empty(dest, ec) || ec))) {
-    throw_runtime_error({ "fetch: git destination exists and is not an empty directory: ",
-                          dest });
+    throw_runtime_error(
+        { "fetch: git destination exists and is not an empty directory: ", dest });
   }
 
   try {
@@ -510,12 +510,12 @@ std::vector<fetch_result_t> fetch(std::vector<fetch_request> const &requests,
                                           requests[i]) };
     bool const tracing{ tui::trace_enabled() };
     if (tracing) {
-      ENVY_TRACE(download_start,
-                 trace_spec,
-                 .url = source,
-                 .destination =
-                     envy::visit([](auto const &r) { return r.destination.string(); },
-                                 requests[i]));
+      ENVY_TRACE(
+          download_start,
+          trace_spec,
+          .url = source,
+          .destination = envy::visit([](auto const &r) { return r.destination.string(); },
+                                     requests[i]));
     }
     auto const start{ std::chrono::steady_clock::now() };
 
@@ -538,9 +538,9 @@ std::vector<fetch_result_t> fetch(std::vector<fetch_request> const &requests,
                                       std::chrono::steady_clock::now() - start)
                                       .count());
       }
-    } catch (std::exception const &e) {
-      results[i] = std::string(e.what());
-    } catch (...) { results[i] = "Unknown error during fetch"; }
+    } catch (std::exception const &e) { results[i] = std::string(e.what()); } catch (...) {
+      results[i] = "Unknown error during fetch";
+    }
 
     if (tracing) {
       if (auto const *error{ std::get_if<std::string>(&results[i]) }) {

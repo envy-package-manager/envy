@@ -278,9 +278,9 @@ void cmd_mirror_envy::execute() {
                                        .uri = uri,
                                        .progress = upload_tracker.make_callback(i) });
       tui::debug("uploaded %s", uri.c_str());
-    } catch (std::exception const &e) {
-      errors[i] = uri + ": " + e.what();
-    } catch (...) { errors[i] = uri + ": unknown error during upload"; }
+    } catch (std::exception const &e) { errors[i] = uri + ": " + e.what(); } catch (...) {
+      errors[i] = uri + ": unknown error during upload";
+    }
   });
 
   // Same bargain as a download row: a finished upload commits its full bar, a failed one

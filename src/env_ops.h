@@ -82,8 +82,8 @@ shell_env_t env_restore(shell_env_t const &live, bool lenient = false);
 // Make this process's environment `to`, given it is `from` now: only differences written.
 void env_write_process(shell_env_t const &from, shell_env_t const &to);
 
-// The process's environment outside any project, captured once: activation undone, bin dirs
-// off PATH, no ENVY_PROJECT_ROOT. What phases and Lua see.
+// The process's environment outside any project, captured once: activation undone, bin
+// dirs off PATH, no ENVY_PROJECT_ROOT. What phases and Lua see.
 shell_env_t const &env_pristine();
 
 // env_pristine() as a child this process starts gets it: kEnvInstalling as the innermost

@@ -365,7 +365,8 @@ resolved_shell pkg_default_shell(pkg *p);
 // `p`'s shell if it resolves now (see default_shell_known), else nullopt.
 std::optional<resolved_shell> pkg_known_shell(pkg *p);
 
-// A platform whose PACKAGES entries are neither this host's nor those of one listed before.
+// A platform whose PACKAGES entries are neither this host's nor those of one listed
+// before.
 struct foreign_platform {
   platform_target on;
   std::vector<pkg_cfg const *> roots;

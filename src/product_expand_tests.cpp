@@ -266,7 +266,7 @@ TEST_CASE_FIXTURE(fixture, "product_expand: a command product stays out of quote
   allowed("echo \"$(( 1 << 3 ))\"\n{{yarn}}", bash);
   allowed("printf $'it\\'s'\n{{yarn}}", bash);  // `\'` doesn't close $'...'
   refused("echo $'it\\'s {{yarn}} '", bash);
-  refused("echo \"$'\" ' {{yarn}} '", bash);  // no $'...' within double quotes
+  refused("echo \"$'\" ' {{yarn}} '", bash);       // no $'...' within double quotes
   refused("(cat <<EOF\n {{yarn}}\nEOF\n)", bash);  // a subshell's heredoc is one
   refused("((cat <<EOF\n {{yarn}}\nEOF\n) | sort)", bash);  // `((`, but not arithmetic
   refused("v=$( (cat <<EOF\n {{yarn}}\nEOF\n) )", bash);

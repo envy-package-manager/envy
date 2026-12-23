@@ -47,12 +47,9 @@ bool phase_verb_run(phase_verb const &verb,
   }
 
   tui::debug("%s: function", verb.name);
-  phase_context_guard const ctx_guard{ &eng,
-                                       p,
-                                       lua.lua_state(),
-                                       lock.stage_dir(),
-                                       nullptr,
-                                       lock.tmp_dir() };
+  phase_context_guard const ctx_guard{
+    &eng, p, lua.lua_state(), lock.stage_dir(), nullptr, lock.tmp_dir()
+  };
   std::vector<std::string> args;
   for (auto const &dir : dirs) { args.push_back(util_path_with_separator(dir)); }
 

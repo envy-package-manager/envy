@@ -546,7 +546,9 @@ std::vector<product_info> deploy_bin_entries(std::vector<product_info> provided,
     } else if (p.script && (p.platforms.empty() || same->platforms.empty())) {
       same->platforms.clear();
     } else if (p.script) {
-      same->platforms.insert(same->platforms.end(), p.platforms.begin(), p.platforms.end());
+      same->platforms.insert(same->platforms.end(),
+                             p.platforms.begin(),
+                             p.platforms.end());
     }
   }
 

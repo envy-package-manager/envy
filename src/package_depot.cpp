@@ -272,9 +272,7 @@ package_depot_index package_depot_index::build_from_directory(
     }
 
     std::optional<std::string> sha256_hash;
-    if (checksums) {
-      sha256_hash = archive_checksum(*checksums, p.filename().string());
-    }
+    if (checksums) { sha256_hash = archive_checksum(*checksums, p.filename().string()); }
 
     index.entries_.try_emplace(
         std::move(*key),

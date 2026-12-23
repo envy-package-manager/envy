@@ -674,11 +674,12 @@ int render_progress_sections_ansi(std::vector<section_state> const &sections,
   std::vector<std::vector<std::string>> frames;
   std::size_t total{ 0 };
   for (auto const &sec : sections) {
-    frames.push_back(sec.has_content
-                         ? frame_lines_to_width(
-                               render_section_frame(sec.cached_frame, widths, width, true, now),
-                               width)
-                         : std::vector<std::string>{});
+    frames.push_back(
+        sec.has_content
+            ? frame_lines_to_width(
+                  render_section_frame(sec.cached_frame, widths, width, true, now),
+                  width)
+            : std::vector<std::string>{});
     total += frames.back().size();
   }
 

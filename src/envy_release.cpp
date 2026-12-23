@@ -164,9 +164,10 @@ std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
   scoped_path_cleanup const cleanup{ tmp };
   auto const dest{ tmp / std::string{ kEnvyReleaseSumsFile } };
 
-  auto const results{ tui_actions::fetch_tracked({ fetch_request_from_url(url, dest) },
-                                                 op,
-                                                 { std::string{ kEnvyReleaseSumsFile } }) };
+  auto const results{ tui_actions::fetch_tracked(
+      { fetch_request_from_url(url, dest) },
+      op,
+      { std::string{ kEnvyReleaseSumsFile } }) };
   if (auto const *err{ std::get_if<std::string>(&results.at(0)) }) {
     throw_runtime_error({ op,
                           ": failed to download ",

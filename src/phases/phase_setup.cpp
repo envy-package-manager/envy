@@ -316,9 +316,10 @@ void run_setup_pair(pkg *p,
 
   // Not an error: an always-false CHECK is how a pair asks to run every time.
   if (!run_pair_check(p, eng, name)) {
-    tui::warn("SETUP.%s.CHECK is still not satisfied after INSTALL; every install will "
-              "run it again",
-              name.c_str());
+    tui::warn(
+        "SETUP.%s.CHECK is still not satisfied after INSTALL; every install will "
+        "run it again",
+        name.c_str());
   }
 }
 

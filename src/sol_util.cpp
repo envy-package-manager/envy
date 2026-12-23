@@ -142,8 +142,7 @@ std::vector<sol::object> sol_util_list(sol::table const &list, std::string_view 
   for (auto &[index, value] : sol_util_indexed(list, what)) {
     values.push_back(std::move(value));
     if (index != static_cast<lua_Integer>(values.size())) {
-      throw_runtime_error(
-          { what, " must not have holes: [", values.size(), "] is nil" });
+      throw_runtime_error({ what, " must not have holes: [", values.size(), "] is nil" });
     }
   }
   return values;

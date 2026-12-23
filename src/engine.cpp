@@ -527,12 +527,12 @@ void engine::report_failed_pkg(pkg *p) {
   if (f.origin.empty() || own_pair) {
     tui::section_set_outcome(
         p->tui_section,
-        tui::section_frame{ .label = "[" + p->cfg->identity + "]",
-                            .content = tui::static_text_data{
-                                .text = "failed: " +
-                                        (own_pair ? "SETUP." +
-                                                        f.origin.substr(pair_prefix.size())
-                                                  : last_verb(p)) } });
+        tui::section_frame{
+            .label = "[" + p->cfg->identity + "]",
+            .content = tui::static_text_data{
+                .text =
+                    "failed: " + (own_pair ? "SETUP." + f.origin.substr(pair_prefix.size())
+                                           : last_verb(p)) } });
     log_failure(f.key);
   } else {
     tui::log_ctx_scope const log_ctx{ p->cfg->identity };
@@ -976,9 +976,7 @@ void engine::run_depot_step() {
                        .run_dir = depot_tmp,
                        .lock = nullptr,
                        .builtin_shell = true };
-    auto const result{
-      manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths)
-    };
+    auto const result{ manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths) };
 
     if (auto const *text{ std::get_if<std::string>(&result) }) {
       // A newline-free string naming an existing file, from the tmp_dir FETCH ran in,
@@ -1504,7 +1502,7 @@ void engine::register_products(pkg *p) {
   std::lock_guard const lock(mutex_);
   for (auto const &[product_name, here] : names) {
     auto const [it, inserted]{ product_registry_.emplace(product_name,
-                                                             product_provider{ p, here }) };
+                                                         product_provider{ p, here }) };
     product_provider &held{ it->second };
     if (inserted || held.p == p) { continue; }
 

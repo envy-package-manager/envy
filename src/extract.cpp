@@ -589,8 +589,8 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
     // Whatever size the header states: a raw or streamed zip entry states none.
     la_ssize_t bytes_read{ 0 };
-    while ((bytes_read =
-                archive_read_data(reader.handle, buffer.data(), buffer.size())) > 0) {
+    while ((bytes_read = archive_read_data(reader.handle, buffer.data(), buffer.size())) >
+           0) {
       if (archive_write_data(writer.handle,
                              buffer.data(),
                              static_cast<size_t>(bytes_read)) < 0) {
@@ -751,10 +751,10 @@ std::optional<extract_totals> extract_probe_totals(
 }
 
 std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
-                          std::filesystem::path const &dest_dir,
-                          extract_options const &options,
-                          std::string const &pkg_identity,
-                          tui::section_handle section) {
+                                 std::filesystem::path const &dest_dir,
+                                 extract_options const &options,
+                                 std::string const &pkg_identity,
+                                 tui::section_handle section) {
   if (!std::filesystem::exists(fetch_dir)) { return 0; }
 
   std::vector<extract_item> const items{ collect_extract_items(fetch_dir,

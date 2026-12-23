@@ -289,18 +289,17 @@ tool_plan plan_command(engine &eng,
   std::vector<std::string> argv;
   if (script) {
     auto const cwd{ std::filesystem::current_path() };
-    std::string const expanded{ product_expand(
-        *script,
-        { .p = nullptr,
-          .phase = pkg_phase::none,
-          .what = what,
-          .shell = *shell,
-          .env = to,
-          .cwd = cwd,
-          .state_root = anchor.root,
-          .held = nullptr,
-          .project = owner,
-          .project_command = c.name }) };
+    std::string const expanded{ product_expand(*script,
+                                               { .p = nullptr,
+                                                 .phase = pkg_phase::none,
+                                                 .what = what,
+                                                 .shell = *shell,
+                                                 .env = to,
+                                                 .cwd = cwd,
+                                                 .state_root = anchor.root,
+                                                 .held = nullptr,
+                                                 .project = owner,
+                                                 .project_command = c.name }) };
     auto command{
       shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands", to)
     };

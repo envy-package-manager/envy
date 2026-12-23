@@ -53,68 +53,62 @@ void envy_mkdir(sol::this_state L, std::string_view path) {
 
 void lua_envy_file_ops_install(sol::table &envy_table) {
   // envy.copy(src, dst) - Copy file or directory (relative paths anchored to stage_dir)
-  envy_table["copy"] =
-      [](std::string const &src_str, std::string const &dst_str, sol::this_state L) {
-        std::filesystem::path const src{
-          lua_phase_context_resolve(L, src_str, "envy.copy")
-        };
-        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.copy") };
+  envy_table["copy"] = [](std::string const &src_str,
+                          std::string const &dst_str,
+                          sol::this_state L) {
+    std::filesystem::path const src{ lua_phase_context_resolve(L, src_str, "envy.copy") };
+    std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.copy") };
 
-        if (!std::filesystem::exists(src)) {
-          throw_runtime_error({ "envy.copy: source not found: ", src });
-        }
+    if (!std::filesystem::exists(src)) {
+      throw_runtime_error({ "envy.copy: source not found: ", src });
+    }
 
-        bool const tree{ std::filesystem::is_directory(src) };
-        if (tree && util_path_inside(util_canonical_path(dst), src)) {  // copies its copy
-          throw_runtime_error({ "envy.copy: cannot copy ", src, " into itself: ", dst });
-        }
+    bool const tree{ std::filesystem::is_directory(src) };
+    if (tree && util_path_inside(util_canonical_path(dst), src)) {  // copies its copy
+      throw_runtime_error({ "envy.copy: cannot copy ", src, " into itself: ", dst });
+    }
 
-        // If copying file to directory, append filename
-        if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
-          dst = dst / src.filename();
-        }
+    // If copying file to directory, append filename
+    if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
+      dst = dst / src.filename();
+    }
 
-        // Both branches: std::filesystem::copy creates only dst itself, so a directory
-        // destination needs its ancestors too.
-        if (dst.has_parent_path()) {
-          std::filesystem::create_directories(dst.parent_path());
-        }
+    // Both branches: std::filesystem::copy creates only dst itself, so a directory
+    // destination needs its ancestors too.
+    if (dst.has_parent_path()) { std::filesystem::create_directories(dst.parent_path()); }
 
-        if (tree) {
-          std::filesystem::copy(src,
-                                dst,
-                                std::filesystem::copy_options::recursive |
-                                    std::filesystem::copy_options::overwrite_existing);
-        } else {
-          std::filesystem::copy_file(src,
-                                     dst,
-                                     std::filesystem::copy_options::overwrite_existing);
-        }
-      };
+    if (tree) {
+      std::filesystem::copy(src,
+                            dst,
+                            std::filesystem::copy_options::recursive |
+                                std::filesystem::copy_options::overwrite_existing);
+    } else {
+      std::filesystem::copy_file(src,
+                                 dst,
+                                 std::filesystem::copy_options::overwrite_existing);
+    }
+  };
 
   // envy.move(src, dst) - Move/rename file or directory
-  envy_table["move"] =
-      [](std::string const &src_str, std::string const &dst_str, sol::this_state L) {
-        std::filesystem::path const src{
-          lua_phase_context_resolve(L, src_str, "envy.move")
-        };
-        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.move") };
+  envy_table["move"] = [](std::string const &src_str,
+                          std::string const &dst_str,
+                          sol::this_state L) {
+    std::filesystem::path const src{ lua_phase_context_resolve(L, src_str, "envy.move") };
+    std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.move") };
 
-        if (!std::filesystem::exists(src)) {
-          throw_runtime_error({ "envy.move: source not found: ", src });
-        }
+    if (!std::filesystem::exists(src)) {
+      throw_runtime_error({ "envy.move: source not found: ", src });
+    }
 
-        // If moving file to directory, append filename
-        if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
-          dst = dst / src.filename();
-        }
+    // If moving file to directory, append filename
+    if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
+      dst = dst / src.filename();
+    }
 
-        if (dst.has_parent_path()) {
-          std::filesystem::create_directories(dst.parent_path());
-        }
+    if (dst.has_parent_path()) { std::filesystem::create_directories(dst.parent_path()); }
 
-        std::filesystem::rename(src, dst);
-      };
+    std::filesystem::rename(src, dst);
+  };
 
   // envy.remove(path) - Delete file or directory recursively
   envy_table["remove"] = [](std::string const &path_str, sol::this_state L) {

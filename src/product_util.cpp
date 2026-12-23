@@ -711,7 +711,9 @@ void product_util_check_payload(pkg *p,
     std::vector<std::pair<std::string, product_value>> out;
     std::lock_guard const deps_lock(p->deps_mutex);
     for (auto const &[name, entry] : p->products) {
-      if (entry.admits(platform::host(), p->resolved_platforms)) { out.emplace_back(name, entry.value); }
+      if (entry.admits(platform::host(), p->resolved_platforms)) {
+        out.emplace_back(name, entry.value);
+      }
     }
     util_sort(out, [](auto const &a, auto const &b) { return a.first < b.first; });
     return out;

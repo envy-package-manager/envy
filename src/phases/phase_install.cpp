@@ -82,7 +82,8 @@ void run_install_phase(pkg *p, engine &eng) {
   bool const produced{ [&] {
     sol::object const install{ lua_view["INSTALL"] };
     if (!install.valid()) {  // BUILD, which is handed install_dir, may have written pkg/
-      return promote_stage_to_install(lock.get(), sol::object{ lua_view["BUILD"] }.valid());
+      return promote_stage_to_install(lock.get(),
+                                      sol::object{ lua_view["BUILD"] }.valid());
     }
     if (phase_verb_run(
             { pkg_phase::pkg_install, "INSTALL", "Install" },

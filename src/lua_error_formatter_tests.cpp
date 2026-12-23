@@ -184,9 +184,11 @@ TEST_CASE("format_pkg_error names a package that the error does not") {
 TEST_CASE("format_pkg_error says once who asked for the package") {
   formatter_test_fixture const root{ "local.root@v1", "{}", "/p/envy.lua" };
   formatter_test_fixture const f{ "local.a@v1", "{}", "/p/root.lua", root.cfg };
-  std::string const chain{ "\nProvenance chain:\n"
-                           "  <- local.a@v1 (declared in root.lua)\n"
-                           "    <- local.root@v1 (declared in envy.lua)\n" };
+  std::string const chain{
+    "\nProvenance chain:\n"
+    "  <- local.a@v1 (declared in root.lua)\n"
+    "    <- local.root@v1 (declared in envy.lua)\n"
+  };
 
   std::string const once{ format_pkg_error(*f.cfg, "BUILD", "boom") };
   CHECK(once == "local.a@v1: BUILD: boom" + chain);
@@ -201,12 +203,13 @@ TEST_CASE("format_lua_error keeps every line of the message") {
                          .r = f.p.get(),
                          .phase = "" };
 
-  CHECK(format_lua_error(ctx).starts_with("Lua error in test.package@v1:\n"
-                                          "  envy.fetch failed:\n"
-                                          "  a.txt: not found\n"
-                                          "  b.txt: 404\n"
-                                          "Stack traceback:\n"
-                                          "  /specs/x.lua:5: in function 'FETCH'\n"));
+  CHECK(
+      format_lua_error(ctx).starts_with("Lua error in test.package@v1:\n"
+                                        "  envy.fetch failed:\n"
+                                        "  a.txt: not found\n"
+                                        "  b.txt: 404\n"
+                                        "Stack traceback:\n"
+                                        "  /specs/x.lua:5: in function 'FETCH'\n"));
 }
 
 TEST_CASE("format_lua_error drops frames inside envy's own Lua") {
