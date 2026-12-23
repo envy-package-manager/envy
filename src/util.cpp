@@ -164,6 +164,11 @@ std::string util_read_file_or_empty(std::filesystem::path const &path) {
 }
 
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path) {
+  // Linux opens a directory and puts its end at 2^63-1: a bad_alloc naming nothing.
+  if (std::error_code ec; std::filesystem::is_directory(path, ec)) {
+    throw_runtime_error({ "util_load_file: is a directory: ", path });
+  }
+
   auto file{ util_open_file(path, "rb") };
   if (!file) { throw_runtime_error({ "util_load_file: failed to open file: ", path }); }
 

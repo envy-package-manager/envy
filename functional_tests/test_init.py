@@ -116,6 +116,8 @@ class TestEnvyInit(EnvyTestCase):
         (self._project_dir / ".gitignore").mkdir()  # appending to it fails
         result = self._run_init()
         self.assertNotEqual(0, result.returncode)
+        self.assertIn("is a directory", result.stderr)
+        self.assertIn(".gitignore", result.stderr)
         self.assertFalse((self._project_dir / "envy.lua").exists())
 
         (self._project_dir / ".gitignore").rmdir()

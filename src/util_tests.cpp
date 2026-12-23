@@ -459,6 +459,12 @@ TEST_CASE("scoped_path_cleanup reset switches targets and cleans previous file")
   CHECK_FALSE(std::filesystem::exists(second));
 }
 
+TEST_CASE("util_load_file names a directory as one") {
+  // Linux opens a directory and seeks to its end at 2^63-1, which no buffer can hold.
+  CHECK_THROWS_WITH(envy::util_load_file("test_data/tree_hash"),
+                    doctest::Contains("is a directory: test_data/tree_hash"));
+}
+
 TEST_CASE("util_load_file loads empty file") {
   auto path = make_temp_path("empty");
   std::ignore = std::ofstream{ path };  // Create empty file
