@@ -405,6 +405,23 @@ class EnvyExtractTests(unittest.TestCase):
 
             self._verify_extracted_structure(Path(tmpdir))
 
+    def test_extract_streamed_zip_keeps_its_contents(self) -> None:
+        """A zip whose directory libarchive cannot find is read front to back, where a
+        streamed entry states no size. That is unknown, not empty."""
+        files = {f"dir/file{i}.txt": f"payload {i}\n".encode() * 40 for i in range(3)}
+        cases = {
+            "long comment": streamed_zip(files, comment=b"x" * 20000),
+            "damaged tail": streamed_zip(files)[:-10],
+        }
+        for name, data in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmpdir:
+                archive = Path(tmpdir) / "streamed.zip"
+                archive.write_bytes(data)
+                dest = Path(tmpdir) / "dest"
+                result = self._run_envy("extract", str(archive), str(dest))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(files, {n: (dest / n).read_bytes() for n in files})
+
     def test_extract_names_a_zip_cut_between_entries(self) -> None:
         """libarchive fails here without saying why; envy must still say which archive."""
         with tempfile.TemporaryDirectory() as tmpdir:

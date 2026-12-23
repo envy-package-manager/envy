@@ -413,6 +413,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
+  std::vector<char> buffer(1024 * 1024);  // once: zeroing it costs more than a small file
   glob_match_flags own_matched;
   glob_match_flags &selector_matched{ options.selector_matched ? *options.selector_matched
                                                                : own_matched };
@@ -549,30 +550,26 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
-    // Raw-format entries report size as -1 (unknown); read regardless.
-    if (archive_entry_size(entry) > 0 || bare_name) {
-      std::vector<char> buffer(1024 * 1024);
-
-      la_ssize_t bytes_read{ 0 };
-      while ((bytes_read =
-                  archive_read_data(reader.handle, buffer.data(), buffer.size())) > 0) {
-        if (archive_write_data(writer.handle,
-                               buffer.data(),
-                               static_cast<size_t>(bytes_read)) < 0) {
-          throw_runtime_error(
-              { "Failed to write entry data: ", error_text(writer.handle) });
-        }
-
-        processed += static_cast<std::uint64_t>(bytes_read);
-        report(full_path, is_regular_file);
+    // Whatever size the header states: a raw or streamed zip entry states none.
+    la_ssize_t bytes_read{ 0 };
+    while ((bytes_read =
+                archive_read_data(reader.handle, buffer.data(), buffer.size())) > 0) {
+      if (archive_write_data(writer.handle,
+                             buffer.data(),
+                             static_cast<size_t>(bytes_read)) < 0) {
+        throw_runtime_error(
+            { "Failed to write entry data: ", error_text(writer.handle) });
       }
 
-      if (bytes_read < 0) {
-        throw_runtime_error({ "Failed to read entry data from ",
-                              archive_path,
-                              ": ",
-                              error_text(reader.handle) });
-      }
+      processed += static_cast<std::uint64_t>(bytes_read);
+      report(full_path, is_regular_file);
+    }
+
+    if (bytes_read < 0) {
+      throw_runtime_error({ "Failed to read entry data from ",
+                            archive_path,
+                            ": ",
+                            error_text(reader.handle) });
     }
 
     if (archive_write_finish_entry(writer.handle) != ARCHIVE_OK) {
@@ -699,9 +696,9 @@ std::optional<extract_totals> extract_probe_totals(
         archive_entry_filetype(entry) != AE_IFREG) {
       continue;
     }
-    la_int64_t const size{ archive_entry_size(entry) };
+    if (!archive_entry_size_is_set(entry)) { return std::nullopt; }  // a streamed zip
     ++totals.files;
-    totals.bytes += size > 0 ? static_cast<std::uint64_t>(size) : 0;
+    totals.bytes += static_cast<std::uint64_t>(archive_entry_size(entry));
   }
 }
 
