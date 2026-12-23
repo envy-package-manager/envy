@@ -825,7 +825,7 @@ name its own bundle without being handed the name; `nil` where no bundle is invo
 
 ### Stream Semantics
 
-**Stdout:** Machine-readable output only—`envy hash`, `envy lua --eval`, future asset path queries. Never logs, progress, or diagnostics.
+**Stdout:** Machine-readable output only—`envy hash`, `envy lua --eval`, future asset path queries. Never logs, progress, or diagnostics. Output that cannot be written (full disk, closed descriptor) fails the command; a reader that left early (`| head`) does too, silently.
 
 **Stderr:** All human communication—logs, progress bars, warnings, errors. Thread-safe queue-based rendering.
 
@@ -894,7 +894,7 @@ namespace envy::tui {
   void warn(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
   void error(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
-  // Stdout (direct write, bypasses TUI, never queued)
+  // Stdout (queued with the log lines; a failed write fails the command)
   void print_stdout(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
   // Progress (thread-safe, retained-mode handles)

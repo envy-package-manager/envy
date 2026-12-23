@@ -10,9 +10,11 @@
 #include "tui.h"
 #include "util.h"
 
+#include <cerrno>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <optional>
 #include <string>
@@ -20,7 +22,28 @@
 #include <variant>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+// A closed descriptor 0-2 would go to the next file envy opens -- its trace, say -- which
+// then takes what was meant for stdout. Held read-only, a write to it still fails.
+void hold_stdio() {
+#ifndef _WIN32
+  int fd{ 0 };
+  while (fd >= 0 && fd <= STDERR_FILENO) { fd = ::open("/dev/null", O_RDONLY); }
+  if (fd >= 0) { ::close(fd); }
+#endif
+}
+
+}  // namespace
+
 int main(int argc, char *argv[]) {
+  hold_stdio();
+
   // Not the user's: Lua's `<`, `%w` and number text follow the locale, which no package
   // key does. libarchive needs a UTF-8 one to convert entry names.
 #ifdef _WIN32
@@ -98,6 +121,12 @@ int main(int argc, char *argv[]) {
     }
     return EXIT_SUCCESS;
   }() };
+  if (int const err{ envy::tui::stdout_error() }; err && rc == EXIT_SUCCESS && !exec) {
+    if (err != EPIPE) {  // a reader that left, `| head`, knows
+      std::fprintf(stderr, "error: failed to write stdout: %s\n", std::strerror(err));
+    }
+    return EXIT_FAILURE;
+  }
   if (!exec) { return rc; }
 
   // Everything above is torn down: the cursor is back, the rows are final, no thread left.

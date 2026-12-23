@@ -46,6 +46,9 @@ void error(char const *fmt, ...) ENVY_TUI_PRINTF(1, 2);
 
 void print_stdout(char const *fmt, ...) ENVY_TUI_PRINTF(1, 2);
 
+// errno of the first stdout write that failed, 0 if none did. Settled once shut down.
+int stdout_error();
+
 bool is_tty();
 
 struct scope {  // raii helper

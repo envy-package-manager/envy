@@ -2,11 +2,19 @@
 
 import base64
 import hashlib
+import os
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from . import test_config
+from .env import EnvyTestCase
+
+if sys.platform != "win32":
+    import resource
 
 # 1x1 red PNG (69 bytes)
 TEST_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQImQEBAP7///8AAAEABQABAAAAAElFTkSuQmCC"
@@ -159,6 +167,72 @@ class TestHash(unittest.TestCase):
         )
 
         self.assertNotEqual(result.returncode, 0, "Should fail when argument missing")
+
+
+
+@unittest.skipIf(sys.platform == "win32", "POSIX descriptors and limits")
+class TestUnwritableStdout(EnvyTestCase):
+    """A script must be able to tell that the output it asked for never arrived."""
+
+    def closed(self, *args):
+        """Run envy with fd 1 closed."""
+        return self.run_envy(
+            *args, preexec_fn=lambda: os.close(1), capture_output=False, stderr=subprocess.PIPE
+        )
+
+    def full(self, *args):
+        """Run envy with stdout on a file that takes no bytes, as a full disk would."""
+
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        active = {"ENVY_ACTIVATE_SCHEMA": "1", "ENVY_ACTIVATE_VARS": "FOO", "FOO": "x"}
+        with open(self.work / "full.out", "wb") as out:
+            return test_config.run(
+                [str(self.envy), *args], preexec_fn=limit, stdout=out, stderr=subprocess.PIPE,
+                text=True, env={**os.environ, **active},  # deactivate has FOO to undo
+            )
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.write_spec("f.txt", "content")
+
+    def test_closed_stdout_fails(self):
+        run = self.closed("hash", self.file)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual(1, run.stderr.count("stdout"), run.stderr)
+
+    def test_full_stdout_fails(self):
+        for args in (["hash", str(self.file)], ["version", "--licenses"],
+                     ["deactivate", "bash"]):
+            with self.subTest(args=args):
+                run = self.full(*args)
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertEqual(1, run.stderr.count("stdout"), run.stderr)
+
+    def test_a_command_with_nothing_to_print_does_not_need_stdout(self):
+        spec = self.write_spec(
+            "um.lua",
+            'IDENTITY = "local.um@v1"\nUSER_MANAGED = true\n'
+            'SETUP = { main = { CHECK = "exit 1", INSTALL = "echo x" } }\n',
+        )
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "local.um@v1", source = "{spec.as_posix()}" }} }}'
+        )
+        run = self.closed("install", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_a_reader_that_left_early_hears_no_complaint(self):
+        read, write = os.pipe()
+        os.close(read)
+        try:
+            run = self.run_envy(
+                "hash", self.file, capture_output=False, stdout=write, stderr=subprocess.PIPE
+            )
+        finally:
+            os.close(write)
+        self.assertNotIn("stdout", run.stderr)
 
 
 if __name__ == "__main__":

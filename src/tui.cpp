@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -72,6 +73,7 @@ struct tui {
   bool initialized{ false };
   bool trace_stderr{ false };
   std::FILE *trace_file{ nullptr };
+  std::atomic<int> stdout_error{ 0 };  // errno of the first failed write
 } s_tui{};
 
 struct section_state {
@@ -828,9 +830,11 @@ void flush_messages(std::queue<log_entry> &pending) {
     } else if (auto *row_ptr{ std::get_if<section_line_event>(&entry) }) {
       emit(row_ptr->text);
     } else if (auto *stdout_ptr{ std::get_if<stdout_event>(&entry) }) {
-      if (!stdout_ptr->message.empty()) {
-        std::fwrite(stdout_ptr->message.data(), 1, stdout_ptr->message.size(), stdout);
-        std::fflush(stdout);
+      if (auto const &text{ stdout_ptr->message };
+          std::fwrite(text.data(), 1, text.size(), stdout) != text.size() ||
+          std::fflush(stdout) != 0) {
+        int none{ 0 };
+        s_tui.stdout_error.compare_exchange_strong(none, errno);
       }
     } else if (auto *trace_ptr{ std::get_if<envy::trace_record>(&entry) }) {
       if (s_tui.trace_stderr) {
@@ -1093,6 +1097,8 @@ void shutdown() {
 }
 
 bool is_tty() { return platform::is_tty(); }
+
+int stdout_error() { return s_tui.stdout_error; }
 
 void trace(std::string spec, trace_event_t event) {
   if (!g_trace_enabled) { return; }
