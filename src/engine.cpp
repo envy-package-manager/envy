@@ -21,6 +21,7 @@
 #include "platform.h"
 #include "product_util.h"
 #include "tui.h"
+#include "uri.h"
 #include "util.h"
 
 #include <algorithm>
@@ -976,7 +977,7 @@ void engine::run_depot_step() {
     std::vector<std::string> urls;
     for (auto const &src : manifest_->package_depots) {
       if (auto const *uri{ std::get_if<manifest::depot_uri>(&src) }) {
-        urls.push_back(uri->url);
+        urls.push_back(uri_anchor_local(uri->url, project_root()));
       }
     }
     merged.merge(package_depot_index::build(urls, depot_tmp));
@@ -998,12 +999,13 @@ void engine::run_depot_step() {
       };
 
       if (auto const *text{ std::get_if<std::string>(&result) }) {
-        // A newline-free string naming an existing file is a path to depot
-        // manifest text; anything else is the text itself. FETCH output is
-        // author-trusted, so SHA256 is not required (local paths importable).
+        // A newline-free string naming an existing file, from the tmp_dir FETCH ran in,
+        // is a path to depot manifest text; anything else is the text itself. FETCH
+        // output is author-trusted, so SHA256 is not required (local paths importable).
         std::string content{ *text };
-        if (text->find('\n') == std::string::npos && fs::exists(fs::path{ *text }, ec)) {
-          auto const data{ util_load_file(*text) };
+        if (fs::path const file{ depot_tmp / *text };
+            text->find('\n') == std::string::npos && fs::is_regular_file(file, ec)) {
+          auto const data{ util_load_file(file) };
           content.assign(reinterpret_cast<char const *>(data.data()), data.size());
         }
         merged.merge(package_depot_index::build_from_text(content, false));
@@ -1013,6 +1015,7 @@ void engine::run_depot_step() {
       }
     }
 
+    merged.anchor(project_root());
     depot_index_ = std::move(merged);
     depot_state_ = task_state::READY;
   } catch (...) {

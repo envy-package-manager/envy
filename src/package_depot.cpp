@@ -4,6 +4,7 @@
 #include "fetch.h"
 #include "tui.h"
 #include "tui_actions.h"
+#include "uri.h"
 #include "util.h"
 
 #include <cctype>
@@ -287,6 +288,10 @@ void package_depot_index::merge(package_depot_index other) {
                 key.c_str());
     }
   }
+}
+
+void package_depot_index::anchor(std::filesystem::path const &root) {
+  for (auto &[_, entry] : entries_) { entry.url = uri_anchor_local(entry.url, root); }
 }
 
 std::optional<depot_entry> package_depot_index::find(std::string_view identity,

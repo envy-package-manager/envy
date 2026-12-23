@@ -187,6 +187,12 @@ uri_info uri_classify(std::string_view value) {
   return uri_info{ scheme, std::move(local_source) };
 }
 
+std::string uri_anchor_local(std::string_view uri, std::filesystem::path const &root) {
+  auto const info{ uri_classify(uri) };
+  return info.scheme == uri_scheme::LOCAL_FILE_RELATIVE ? (root / info.canonical).string()
+                                                        : std::string{ uri };
+}
+
 bool uri_is_http_scheme(std::string_view url) {
   return istarts_with(url, "http://") || istarts_with(url, "https://");
 }

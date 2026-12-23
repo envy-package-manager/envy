@@ -178,7 +178,8 @@ void lua_envy_fetch_install(sol::table &envy_table) {
 
     // dest is required
     std::string dest_str{ sol_util_get_required<std::string>(opts, "dest", "envy.fetch") };
-    std::filesystem::path const dest_dir{ dest_str };
+    std::filesystem::path const dest_dir{ lua_phase_context_resolve(L, dest_str) };
+    std::filesystem::path const source_root{ lua_phase_context_resolve(L, {}) };
 
     auto [items, is_array] = parse_fetch_args(arg);
 
@@ -231,7 +232,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
       sources.push_back(item.source);
 
       std::filesystem::path const file_dest{ dest_dir / final_basename };
-      requests.push_back(url_to_fetch_request(item, file_dest, "envy.fetch"));
+      requests.push_back(url_to_fetch_request(item, file_dest, "envy.fetch", source_root));
     }
 
     tui::debug("envy.fetch: downloading %zu file(s) to %s",
@@ -301,9 +302,10 @@ void lua_envy_fetch_install(sol::table &envy_table) {
   };
 
   // envy.verify_hash(file_path, expected_sha256) - Verify file hash
-  envy_table["verify_hash"] = [](std::string const &file_path_str,
-                                 std::string const &expected_sha256) -> bool {
-    std::filesystem::path const file_path{ file_path_str };
+  envy_table["verify_hash"] = [](std::string_view file_path_str,
+                                 std::string const &expected_sha256,
+                                 sol::this_state L) -> bool {
+    std::filesystem::path const file_path{ lua_phase_context_resolve(L, file_path_str) };
 
     if (!std::filesystem::exists(file_path)) {
       throw_runtime_error({ "envy.verify_hash: file not found: ", file_path });

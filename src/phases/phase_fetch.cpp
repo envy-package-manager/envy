@@ -3,6 +3,7 @@
 #include "cache.h"
 #include "engine.h"
 #include "fetch.h"
+#include "fetch_git.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
@@ -107,6 +108,20 @@ fetch_entry fetch_entry_parse(sol::table const &tbl, std::string_view context) {
            .submodules = parse_submodules(tbl, context) };
 }
 
+namespace {
+
+// A repository named by a relative path is `root`'s, like any other local source.
+std::string anchor_git_source(std::string const &source,
+                              std::optional<std::filesystem::path> const &root) {
+  std::filesystem::path const repo{ source };
+  return root && git_url_is_local(source) && !source.starts_with("file://") &&
+                 repo.is_relative()
+             ? (*root / repo).string()
+             : source;
+}
+
+}  // namespace
+
 fetch_request url_to_fetch_request(fetch_entry const &entry,
                                    std::filesystem::path const &dest,
                                    std::string const &context,
@@ -149,7 +164,7 @@ fetch_request url_to_fetch_request(fetch_entry const &entry,
       if (!ref.has_value() || ref->empty()) {
         throw_runtime_error({ "Git URLs require 'ref' field in ", context });
       }
-      return fetch_request_git{ .source = info.canonical,
+      return fetch_request_git{ .source = anchor_git_source(info.canonical, file_root),
                                 .destination = dest,
                                 .ref = *ref,
                                 .scheme = info.scheme,
@@ -241,6 +256,7 @@ void run_programmatic_fetch(sol::protected_function fetch_func,
 fetch_spec create_fetch_spec(fetch_entry entry,
                              std::filesystem::path const &fetch_dir,
                              std::filesystem::path const &stage_dir,
+                             std::optional<std::filesystem::path> const &file_root,
                              std::unordered_set<std::string> &basenames,
                              std::string const &context) {
   std::string const &url{ entry.source };
@@ -277,14 +293,16 @@ fetch_spec create_fetch_spec(fetch_entry entry,
                                         ? stage_dir / basename
                                         : fetch_dir / basename };
 
-  return { .request = url_to_fetch_request(entry, dest, context),
+  return { .request = url_to_fetch_request(entry, dest, context, file_root),
            .sha256 = entry.sha256.value_or("") };
 }
 
-// Parse the fetch field from Lua into a vector of fetch_specs.
+// Parse the fetch field from Lua into a vector of fetch_specs, a relative local source
+// read from `file_root`.
 std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
                                           std::filesystem::path const &fetch_dir,
                                           std::filesystem::path const &stage_dir,
+                                          std::optional<std::filesystem::path> file_root,
                                           std::string const &key) {
   sol::type const fetch_type{ fetch_obj.get_type() };
 
@@ -297,7 +315,7 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
       }
       std::filesystem::path dest{ fetch_dir / basename };
 
-      return { { .request = url_to_fetch_request({ .source = url }, dest, key),
+      return { { .request = url_to_fetch_request({ .source = url }, dest, key, file_root),
                  .sha256 = "" } };
     }
 
@@ -314,6 +332,7 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
         specs.push_back(create_fetch_spec(fetch_entry_parse(entry_tbl, key),
                                           fetch_dir,
                                           stage_dir,
+                                          file_root,
                                           basenames,
                                           key));
       } };
@@ -332,6 +351,7 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
           specs.push_back(create_fetch_spec({ .source = std::move(url) },
                                             fetch_dir,
                                             stage_dir,
+                                            file_root,
                                             basenames,
                                             key));
         }
@@ -487,9 +507,12 @@ void fetch_declared(sol::object const &fetch_obj,
                     cache::scoped_entry_lock const *lock,
                     pkg *p) {
   std::string const &identity{ p->cfg->identity };
-  auto const specs{
-    parse_fetch_field(fetch_obj, lock->fetch_dir(), lock->stage_dir(), identity)
-  };
+  auto const specs{ parse_fetch_field(
+      fetch_obj,
+      lock->fetch_dir(),
+      lock->stage_dir(),
+      p->spec_file_path ? std::optional{ p->spec_file_path->parent_path() } : std::nullopt,
+      identity) };
   p->fetch_cloned = std::ranges::any_of(specs, [](fetch_spec const &spec) {
     return std::holds_alternative<fetch_request_git>(spec.request);
   });

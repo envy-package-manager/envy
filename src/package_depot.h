@@ -52,6 +52,9 @@ class package_depot_index {
   // a differing SHA256 is warned.
   void merge(package_depot_index other);
 
+  // Name every relative local archive from `root`.
+  void anchor(std::filesystem::path const &root);
+
   // Returns depot entry if an exact match is found.
   std::optional<depot_entry> find(std::string_view identity,
                                   std::string_view platform,

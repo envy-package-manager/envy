@@ -94,7 +94,7 @@ alias named twice), which is silent. Different options are different packages, a
 
 ### Package Depots
 
-`PACKAGE_DEPOTS` lists sources of prebuilt `.tar.zst` artifacts consulted during the import phase; hits skip fetch/build. Entries are URI strings (Lua-computable) or `{ DEPENDS, FETCH }` tables whose `FETCH(ctx)` returns depot manifest text, a path to it, or an entries table (`{ url=, sha256= }`); `DEPENDS` names manifest packages needed to run `FETCH` (Artifactory CLI, internal tooling).
+`PACKAGE_DEPOTS` lists sources of prebuilt `.tar.zst` artifacts consulted during the import phase; hits skip fetch/build. Entries are URI strings (Lua-computable) or `{ DEPENDS, FETCH }` tables whose `FETCH(ctx)` returns depot manifest text, a path to it, or an entries table (`{ url=, sha256= }`); `DEPENDS` names manifest packages needed to run `FETCH` (Artifactory CLI, internal tooling). A relative path—to an index, or to an archive an index or entry names—is the project's; one `FETCH` returns is in `ctx.tmp_dir`.
 
 ```lua
 PACKAGE_DEPOTS = {
@@ -198,7 +198,7 @@ Specs define verbs describing how to acquire, validate, and install packages:
 
 - **`fetch`** — Acquire source materials. Can be:
   - String: `FETCH = "https://..."` (no verification)
-  - Single file: `FETCH = {source="...", sha256="..."}` (optional verification); entries take `source`, `sha256`, `ref`, `submodules`, `post_data`, `dest`—any other key is an error, as in `envy.fetch`
+  - Single file: `FETCH = {source="...", sha256="..."}` (optional verification); entries take `source`, `sha256`, `ref`, `submodules`, `post_data`, `dest`—any other key is an error, as in `envy.fetch`; a relative local `source`, in any declared or returned form, is beside the spec
   - Multiple files: `FETCH = {{source="..."}, {source="..."}}` (concurrent, optional verification per-file)
   - Custom function: `FETCH = function(tmp_dir, options) envy.fetch(...) end` (imperative with `envy.fetch()` API)
   - Function returning declarative: `FETCH = function(tmp_dir, options) return "https://..." end` (enables templating with options; return value can be any declarative form: string, table, array; can mix with imperative `envy.fetch()` calls)

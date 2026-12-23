@@ -263,7 +263,7 @@ Download files to destination.
 - `{ { source = "..." }, { source = "..." } }` — array of specs
 
 **spec fields:**
-- `source` — required URL
+- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it
 - `sha256` — optional hash for verification
 - `ref` — required for git URLs: full commit sha, or an advertised branch/tag name
 - `submodules` — git only: `true` for every submodule, `{ selectors }` by root-relative path (`!` excludes), or `function(sm)` returning a boolean per submodule found (`sm.name`, `.path`, `.url`, `.sha`); false prunes its subtree
@@ -271,7 +271,7 @@ Download files to destination.
 - `dest` — optional override for cache filename (use when URL lacks a recognizable filename)
 
 **opts:**
-- `dest` — required, destination directory
+- `dest` — required, destination directory; relative to the phase's run_dir. A git source's own directory in it must be new or empty
 
 **Returns:** basename(s) of downloaded files.
 
@@ -321,7 +321,7 @@ end
 
 ### envy.verify_hash(file_path, expected_sha256) → bool
 
-Verify file SHA256 hash; returns true if match, false otherwise.
+Verify file SHA256 hash; returns true if match, false otherwise. Relative paths resolve against the phase's run_dir.
 
 ```lua
 if not envy.verify_hash(file, hash) then
