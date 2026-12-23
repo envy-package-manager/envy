@@ -146,8 +146,6 @@ envy extract clang+llvm-20.1.0.tar.xz out --only 'clang+llvm-20.1.0/bin/clang-*'
 envy extract sdk.tar.gz out --only '**' --only '!**/*.pdb'   # everything but the symbols
 ```
 
-**`envy compress <path> [output]`** — Create archive from file or directory. Format auto-detected from output extension (.tar.gz, .tgz, .tar.xz, .tar.bz2, .tar.zst, .tar, .zip). Defaults to `<basename>.tar.gz` if output not specified.
-
 **`envy hash <path...> [--prefix=<url>]`** — Print the SHA256 of each path as `HASH  filename`, `sha256sum`-style. A directory contributes its `*.tar.zst` entries, non-recursively—the shape `envy export` writes. `--prefix` prepends a URL prefix to each name, so the output drops straight into a depot manifest.
 
 **`envy hash --tree <dir...> [--only=<pat>]... [--threads=N] [--json]`** — Print the BLAKE3 subtree digest of each directory instead: the same digest a package records for vendoring, so a mismatch report is reproducible by hand. `--only` repeats and takes envy's one selector language, `!` exclusions included. `--threads` (0 = the performance-core count) and `--json` exist for `tools/bench_tree_hash.py`; `--stats` reports where the time went and how evenly it was spread, on **stderr** so stdout stays the digest alone (under `--json` the numbers move into the JSON object instead; see `docs/tree-hash.md`); the JSON's `duration_ms` times the hash alone, not the process. Excludes `--prefix`, which is depot-manifest-specific. See `docs/tree-hash.md`.
