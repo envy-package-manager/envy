@@ -263,7 +263,7 @@ Download files to destination.
 - `{ { source = "..." }, { source = "..." } }` — array of specs
 
 **spec fields:**
-- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it. A `file://` URL is percent-decoded; a plain path is taken as written, `#`, `?` and `%` included
+- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it. A `file://` URL is percent-decoded; a plain path is taken as written, `#`, `?` and `%` included. A local directory is copied whole, its symlinks as links
 - `sha256` — optional hash for verification; empty is an error, as is one on a git source
 - `ref` — required for git URLs: full commit sha, or an advertised branch/tag name
 - `submodules` — git only: `true` for every submodule, `{ selectors }` by root-relative path (`!` excludes), or `function(sm)` returning a boolean per submodule found (`sm.name`, `.path`, `.url`, `.sha`); false prunes its subtree
