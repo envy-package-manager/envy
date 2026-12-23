@@ -28,6 +28,10 @@ from .test_config import make_manifest
 
 _GIT = shutil.which("git")
 
+# envy checks out what was committed, whatever git's config says; so must a clone it is
+# held against (Git for Windows ships autocrlf=true system-wide).
+_AS_COMMITTED = ("-c", "core.autocrlf=false", "-c", "core.eol=lf")
+
 TOOL_SPEC = """IDENTITY = "test.subtool@v1"
 DEPENDENCIES = {}
 USER_MANAGED = true
@@ -164,11 +168,7 @@ class _Repos:
 
 
 def _tree(root: Path) -> dict[str, str | None]:
-    """Relative path -> sha256 of its bytes (None for a directory), minus git metadata.
-
-    CRLF folds to LF first: Git for Windows ships `core.autocrlf=true` system-wide, and
-    whether libgit2 and the git CLI both honor it is not what these tests ask.
-    """
+    """Relative path -> sha256 of its bytes (None for a directory), minus git metadata."""
     out: dict[str, str | None] = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != ".git"]
@@ -179,7 +179,7 @@ def _tree(root: Path) -> dict[str, str | None]:
             if f == ".git":  # a submodule's gitfile
                 continue
             out[(rel_dir / f).as_posix()] = hashlib.sha256(
-                (Path(dirpath) / f).read_bytes().replace(b"\r\n", b"\n")
+                (Path(dirpath) / f).read_bytes()
             ).hexdigest()
     return out
 
@@ -209,8 +209,8 @@ class TestFetchGitSubmodulesLocal(_SubmoduleCase):
         self.assertEqual(0, run.returncode, run.stderr)
 
         ref = self.work / "ref"
-        _git("-c", "protocol.file.allow=always", "clone", "--recurse-submodules",
-             self.repos.super, ref, cwd=self.work)
+        _git("-c", "protocol.file.allow=always", *_AS_COMMITTED, "clone",
+             "--recurse-submodules", self.repos.super, ref, cwd=self.work)
         self.assertEqual(_tree(ref), _tree(dest))
 
         # git's layout: gitdirs under .git/modules/<name>, keyed by name, not path.
@@ -629,7 +629,7 @@ class TestFetchGitSubmodulesEspIdf(EnvyTestCase):
         self.assertEqual(0, run.returncode, run.stderr)
 
         ref = self.work / "git"
-        _git("clone", "--branch", "v6.1", "--depth", "1", "--recurse-submodules",
+        _git(*_AS_COMMITTED, "clone", "--branch", "v6.1", "--depth", "1", "--recurse-submodules",
              "--shallow-submodules", url, ref, cwd=self.work)
         self.assertEqual(_tree(ref), _tree(dest))
 

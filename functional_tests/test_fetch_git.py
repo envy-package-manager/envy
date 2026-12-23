@@ -5,6 +5,7 @@ error handling, and basic integration scenarios.
 """
 
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -536,6 +537,56 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         self.assertIn("local.fetch_git_parallel_declarative@v1", result.stderr)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git binary not available")
+class TestCheckoutBytes(EnvyTestCase):
+    """One package key is one set of bytes, so a checkout is what the commit holds and its
+    own .gitattributes asks for, whatever line endings the host's git config wants."""
+
+    IDENTITY = "local.git_bytes@v1"
+
+    def install_with(self, home: Path) -> dict[str, bytes]:
+        """The payload a fresh cache gets on a host whose HOME is `home`."""
+        self.cache_root = self.make_temp_dir("cache")
+        env = {**test_config.get_test_env(), "HOME": str(home), "USERPROFILE": str(home),
+               "XDG_CONFIG_HOME": str(home / ".config")}
+        run = self.install(self.manifest, env=env)
+        self.assertEqual(0, run.returncode, run.stderr)
+        tree = self.pkg_entries(self.IDENTITY)[0] / "pkg" / "bytes.git"
+        return {n: (tree / n).read_bytes() for n in ("run.sh", "run.bat", "data.bin")}
+
+    def test_the_hosts_git_config_changes_no_byte(self):
+        repo = self.make_git_repo({".gitattributes": "* text=auto\n*.bat text eol=crlf\n"
+                                                     "*.bin -text\n"}, label="bytes")
+        (repo / "run.sh").write_bytes(b"#!/bin/sh\necho hi\n")
+        (repo / "run.bat").write_bytes(b"@echo hi\r\n")
+        (repo / "data.bin").write_bytes(b"a\nb\r\nc\n")
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-m", "bytes", cwd=repo)
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        spec = self.write_spec(
+            "git_bytes.lua",
+            f'IDENTITY = "{self.IDENTITY}"\n'
+            f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{sha}" }}\n')
+        self.manifest = test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+
+        want = {"run.sh": b"#!/bin/sh\necho hi\n", "run.bat": b"@echo hi\r\n",
+                "data.bin": b"a\nb\r\nc\n"}
+        for label, files in {
+            "nothing": {},
+            "autocrlf": {".gitconfig": "[core]\n\tautocrlf = true\n"},
+            "eol": {".gitconfig": "[core]\n\teol = crlf\n"},
+            "attributesFile": {".gitconfig": "[core]\n\tattributesFile = ~/attrs\n",
+                               "attrs": "* text eol=crlf\n"},
+            "default attributes": {".config/git/attributes": "* text eol=crlf\n"},
+        }.items():
+            with self.subTest(host=label):
+                home = self.make_temp_dir("home")
+                for rel, text in files.items():
+                    (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (home / rel).write_text(text, encoding="utf-8")
+                self.assertEqual(want, self.install_with(home))
 
 
 if __name__ == "__main__":

@@ -131,7 +131,12 @@ repo_ptr init_repo(std::filesystem::path const &gitdir,
   // core.symlinks=false on Windows unless it opts in, and checks the link out as a file
   // holding its target -- a tree that differs by machine. A host without the right is
   // refused before checkout (git_tree::checkout).
-  if (git_config_set_bool(cfg.get(), "core.symlinks", 1)) {
+  // Its line endings are likewise what the commit and its own .gitattributes say, not the
+  // host's; the rest of the host's config (insteadOf, proxies) moves no byte and stands.
+  if (git_config_set_bool(cfg.get(), "core.symlinks", 1) ||
+      git_config_set_bool(cfg.get(), "core.autocrlf", 0) ||
+      git_config_set_string(cfg.get(), "core.eol", "lf") ||
+      git_config_set_string(cfg.get(), "core.attributesFile", "")) {
     throw_git_error({ "fetch_git: cannot configure ", gitdir, ": " });
   }
 #ifdef _WIN32
