@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "extract.h"
 #include "pkg.h"
+#include "platform.h"
 #include "sha256.h"
 #include "trace.h"
 #include "tui.h"
@@ -67,6 +68,10 @@ void run_export_phase(pkg *p, engine &eng) {
                               entry_dir.filename().string() + ".tar.zst" };
   std::filesystem::path const output_path{ ecfg->output_dir / filename };
 
+  // Written aside, then renamed: the output directory may be a depot being served, and a
+  // failed or killed export must not cost it the archive already there.
+  scoped_path_cleanup partial{ util_temp_sibling(output_path) };
+
   std::string const label{ "[" + std::string(p->key.identity()) + "]" };
 
   if (p->tui_section) {
@@ -78,42 +83,41 @@ void run_export_phase(pkg *p, engine &eng) {
                                 .start_time = std::chrono::steady_clock::now() } });
   }
 
-  try {
-    // The archive walks its source first, so every call carries the totals.
-    extract_progress last;
-    archive_create_tar_zst(
-        output_path,
-        source_dir,
-        prefix,
-        [&](extract_progress const &ep) {
-          last = ep;
-          if (p->tui_section) {
-            tui::section_set_content(
-                p->tui_section,
-                tui_actions::archive_progress_frame(label, ep, {}, false));
-          }
-          return true;
-        });
-    if (p->tui_section) {  // land the bar, as hashing does, so a finished row is not lost
-      tui::section_set_content(p->tui_section,
-                               tui_actions::archive_progress_frame(label, last, {}, true));
-    }
-
-    // Hash the archive. Its size is known, so this is a bar, not a spinner.
-    auto const hash{ tui_actions::sha256_tracked(output_path,
-                                                 p->tui_section,
-                                                 std::string(p->key.identity())) };
-    auto const hex{ util_bytes_to_hex(hash.data(), hash.size()) };
-
-    std::string const path_part{ ecfg->depot_prefix ? (*ecfg->depot_prefix + filename)
-                                                    : output_path.string() };
-
-    eng.record_export_result(p->key, hex + "  " + path_part + "\n");
-  } catch (...) {
-    std::error_code ec;
-    std::filesystem::remove(output_path, ec);
-    throw;
+  // The archive walks its source first, so every call carries the totals.
+  extract_progress last;
+  archive_create_tar_zst(
+      partial.path(),
+      source_dir,
+      prefix,
+      [&](extract_progress const &ep) {
+        last = ep;
+        if (p->tui_section) {
+          tui::section_set_content(
+              p->tui_section,
+              tui_actions::archive_progress_frame(label, ep, {}, false));
+        }
+        return true;
+      });
+  if (p->tui_section) {  // land the bar, as hashing does, so a finished row is not lost
+    tui::section_set_content(p->tui_section,
+                             tui_actions::archive_progress_frame(label, last, {}, true));
   }
+
+  // Hash the archive. Its size is known, so this is a bar, not a spinner.
+  auto const hash{ tui_actions::sha256_tracked(partial.path(),
+                                               p->tui_section,
+                                               std::string(p->key.identity()),
+                                               "hashing",
+                                               filename) };
+  auto const hex{ util_bytes_to_hex(hash.data(), hash.size()) };
+  platform::atomic_rename(partial.path(), output_path);
+  partial.release();
+
+  // Generic: the line is a depot manifest or checksums entry, whose names end at a '/'.
+  std::string const path_part{ ecfg->depot_prefix ? (*ecfg->depot_prefix + filename)
+                                                  : output_path.generic_string() };
+
+  eng.record_export_result(p->key, hex + "  " + path_part + "\n");
 }
 
 }  // namespace envy

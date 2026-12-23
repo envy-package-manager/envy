@@ -3,7 +3,9 @@
 import hashlib
 import io
 import os
+import random
 import shutil
+import sys
 import tarfile
 import tempfile
 import unicodedata
@@ -1121,11 +1123,10 @@ PACKAGES = {{
         )
         self.assertEqual(export.returncode, 0, f"export failed: {export.stderr}")
 
-        # Write export stdout directly as a checksums file
-        # Replace absolute path with just the filename for checksums format
-        sha_hex, archive_path = parse_export_line(export.stdout)
+        # The export line is a checksums line as printed, path and all.
+        sha_hex, _ = parse_export_line(export.stdout)
         checksums_path = self.test_dir / "checksums.txt"
-        checksums_path.write_text(f"{sha_hex}  {archive_path.name}\n", encoding="utf-8")
+        checksums_path.write_text(export.stdout, encoding="utf-8")
 
         # Import into fresh cache using --dir + --checksums
         import_cache = self.make_temp_dir("import_cache")
@@ -1177,6 +1178,62 @@ PACKAGES = {{
             f"Imported package path should exist: {pkg_path}",
         )
 
+        # That the names matched, not that nothing was looked up: a wrong hash is caught.
+        checksums_path.write_text(export.stdout.replace(sha_hex, "0" * 64), encoding="utf-8")
+        result = test_config.run(
+            [
+                str(self.envy),
+                "--cache-root",
+                str(self.make_temp_dir("import_cache2")),
+                "import",
+                "--dir",
+                str(self.output_dir),
+                "--checksums",
+                str(checksums_path),
+                "--manifest",
+                str(manifest),
+            ],
+            cwd=self.project_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("SHA256 mismatch", result.stderr)
+
+    def _write_build_spec(self, identity: str, build: str) -> Path:
+        """Manifest for one exportable package whose payload the shell string `build` makes."""
+        spec = self.test_dir / "built.lua"
+        spec.write_text(
+            f'IDENTITY = "{identity}"\nEXPORTABLE = true\n'
+            f"FETCH = function() end\nINSTALL = [[{build}]]\n",
+            encoding="utf-8",
+        )
+        return test_config.write_spec_manifest(self.test_dir, [(identity, spec)])
+
+    @unittest.skipIf(sys.platform == "win32", "no file size limit to hit")
+    def test_a_failed_export_keeps_the_archive_it_would_replace(self):
+        """Exporting over a served archive replaces it whole or leaves it as it was."""
+        identity = "local.reexported@v1"
+        blob = self.test_dir / "blob"
+        blob.write_bytes(random.Random(2).randbytes(4 << 20))
+        manifest = self._write_build_spec(identity, f'cp "{blob}" blob')
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        sha_hex, archive = parse_export_line(export.stdout)
+
+        # Writes past the limit fail with EFBIG, as on a full disk.
+        run = test_config.run(
+            [
+                "sh", "-c", """trap '' XFSZ; ulimit -f 2048; exec "$@\"""", "sh",
+                str(self.envy), "--cache-root", str(self.cache_root),
+                "export", identity, "-o", str(self.output_dir), "--manifest", str(manifest),
+            ],
+            cwd=self.project_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual([archive.name], [p.name for p in self.output_dir.iterdir()])
+        self.assertEqual(sha_hex, hashlib.sha256(archive.read_bytes()).hexdigest())
 
 class TestFetchOnlyExport(EnvyTestCase):
     """What a package without EXPORTABLE exports: its fetch/, for another machine to build
