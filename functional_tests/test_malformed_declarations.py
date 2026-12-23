@@ -169,5 +169,48 @@ class TestProductEntries(DeclarationCase):
         )
 
 
+class TestLocalSpecRule(DeclarationCase):
+    """A non-local spec may not depend on a local one, whichever field names it."""
+
+    REFUSAL = "non-local spec 'acme.top@v1' cannot depend on local spec 'local.dep@v1'"
+
+    def test_every_way_to_name_the_dependency(self):
+        dep = self.host("local.dep@v1", 'PRODUCTS = { foo = "/bin/foo" }')
+        source = f"source = {{ dependencies = {{ {dep} }}, fetch = function() end }}"
+        for entry in (
+            dep,
+            f'{{ product = "foo", weak = {dep} }}',
+            f'{{ spec = "acme.x@v1", {source} }}',
+            f'{{ bundle = "acme.b@v1", {source} }}',
+            f'{{ spec = "acme.x@v1", bundle = {{ identity = "acme.b@v1", {source} }} }}',
+        ):
+            with self.subTest(entry=entry):
+                self.refuses(
+                    self.host("acme.top@v1", f"DEPENDENCIES = {{ {entry} }}"), self.REFUSAL
+                )
+
+    def test_a_local_bundle_may_hold_non_local_specs(self):
+        """Only what a spec declares counts: not the bundle it came from."""
+        bundle = self.make_temp_dir("bundle")
+        (bundle / "envy-bundle.lua").write_text(
+            'BUNDLE = "local.b@v1"\n'
+            'SPECS = { ["acme.x@v1"] = "x.lua", ["acme.y@v1"] = "y.lua" }\n',
+            encoding="utf-8",
+        )
+        (bundle / "x.lua").write_text(
+            'IDENTITY = "acme.x@v1"\n'
+            'DEPENDENCIES = { { spec = "acme.y@v1", bundle = true } }\n' + USER_MANAGED_TAIL,
+            encoding="utf-8",
+        )
+        (bundle / "y.lua").write_text(
+            'IDENTITY = "acme.y@v1"\n' + USER_MANAGED_TAIL, encoding="utf-8"
+        )
+        self.accepts(
+            '{ spec = "acme.x@v1", bundle = "b" }',
+            prelude='BUNDLES = { b = { identity = "local.b@v1", '
+            f'source = "{self.lua_path(bundle)}" }} }}\n',
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

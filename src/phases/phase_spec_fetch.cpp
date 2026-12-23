@@ -929,6 +929,25 @@ pkg_cfg *parse_weak_bundle_fallback(sol::table const &table,
                           "weak fallback");
 }
 
+// A published spec naming a project's own local.* spec works in that project alone. Every
+// form an entry can name one in: itself, its weak fallback, what its source's fetch needs.
+void reject_local_dependency(pkg_cfg const &declarer, pkg_cfg const &dep) {
+  if (declarer.identity.starts_with("local.")) { return; }
+  if (dep.identity.starts_with("local.") && !dep.is_bundle()) {
+    throw_runtime_error({ "non-local spec '",
+                          declarer.identity,
+                          "' cannot depend on local spec '",
+                          dep.identity,
+                          "'" });
+  }
+  if (dep.weak) { reject_local_dependency(declarer, *dep.weak); }
+  for (auto const *source_dep : dep.source_dependencies) {
+    // `bundle = true`: whoever declared our own bundle answers for what fetches it.
+    if (declarer.is_from_bundle() && source_dep == own_bundle_cfg(declarer)) { continue; }
+    reject_local_dependency(declarer, *source_dep);
+  }
+}
+
 std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
                                                 std::filesystem::path const &spec_path,
                                                 pkg_cfg const &cfg) {
@@ -963,14 +982,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
       if (!entry.is<sol::table>()) {
         // Non-table entries use standard parsing
         pkg_cfg *dep_cfg{ pkg_cfg::parse(entry, origin, pkg_entry_shape::DEPENDENCY) };
-        if (!cfg.identity.starts_with("local.") &&
-            dep_cfg->identity.starts_with("local.")) {
-          throw_runtime_error({ "non-local spec '",
-                                cfg.identity,
-                                "' cannot depend on local spec '",
-                                dep_cfg->identity,
-                                "'" });
-        }
+        reject_local_dependency(cfg, *dep_cfg);
         parsed_deps.push_back(dep_cfg);
         continue;
       }
@@ -1009,6 +1021,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
         pkg_cfg *bundle_cfg{
           bundle::ensure_pkg_cfg(*pure_bundle, spec_path, &cfg, bundle_pkgs)
         };
+        reject_local_dependency(cfg, *bundle_cfg);
         if (std::ranges::find(parsed_deps, bundle_cfg) == parsed_deps.end()) {
           bundle_cfg->needed_by = needed_by;
           parsed_deps.push_back(bundle_cfg);
@@ -1039,15 +1052,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
                                                      declared_bundles,
                                                      cfg,
                                                      bundle_pkgs) };
-
-        if (!cfg.identity.starts_with("local.") &&
-            dep_cfg->identity.starts_with("local.")) {
-          throw_runtime_error({ "non-local spec '",
-                                cfg.identity,
-                                "' cannot depend on local spec '",
-                                dep_cfg->identity,
-                                "'" });
-        }
+        reject_local_dependency(cfg, *dep_cfg);
         apply_dep_setup(dep_cfg);
         parsed_deps.push_back(dep_cfg);
         continue;
@@ -1061,13 +1066,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
           [&](sol::table const &weak) {
             return parse_weak_bundle_fallback(weak, origin, cfg);
           }) };
-      if (!cfg.identity.starts_with("local.") && dep_cfg->identity.starts_with("local.")) {
-        throw_runtime_error({ "non-local spec '",
-                              cfg.identity,
-                              "' cannot depend on local spec '",
-                              dep_cfg->identity,
-                              "'" });
-      }
+      reject_local_dependency(cfg, *dep_cfg);
       apply_dep_setup(dep_cfg);
       parsed_deps.push_back(dep_cfg);
     } catch (std::exception const &e) {
@@ -1504,6 +1503,8 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
   } catch (std::runtime_error const &e) {
     throw_runtime_error({ e.what(), " for ", cfg.identity });
   }
+
+  run_options(p, *lua);  // before PRODUCTS, whose function may use a required option
 
   {  // deps_mutex-guarded: engine::register_products reads this from the barrier side
     auto parsed{ parse_products_table(cfg, *lua, p) };
