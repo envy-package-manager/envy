@@ -79,16 +79,14 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   }
 }
 
-void run_import_phase(pkg *p, engine &eng) {
+void run_import_phase(pkg *p, engine &) {
   phase_trace_scope const phase_scope{ p->cfg->identity,
                                        pkg_phase::pkg_import,
                                        std::chrono::steady_clock::now() };
 
   if (!p->lock) { return; }  // Cache hit or user-managed (never locks) — no work
 
-  // Blocks until every depot manifest is fetched (the #depot task, started on
-  // first use); depot-bootstrap packages get nullptr and build from source.
-  auto const *depot{ eng.depot_index_for(p) };
+  auto const *depot{ p->depot };
   if (!depot || depot->empty()) { return; }  // No depot configured / exempt
 
   auto const [platform, arch]{ [&] {

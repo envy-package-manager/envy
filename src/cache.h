@@ -179,6 +179,7 @@ class cache : unmovable {
   // A read-only cache answers hits and throws cache_read_only_miss for anything else, so
   // a caller on the prompt path (activation) never fetches and never blocks on a lock.
   void set_read_only(bool read_only);
+  bool read_only() const;
 
   // Whether --cache-root/ENVY_CACHE_ROOT chose the root, which a launcher can't infer.
   void set_root_overridden(bool overridden);

@@ -3,6 +3,7 @@
 #include "blake3_util.h"
 #include "cache.h"
 #include "engine.h"
+#include "package_depot.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "product_expand.h"
@@ -22,11 +23,39 @@ namespace envy {
 
 namespace {
 
+constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
+  { "STAGE", pkg_phase::pkg_stage },
+  { "BUILD", pkg_phase::pkg_build },
+  { "INSTALL", pkg_phase::pkg_install },
+};
+
+// Waits for what a miss needs that builds other packages: the depot index, then, unless
+// it has this entry, the shell of a string verb. Before the entry's lock: another envy may
+// hold those packages' locks while it waits for this one.
+void await_other_builds(pkg *p,
+                        engine &eng,
+                        std::string const &platform,
+                        std::string const &arch,
+                        std::string const &hash_prefix) {
+  p->depot = eng.depot_index_for(p);  // null for a depot-bootstrap member
+  if (p->depot && p->depot->find(p->cfg->identity, platform, arch, hash_prefix)) {
+    return;
+  }
+  bool const runs_text{ [&] {
+    auto const lua_acc{ p->lua.lock() };
+    sol::state_view lua{ *lua_acc };
+    return std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
+      return lua[verb.first].get_type() == sol::type::string;
+    });
+  }() };
+  if (runs_text) { eng.default_shell(p); }
+}
+
 // Compute hash and perform cache lookup. The Lua state is locked only to read
 // PLATFORM/ARCH and released before ensure_pkg: ensure_pkg acquires the cache
 // entry's file lock, and holding p->lua across that would invert the lock order
 // taken by later phases (cache lock, then p->lua).
-cache::ensure_result compute_hash_and_lookup_cache(pkg *p) {
+cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
   p->canonical_identity_hash = pkg_cache_hash(*p);
   std::string const hash_prefix{ p->canonical_identity_hash.substr(0, 16) };
 
@@ -37,7 +66,15 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p) {
                       lua["envy"]["ARCH"].get<std::string>() };
   }() };
 
-  return p->cache_ptr->ensure_pkg(
+  cache &c{ *p->cache_ptr };
+  auto const pkg_path{
+    c.compute_pkg_path(p->cfg->identity, p->display, platform, arch, hash_prefix)
+  };
+  if (!c.read_only() && !cache::is_entry_complete(pkg_path.parent_path())) {
+    await_other_builds(p, eng, platform, arch, hash_prefix);
+  }
+
+  return c.ensure_pkg(
       p->cfg->identity,
       p->display,
       platform,
@@ -104,9 +141,7 @@ void check_verb_products(pkg *p) {
   auto const shell{ pkg_known_shell(p) };  // nullopt: shell rules checked at run time
   auto const lua_acc{ p->lua.lock() };
   sol::state_view lua{ *lua_acc };
-  for (auto const &[verb, phase] : { std::pair{ "STAGE", pkg_phase::pkg_stage },
-                                     std::pair{ "BUILD", pkg_phase::pkg_build },
-                                     std::pair{ "INSTALL", pkg_phase::pkg_install } }) {
+  for (auto const &[verb, phase] : kPayloadVerbs) {
     sol::object const text{ lua[verb] };
     if (text.is<std::string>()) {
       product_expand_check(p,
@@ -129,7 +164,7 @@ void run_check_phase(pkg *p, engine &eng) {
   // shared cache holds nothing for them, so there is nothing to look up.
   if (p->type != pkg_type::CACHE_MANAGED) { return; }
 
-  auto cache_result{ compute_hash_and_lookup_cache(p) };
+  auto cache_result{ compute_hash_and_lookup_cache(p, eng) };
 
   if (cache_result.lock) {  // Cache miss
     p->lock = std::move(cache_result.lock);

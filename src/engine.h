@@ -180,8 +180,8 @@ class engine : unmovable {
   void set_depot_index(package_depot_index idx);
   void set_ignore_depot(bool ignore);
 
-  // Depot access for the import phase. Lazily interns + starts the single-step
-  // "#depot" task on first use (fetches every PACKAGE_DEPOTS manifest, running
+  // Depot access for a cache miss, before it takes its entry's lock. Lazily starts the
+  // single-step "#depot" task on first use (fetches every PACKAGE_DEPOTS manifest, running
   // FETCH functions after their DEPENDS complete) and blocks until the merged
   // index is published. Returns nullptr when no depot is configured, depot is
   // ignored, or `p` is in the depot's DEPENDS closure (depot_bootstrap —

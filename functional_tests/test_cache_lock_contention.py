@@ -219,5 +219,59 @@ class TestCacheLockContention(EnvyTestCase):
         self.assertLess(released, seq_of("pkg_outcome", "local.slow@v1"))
 
 
+    def crossed(self, header) -> None:
+        """Two projects on one cold cache: a installs aws and its bootstrap needs jf, b the
+        reverse. Each holds its spec long enough that both reach their entry's lock."""
+        procs = []
+        for name, wants, needs in (("a", "aws", "jf"), ("b", "jf", "aws")):
+            root = self.make_temp_dir(f"project-{name}")
+            for tool in ("aws", "jf"):
+                slow = "local t0 = os.clock()\nwhile os.clock() - t0 < 0.4 do end\n"
+                (root / f"{tool}.lua").write_text(
+                    (slow if tool == needs else "")
+                    + f'IDENTITY = "local.{tool}@v1"\nFETCH = function() end\n'
+                    'BUILD = "true"\nINSTALL = function() end\n',
+                    encoding="utf-8",
+                )
+            m = self.write_manifest(
+                header(needs)
+                + "\nPACKAGES = { "
+                + ", ".join(
+                    f'{{ spec = "local.{t}@v1", source = "{t}.lua" }}' for t in ("aws", "jf")
+                )
+                + " }\n",
+                directory=root,
+            )
+            procs.append(test_config.popen(
+                [str(self.envy), "--cache-root", str(self.cache_root)]
+                + ["install", f"local.{wants}", "--manifest", str(m)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            ))
+        deadline = time.monotonic() + 10
+        try:
+            for proc in procs:
+                _, err = proc.communicate(timeout=max(0.1, deadline - time.monotonic()))
+                self.assertEqual(0, proc.returncode, err)
+        except subprocess.TimeoutExpired:
+            self.fail("the two installs wait on each other's entry locks")
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+
+    def test_crossed_depot_tools_do_not_deadlock(self):
+        self.crossed(
+            lambda tool: f'PACKAGE_DEPOTS = {{ {{ DEPENDS = {{ "local.{tool}@v1" }},'
+            " FETCH = function(ctx) return {} end } }"
+        )
+
+    def test_crossed_default_shell_tools_do_not_deadlock(self):
+        self.crossed(
+            lambda tool: f'DEFAULT_SHELL = {{ DEPENDS = {{ "local.{tool}@v1" }},'
+            " SHELL = function() return ENVY_SHELL.SH end }"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

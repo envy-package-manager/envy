@@ -27,6 +27,7 @@
 namespace envy {
 
 class engine;
+class package_depot_index;
 enum class pkg_type;
 
 // Bootstrap closures. Two consequences for every member, whichever closure it is in:
@@ -137,6 +138,7 @@ struct pkg {
   bool imported{ false };
   bool was_cache_hit{ false };   // set by check when the payload was already cached
   bool bundle_in_situ{ false };  // BUNDLE_ONLY: local bundle used from its source dir
+  package_depot_index const *depot{ nullptr };  // check's, on a miss, for import
 
   // Work a cache hit can still have done, and which of the two it was -- the vendor copy
   // has an outcome worth printing where a pair draws its own row. setup_ran is atomic

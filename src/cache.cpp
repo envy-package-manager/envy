@@ -558,6 +558,7 @@ cache::~cache() = default;
 path const &cache::root() const { return m->root_; }
 
 void cache::set_read_only(bool read_only) { m->read_only_ = read_only; }
+bool cache::read_only() const { return m->read_only_; }
 
 void cache::set_root_overridden(bool overridden) { m->root_overridden_ = overridden; }
 
