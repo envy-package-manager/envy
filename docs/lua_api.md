@@ -227,13 +227,13 @@ envy.extract(fetch_dir .. "/sdk.tar.gz", ".", { only = { "**", "!docs/**", "!**/
 
 ### envy.extract_all(src_dir, dest_dir, [opts])
 
-Extract all archives in directory; loose (non-archive) files are copied. Archives are
-known by extension (`.zip`, `.7z`, `.tar.*`, bare `.gz`, …), not content, so a `.jar` or
-`.whl` payload stays whole. Same options as `envy.extract`, plus `archives`: filename globs
-that unpack whatever the extension (`"*.pack"`), or with `!` keep an archive whole
-(`"!docs.zip"`); an inclusion matching no file is an error. `only` spans the whole
-directory (matching loose files by filename), so one entry per archive is enough to satisfy
-the list.
+Extract all archives in directory; loose (non-archive) files are copied. Files go in name
+order, a later one overwriting an earlier one's paths. Archives are known by extension
+(`.zip`, `.7z`, `.tar.*`, bare `.gz`, …), not content, so a `.jar` or `.whl` payload stays
+whole. Same options as `envy.extract`, plus `archives`: filename globs that unpack whatever
+the extension (`"*.pack"`), or with `!` keep an archive whole (`"!docs.zip"`); an inclusion
+matching no file is an error. `only` spans the whole directory (matching loose files by
+filename), so one entry per archive is enough to satisfy the list.
 
 ```lua
 -- Take just the requested tools out of a 10 GB toolchain tarball; leave the rest packed.

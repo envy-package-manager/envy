@@ -189,8 +189,8 @@ struct extract_item {
   std::uint64_t size;
 };
 
-// fetch_dir's regular files bar the completion marker. Throws on an 'archives' include
-// that names none of them.
+// fetch_dir's regular files bar the completion marker, by name: a later one overwrites, so
+// a disk's own order would show. Throws on an 'archives' include that names none of them.
 std::vector<extract_item> collect_extract_items(std::filesystem::path const &fetch_dir,
                                                 std::vector<std::string> const &archives) {
   auto const filter{ glob_parse_filter(archives, "extract", kArchivesEntry) };
@@ -207,6 +207,9 @@ std::vector<extract_item> collect_extract_items(std::filesystem::path const &fet
                                  !glob_any_match(filter.exclude, name),
                       .size = entry.file_size() });
   }
+  util_sort(items, [](extract_item const &a, extract_item const &b) {
+    return util_path_to_utf8(a.path.filename()) < util_path_to_utf8(b.path.filename());
+  });
   throw_on_unmatched(glob_unmatched_selectors(filter.include, matched),
                      "extract: 'archives' entries matched no fetched file:");
   return items;

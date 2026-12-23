@@ -162,6 +162,20 @@ FETCH = {{
         )
         return f"local.{name}@v1"
 
+    def test_a_later_file_name_overwrites_an_earlier_one(self):
+        """Archives that share a path unpack in file name order: neither the order a disk
+        lists them in nor the order FETCH names them may decide the payload."""
+        names = ["m", "zz", "b", "alpha", "y", "base", "overlay", "c"]
+        for i, order in enumerate((names, names[::-1])):
+            with self.subTest(order=order):
+                identity = self._write_tar_spec(
+                    f"stage_overlap{i}",
+                    {f"{n}.tar": [(tarfile.TarInfo("common"), n.encode())] for n in order},
+                    "",
+                )
+                self.run_spec(f"stage_overlap{i}", identity)
+                self.assertEqual("zz", (self.get_pkg_path(identity) / "common").read_text())
+
     @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_a_read_only_archive_root_leaves_the_stage_writable(self):
         """stage/ is envy's directory; an archive's "./" entry, always 0555 in an .iso,
