@@ -38,9 +38,8 @@ void tag_declarations(sol::table const &env, std::string const &base) {
 
   if (sol::object const pkgs{ env.raw_get<sol::object>("PACKAGES") };
       pkgs.is<sol::table>()) {
-    sol::table const t{ pkgs.as<sol::table>() };
-    for (size_t i{ 1 }, n{ t.size() }; i <= n; ++i) {
-      sol::object const e{ t[i] };
+    // pairs, not `#`, which may stop at a nil hole and leave what follows untagged.
+    for (auto const &[_, e] : pkgs.as<sol::table>()) {
       if (!e.is<sol::table>()) { continue; }  // shorthand string carries no paths
       sol::table entry{ e.as<sol::table>() };
       if (!has_field(entry, kEnvyBaseKey)) { entry[kEnvyBaseKey] = base; }

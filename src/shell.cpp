@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "blake3_util.h"
 #include "platform.h"
+#include "sol_util.h"
 #include "util.h"
 
 #include "sol/sol.hpp"
@@ -332,6 +333,26 @@ void shell_validate_custom(custom_shell const &cfg) {
   envy::visit([](auto const &shell_cfg) { validate_shell_config(shell_cfg); }, cfg);
 }
 
+namespace {
+
+// A custom shell's `file` or `inline` list: the interpreter, then its arguments.
+std::vector<std::string> custom_argv(sol::table const &list, std::string const &mode) {
+  std::vector<std::string> argv;
+  for (auto const &elem : sol_util_list(list, "'" + mode + "'")) {
+    if (!elem.is<std::string>()) {
+      throw_runtime_error({ mode, " mode argv must contain only strings" });
+    }
+    argv.push_back(elem.as<std::string>());
+  }
+  if (argv.empty()) {
+    throw_runtime_error(
+        { mode, " mode argv must be non-empty (at least shell executable path)" });
+  }
+  return argv;
+}
+
+}  // namespace
+
 custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
   // Check for 'file' and 'inline' keys
   sol::object file_obj{ tbl["file"] };
@@ -356,19 +377,7 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
     if (file_obj.is<std::string>()) {
       argv.push_back(file_obj.as<std::string>());
     } else if (file_obj.is<sol::table>()) {
-      sol::table arr{ file_obj.as<sol::table>() };
-      size_t const len{ arr.size() };
-      if (len == 0) {
-        throw_runtime_error(
-            { "file mode argv must be non-empty (at least shell executable path)" });
-      }
-      for (size_t i{ 1 }; i <= len; ++i) {
-        sol::object elem{ arr[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error({ "file mode argv must contain only strings" });
-        }
-        argv.push_back(elem.as<std::string>());
-      }
+      argv = custom_argv(file_obj, "file");
     } else {
       throw_runtime_error({ "'file' key must be a string (path) or array of strings" });
     }
@@ -382,28 +391,10 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
 
     return custom_shell_file{ std::move(argv), std::move(ext) };
   } else {
-    // Parse inline mode
-    std::vector<std::string> argv;
-
-    if (inline_obj.is<sol::table>()) {
-      sol::table arr{ inline_obj.as<sol::table>() };
-      size_t const len{ arr.size() };
-      if (len == 0) {
-        throw_runtime_error(
-            { "inline mode argv must be non-empty (at least shell executable path)" });
-      }
-      for (size_t i{ 1 }; i <= len; ++i) {
-        sol::object elem{ arr[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error({ "inline mode argv must contain only strings" });
-        }
-        argv.push_back(elem.as<std::string>());
-      }
-    } else {
+    if (!inline_obj.is<sol::table>()) {
       throw_runtime_error({ "'inline' key must be an array of strings" });
     }
-
-    return custom_shell_inline{ std::move(argv) };
+    return custom_shell_inline{ custom_argv(inline_obj, "inline") };
   }
 }
 

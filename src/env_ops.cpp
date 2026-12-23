@@ -101,17 +101,9 @@ std::vector<std::string> segments(sol::object const &obj,
     return out;
   }
 
-  // pairs skips nil holes, so `{ a, maybe_nil, b }` keeps a and b in order.
-  std::vector<std::pair<long long, sol::object>> items;
-  for (auto const &[k, v] : obj.as<sol::table>()) {
-    if (k.get_type() != sol::type::number) {
-      throw_runtime_error(
-          { context, ": ", field, " must be a string or a list of strings" });
-    }
-    items.emplace_back(k.as<long long>(), v);
-  }
-  util_sort(items, [](auto const &a, auto const &b) { return a.first < b.first; });
-  for (auto const &[_, v] : items) { add(v); }
+  // Holes are skipped, so `{ a, maybe_nil, b }` keeps a and b in order.
+  std::string const what{ std::string{ context } + ": " + std::string{ field } };
+  for (auto const &[_, v] : sol_util_indexed(obj.as<sol::table>(), what)) { add(v); }
   return out;
 }
 

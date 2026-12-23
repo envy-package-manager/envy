@@ -255,6 +255,19 @@ TEST_CASE("parse_shell_config_from_lua - custom shell wrong type for inline") {
                        std::runtime_error);
 }
 
+TEST_CASE("parse_shell_config_from_lua - custom shell argv with a hole") {
+  auto lua{ make_test_lua_state() };
+  for (char const *mode : { "inline", "file" }) {
+    CAPTURE(mode);
+    sol::object const shell{ lua->script(
+        std::string{ "local argv = { '/bin/sh' }; argv[3] = '-c'\nreturn { " } + mode +
+        " = argv, ext = '.sh' }") };
+    CHECK_THROWS_WITH_AS(envy::parse_shell_config_from_lua(shell, "test_ctx"),
+                         doctest::Contains("must not have holes: [2] is nil"),
+                         std::runtime_error);
+  }
+}
+
 TEST_CASE("parse_shell_config_from_lua - custom shell both inline and file") {
   auto lua{ make_test_lua_state() };
 

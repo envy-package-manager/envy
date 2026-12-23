@@ -336,6 +336,7 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
       std::vector<fetch_spec> specs;
 
       sol::table tbl{ fetch_obj.as<sol::table>() };
+      std::string const what{ "spec '" + key + "': FETCH" };
 
       sol::object first_elem{ tbl[1] };
       sol::type first_elem_type{ first_elem.get_type() };
@@ -352,9 +353,9 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
       if (first_elem_type == sol::type::none || first_elem_type == sol::type::lua_nil) {
         process_table_entry(tbl);
       } else if (first_elem_type == sol::type::string) {
-        size_t const len{ tbl.size() };
-        for (size_t i = 1; i <= len; ++i) {
-          sol::object elem{ tbl[i] };
+        size_t i{ 0 };
+        for (auto const &elem : sol_util_list(tbl, what)) {
+          ++i;
           if (!elem.is<std::string>()) {
             throw_runtime_error({ "Array element ", i, " must be string in ", key });
           }
@@ -368,9 +369,9 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
                                             key));
         }
       } else if (first_elem_type == sol::type::table) {
-        size_t const len{ tbl.size() };
-        for (size_t i = 1; i <= len; ++i) {
-          sol::object elem_obj{ tbl[i] };
+        size_t i{ 0 };
+        for (auto const &elem_obj : sol_util_list(tbl, what)) {
+          ++i;
           if (!elem_obj.is<sol::table>()) {
             throw_runtime_error({ "FETCH for ",
                                   key,

@@ -36,14 +36,14 @@ std::pair<std::vector<fetch_entry>, bool> parse_fetch_args(sol::object const &ar
 
   std::vector<fetch_entry> items;
   if (first_elem.is<std::string>()) {
-    for (auto const &[key, value] : tbl) {
+    for (auto const &[_, value] : sol_util_indexed(tbl, "envy.fetch: sources")) {
       if (!value.is<std::string>()) {
         throw_runtime_error({ "envy.fetch: array elements must be strings" });
       }
       items.push_back({ .source = value.as<std::string>() });
     }
   } else if (first_elem.is<sol::table>()) {
-    for (auto const &[key, value] : tbl) {
+    for (auto const &[_, value] : sol_util_indexed(tbl, "envy.fetch: sources")) {
       if (!value.is<sol::table>()) {
         throw_runtime_error({ "envy.fetch: array elements must be tables" });
       }
@@ -79,7 +79,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
       entries.push_back({ filename, sha256.value_or("") });
     } else if (first_elem.is<std::string>()) {
       // Array of strings: {"file1", "file2"}
-      for (auto const &[key, value] : tbl) {
+      for (auto const &[_, value] : sol_util_indexed(tbl, "envy.commit_fetch: files")) {
         if (!value.is<std::string>()) {
           throw_runtime_error({ "envy.commit_fetch: array elements must be strings" });
         }
@@ -87,7 +87,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
       }
     } else if (first_elem.is<sol::table>()) {
       // Array of tables: {{filename="...", sha256="..."}, {...}}
-      for (auto const &[key, value] : tbl) {
+      for (auto const &[_, value] : sol_util_indexed(tbl, "envy.commit_fetch: files")) {
         if (!value.is<sol::table>()) {
           throw_runtime_error({ "envy.commit_fetch: array elements must be tables" });
         }

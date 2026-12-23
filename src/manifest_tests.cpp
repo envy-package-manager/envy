@@ -601,7 +601,7 @@ TEST_CASE("manifest::load errors on non-table setup field") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("'setup' field must be a table"));
+                    doctest::Contains("setup must be a table"));
 }
 
 TEST_CASE("manifest::load errors on non-string setup entry") {
@@ -611,7 +611,7 @@ TEST_CASE("manifest::load errors on non-string setup entry") {
   )" };
 
   CHECK_THROWS_WITH(envy::manifest::load(script, fs::path("/fake/envy.lua")),
-                    doctest::Contains("'setup' entries must be non-empty strings"));
+                    doctest::Contains("setup[1] must be a non-empty string"));
 }
 
 TEST_CASE("manifest::load setup selection does not affect serialized options") {
@@ -1497,7 +1497,7 @@ PACKAGES = {}
 PACKAGE_DEPOTS = { { DEPENDS = { 42 }, FETCH = function() end } }
 )",
                                             fs::path("/fake/envy.lua")),
-                       doctest::Contains("DEPENDS entries must be non-empty strings"),
+                       doctest::Contains("DEPENDS[1] must be a non-empty string"),
                        std::runtime_error);
 }
 
@@ -2303,11 +2303,11 @@ TEST_CASE("DEFAULT_SHELL: DEPENDS must be a table") {
 TEST_CASE("DEFAULT_SHELL: DEPENDS entries must be non-empty strings") {
   CHECK_THROWS_WITH_AS(
       load_default_shell("DEFAULT_SHELL = { DEPENDS = { '' }, SHELL = function() end }"),
-      doctest::Contains("DEPENDS entries must be non-empty strings"),
+      doctest::Contains("DEPENDS[1] must be a non-empty string"),
       std::runtime_error);
   CHECK_THROWS_WITH_AS(
       load_default_shell("DEFAULT_SHELL = { DEPENDS = { 42 }, SHELL = function() end }"),
-      doctest::Contains("DEPENDS entries must be non-empty strings"),
+      doctest::Contains("DEPENDS[1] must be a non-empty string"),
       std::runtime_error);
 }
 
@@ -2784,7 +2784,7 @@ TEST_CASE("COMMANDS: more malformed entries, each refused naming the entry") {
              "unknown platform 'macos'; one is darwin, linux or windows, optionally with "
              "-x86_64 or -arm64" },
            { R"({ x = { platforms = { os = "linux" } } })",
-             "COMMANDS[\"x\"].platforms must be a list of strings" },
+             "COMMANDS[\"x\"].platforms must be a list; it has the key 'os'" },
            { R"({ x = { platforms = { "linux", 1 } } })",
              "COMMANDS[\"x\"].platforms must be a list of strings" },
            { R"({ ["a:b"] = { "x" } })", "a character Windows file names forbid" },
@@ -3002,9 +3002,9 @@ TEST_CASE("PACKAGES platforms are checked names too, bundle or not") {
           { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "all" } })",
             "for all of them, leave platforms out" },
           { R"({ spec = "local.t@v1", source = "t.lua", platforms = { os = "linux" } })",
-            "platforms must be a list of strings" },
+            "platforms must be a list; it has the key 'os'" },
           { R"({ spec = "local.t@v1", source = "t.lua", platforms = { "linux", nil, "darwin" } })",
-            "platforms must be a list of strings" },
+            "platforms must not have holes: [2] is nil" },
           { R"({ spec = "arm.gcc@v2", bundle = "tc", platforms = { "Linux" } })",
             "platforms: unknown platform 'Linux'" },
       }) {
@@ -3576,3 +3576,41 @@ TEST_CASE("manifest::load rejects a vendor value that is neither bool, string no
                        doctest::Contains("vendor"),
                        std::runtime_error);
 }
+
+TEST_CASE("manifest::load refuses a list with a hole or a named key") {
+  // `#` may stop at any hole, so whatever sits past one would silently not install.
+  for (auto const &[body, why] :
+       std::initializer_list<std::pair<char const *, char const *>>{
+           { "PACKAGES = { A, nil, C, nil, nil }",
+             "PACKAGES must not have holes: [2] is nil" },
+           { "PACKAGES = { A, [3] = C }", "PACKAGES must not have holes: [2] is nil" },
+           { "PACKAGES = { A, extra = C }", "PACKAGES must be a list" },
+           { "A.setup = { 'one', nil, 'two', nil, nil } PACKAGES = { A }",
+             "setup must not have holes: [2] is nil" },
+           { "PACKAGES = {} PACKAGE_DEPOTS = { 'file:///a', nil, 'file:///b', nil, nil }",
+             "PACKAGE_DEPOTS must not have holes: [2] is nil" },
+           { "PACKAGES = {} PACKAGE_DEPOTS = { { FETCH = function() end, "
+             "DEPENDS = { 'a.b@v1', nil, 'a.c@v1', nil, nil } } }",
+             "DEPENDS must not have holes: [2] is nil" },
+       }) {
+    CAPTURE(body);
+    std::string const script{ std::string{ "-- @envy bin \"tools\"\n"
+                                           "local A = { spec = 'local.a@v1', source = "
+                                           "'/fake/a.lua' }\n"
+                                           "local C = { spec = 'local.c@v1', source = "
+                                           "'/fake/c.lua' }\n" } +
+                              body };
+    CHECK_THROWS_WITH_AS(envy::manifest::load(script.c_str(), fs::path("/fake/envy.lua")),
+                         doctest::Contains(why),
+                         std::runtime_error);
+  }
+}
+
+TEST_CASE("manifest::load takes a conditional entry that is nil at the end") {
+  auto const m{ envy::manifest::load(R"(-- @envy bin "tools"
+PACKAGES = { { spec = "local.a@v1", source = "/fake/a.lua" }, nil, nil }
+)",
+                                     fs::path("/fake/envy.lua")) };
+  CHECK(m->packages.size() == 1);
+}
+

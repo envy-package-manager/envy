@@ -18,7 +18,6 @@
 #include "util.h"
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -160,28 +159,6 @@ struct manifest_parse_ctx {
   }
 };
 
-// Parse optional `setup` field: array of SETUP pair names to select.
-// Selection is explicit-only and unions across referrers (manifest entries here;
-// dependency entries parse theirs in phase_spec_fetch).
-void parse_setup_field(sol::table const &table, pkg_cfg *cfg) {
-  sol::object setup_obj{ table["setup"] };
-  if (!setup_obj.valid() || setup_obj.get_type() == sol::type::lua_nil) { return; }
-  if (setup_obj.get_type() != sol::type::table) {
-    throw_runtime_error({ "Package 'setup' field must be a table of pair names" });
-  }
-
-  std::vector<std::string> names;
-  sol::table t{ setup_obj.as<sol::table>() };
-  for (size_t i{ 1 }; i <= t.size(); ++i) {
-    sol::object elem{ t[i] };
-    if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-      throw_runtime_error({ "Package 'setup' entries must be non-empty strings" });
-    }
-    names.push_back(elem.as<std::string>());
-  }
-  cfg->setup = std::move(names);
-}
-
 // `vendor = true` derives a name under VENDOR_ROOT; a string is that exact directory.
 // `false` and absent both mean not vendored, so the field toggles without being deleted.
 // `vendor` is true/false, an override path, or a table spelling those out: `path` is the
@@ -234,52 +211,6 @@ constexpr std::string_view kBundlePackageKeys[]{
   "platforms",  "product",       "setup",  "spec",      "vendor"
 };
 
-// A sequence of strings and nothing else; nullopt for anything more.
-std::optional<std::vector<std::string>> string_sequence(sol::object const &obj) {
-  if (obj.get_type() != sol::type::table) { return std::nullopt; }
-  sol::table const t{ obj.as<sol::table>() };
-  size_t entries{ 0 };
-  for (auto const &[k, v] : t) {
-    if (k.get_type() != sol::type::number || v.get_type() != sol::type::string) {
-      return std::nullopt;
-    }
-    ++entries;
-  }
-  if (entries != t.size()) { return std::nullopt; }  // holes, or keys past them
-  std::vector<std::string> out;
-  for (size_t i{ 1 }; i <= entries; ++i) { out.push_back(t.get<std::string>(i)); }
-  return out;
-}
-
-// An optional `platforms` list, each entry one util_platform_matches knows: darwin, linux
-// or windows, optionally -x86_64 or -arm64. A typo would match no host and say nothing.
-std::vector<std::string> platforms_of(sol::object const &obj, std::string const &what) {
-  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return {}; }
-  auto list{ string_sequence(obj) };
-  if (!list) { throw_runtime_error({ what, " must be a list of strings" }); }
-  constexpr std::array<std::string_view, 3> kOs{ "darwin", "linux", "windows" };
-  constexpr std::array<std::string_view, 2> kArch{ "x86_64", "arm64" };
-  for (auto const &p : *list) {
-    std::string_view const v{ p };
-    std::size_t const dash{ v.find('-') };
-    if (std::ranges::find(kOs, v.substr(0, dash)) != kOs.end() &&
-        (dash == std::string_view::npos ||
-         std::ranges::find(kArch, v.substr(dash + 1)) != kArch.end())) {
-      continue;
-    }
-    throw_runtime_error({ what,
-                          ": unknown platform '",
-                          p,
-                          "'; one is darwin, linux or windows, optionally with -x86_64 "
-                          "or -arm64",
-                          p == "posix" ? " ('posix' is @envy platforms' word: list darwin "
-                                         "and linux)"
-                          : p == "all" ? " (for all of them, leave platforms out)"
-                                       : "" });
-  }
-  return std::move(*list);
-}
-
 // Parse a single package entry that may reference a bundle
 pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) {
   // For non-table entries (strings) - use standard parsing (no platforms possible)
@@ -295,8 +226,8 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   if (!bundle_obj.valid() || bundle_obj.get_type() == sol::type::lua_nil) {
     // No bundle field - use standard pkg_cfg::parse, then add platforms
     pkg_cfg *cfg{ pkg_cfg::parse(entry, origin, pkg_entry_shape::MANIFEST_PACKAGE) };
-    cfg->platforms = platforms_of(table["platforms"], "platforms");
-    parse_setup_field(table, cfg);
+    cfg->platforms = sol_util_platforms(table["platforms"], "platforms");
+    cfg->setup = pkg_cfg_parse_setup(table, "Package");
     parse_vendor_field(table, cfg);
     return cfg;
   }
@@ -378,9 +309,9 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   cfg->bundle_identity = bundle_identity;
 
   // Parse optional platforms field
-  cfg->platforms = platforms_of(table["platforms"], "platforms");
+  cfg->platforms = sol_util_platforms(table["platforms"], "platforms");
 
-  parse_setup_field(table, cfg);
+  cfg->setup = pkg_cfg_parse_setup(table, "Package");
   parse_vendor_field(table, cfg);
   return cfg;
 }
@@ -389,11 +320,15 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
 std::vector<std::string> string_list_of(sol::object const &obj,
                                         std::string const &what,
                                         std::string_view why) {
-  auto list{ string_sequence(obj) };
-  if (!list || std::ranges::any_of(*list, &std::string::empty)) {
-    throw_runtime_error({ what, " ", why });
+  if (obj.get_type() != sol::type::table) { throw_runtime_error({ what, " ", why }); }
+  std::vector<std::string> out;
+  for (auto const &elem : sol_util_list(obj.as<sol::table>(), what)) {
+    if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
+      throw_runtime_error({ what, " ", why });
+    }
+    out.push_back(elem.as<std::string>());
   }
-  return std::move(*list);
+  return out;
 }
 
 // A COMMANDS argv: a list of strings starting with a program, placeholders parsed.
@@ -521,7 +456,7 @@ project_command command_of(std::string name,
       }
       c.cwd = v.as<std::string>();
     } else {
-      c.platforms = platforms_of(v, at);
+      c.platforms = sol_util_platforms(v, at);
     }
   }
   return c;
@@ -570,10 +505,9 @@ std::vector<manifest::depot_source> parse_package_depots(sol::object const &depo
         { "PACKAGE_DEPOTS must be a table of URI strings or {DEPENDS, FETCH} tables" });
   }
 
-  sol::table t{ depots_obj.as<sol::table>() };
-  for (size_t i{ 1 }; i <= t.size(); ++i) {
-    std::string const label{ "PACKAGE_DEPOTS[" + std::to_string(i) + "]" };
-    sol::object entry{ t[i] };
+  for (size_t i{ 0 };
+       auto const &entry : sol_util_list(depots_obj.as<sol::table>(), "PACKAGE_DEPOTS")) {
+    std::string const label{ "PACKAGE_DEPOTS[" + std::to_string(++i) + "]" };
 
     if (entry.is<std::string>()) {
       std::string url{ entry.as<std::string>() };
@@ -594,22 +528,9 @@ std::vector<manifest::depot_source> parse_package_depots(sol::object const &depo
       throw_runtime_error({ label, " requires a FETCH function" });
     }
 
-    manifest::depot_fetch_fn fn{ .depends = {}, .lua_index = i };
-    if (sol::object dep_obj{ et["DEPENDS"] };
-        dep_obj.valid() && dep_obj.get_type() != sol::type::lua_nil) {
-      if (dep_obj.get_type() != sol::type::table) {
-        throw_runtime_error({ label, " DEPENDS must be a table of package identities" });
-      }
-      sol::table dt{ dep_obj.as<sol::table>() };
-      for (size_t j{ 1 }; j <= dt.size(); ++j) {
-        sol::object d{ dt[j] };
-        if (!d.is<std::string>() || d.as<std::string>().empty()) {
-          throw_runtime_error({ label, " DEPENDS entries must be non-empty strings" });
-        }
-        fn.depends.push_back(d.as<std::string>());
-      }
-    }
-    depots.push_back(std::move(fn));
+    depots.push_back(manifest::depot_fetch_fn{
+        .depends = sol_util_get_string_list(et, "DEPENDS", label),
+        .lua_index = i });
   }
 
   return depots;
@@ -1037,13 +958,15 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
   manifest_parse_ctx parse_ctx{ .root_path = manifest_path,
                                 .root_bundles = bundles,
                                 .bundle_pkgs = bundle_pkgs };
-  for (size_t i{ 1 }; i <= packages_table.size(); ++i) {
+  std::string const packages_what{ util_path_to_utf8(manifest_path) + ": PACKAGES" };
+  for (size_t i{ 0 }; auto const &entry : sol_util_list(packages_table, packages_what)) {
+    ++i;
     // One wrapper for the whole loop: every throw below names its own problem, and this
     // is the only place that knows which entry of which file raised it.
     try {
-      m->packages.push_back(parse_package_entry(packages_table[i], parse_ctx));
+      m->packages.push_back(parse_package_entry(entry, parse_ctx));
     } catch (std::exception const &e) {
-      throw_runtime_error({ manifest_path, ": PACKAGES[", i, "]: ", e.what() });
+      throw_runtime_error({ packages_what, "[", i, "]: ", e.what() });
     }
   }
 
@@ -1178,24 +1101,10 @@ default_shell_decl manifest::get_default_shell() const {
     bool const has_shell{ shell_obj.valid() &&
                           shell_obj.get_type() != sol::type::lua_nil };
 
-    default_shell_decl decl{ .is_function = shell_obj.is<sol::protected_function>() };
-
-    if (sol::object dep_obj{ wrapper["DEPENDS"] };
-        dep_obj.valid() && dep_obj.get_type() != sol::type::lua_nil) {
-      if (!dep_obj.is<sol::table>()) {
-        throw_runtime_error(
-            { "DEFAULT_SHELL DEPENDS must be a table of package identities" });
-      }
-      sol::table dt{ dep_obj.as<sol::table>() };
-      for (size_t i{ 1 }; i <= dt.size(); ++i) {
-        sol::object d{ dt[i] };
-        if (!d.is<std::string>() || d.as<std::string>().empty()) {
-          throw_runtime_error(
-              { "DEFAULT_SHELL DEPENDS entries must be non-empty strings" });
-        }
-        decl.depends.push_back(d.as<std::string>());
-      }
-    }
+    default_shell_decl decl{
+      .depends = sol_util_get_string_list(wrapper, "DEPENDS", "DEFAULT_SHELL"),
+      .is_function = shell_obj.is<sol::protected_function>()
+    };
 
     // Only a function is evaluated after its DEPENDS install; a value form is read
     // here, before any package exists, so it could never name one. Checked outside the
@@ -1340,9 +1249,7 @@ manifest::depot_fetch_result manifest::run_depot_fetch(
 
   if (ret.get_type() == sol::type::table) {
     std::vector<depot_entry> entries;
-    sol::table rt{ ret.as<sol::table>() };
-    for (size_t i{ 1 }; i <= rt.size(); ++i) {
-      sol::object e{ rt[i] };
+    for (auto const &e : sol_util_list(ret.as<sol::table>(), label + " FETCH result")) {
       if (e.get_type() != sol::type::table) {
         throw_runtime_error({ label, " FETCH entries must be tables" });
       }

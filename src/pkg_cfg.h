@@ -204,6 +204,11 @@ struct pkg_cfg : unmovable {
   static pkg_cfg *parse_fetch_dependency(sol::object const &entry,
                                          pkg_decl_origin const &origin);
 
+  // Every entry of a `source = { fetch, dependencies }` table's `dependencies`, a spec's
+  // or a bundle's; empty when it has none.
+  static std::vector<pkg_cfg *> parse_fetch_dependencies(sol::table const &source_table,
+                                                         pkg_decl_origin const &origin);
+
   // Serialize sol::object to canonical string for stable package option hashing
   static std::string serialize_option_table(sol::object const &val);
 
@@ -298,6 +303,11 @@ std::optional<glob_filter> pkg_cfg_parse_submodules(sol::table const &table,
 // scheme, where `submodules` is an error. Every shape that names a git source reads it so.
 std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &table,
                                                             uri_info const &info,
+                                                            std::string_view context);
+
+// An entry's `setup`: the SETUP pairs it selects, nullopt when absent. Selection is
+// explicit-only and unions across referrers, manifest and dependency entries alike.
+std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,
                                                             std::string_view context);
 
 // Throw if `table` carries 'platforms': it filters manifest PACKAGES entries and nothing

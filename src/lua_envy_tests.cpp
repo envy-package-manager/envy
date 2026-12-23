@@ -145,6 +145,22 @@ TEST_CASE("envy.extend") {
     CHECK(result.get<bool>(1) == true);
   }
 
+  SUBCASE("refuses a list whose tail a nil hole would drop") {
+    auto result{ lua->safe_script(R"lua(
+      local t = {1}
+      local holed, err = pcall(function() envy.extend(t, {2, nil, 3}) end)
+      local named, why = pcall(function() envy.extend(t, {2}, {3, extra = 4}) end)
+      return holed, tostring(err), named, tostring(why), #envy.extend({}, {1, nil, nil})
+    )lua") };
+    REQUIRE(result.valid());
+    CHECK_FALSE(result.get<bool>(0));
+    CHECK(result.get<std::string>(1).find("argument 2 must not have holes: [2] is nil") !=
+          std::string::npos);
+    CHECK_FALSE(result.get<bool>(2));
+    CHECK(result.get<std::string>(3).find("argument 3") != std::string::npos);
+    CHECK(result.get<int>(4) == 1);  // trailing nils leave a plain list
+  }
+
   SUBCASE("preserves non-array keys in target") {
     auto result{ lua->safe_script(R"lua(
       local t = {1, 2, name = "test"}

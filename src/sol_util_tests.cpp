@@ -426,3 +426,36 @@ TEST_CASE("a throw from the C++ runtime's own code reaches Lua as its message") 
   CHECK_FALSE(result.get<bool>(0));
   CHECK(result.get<std::string>(1).find("stoi") != std::string::npos);
 }
+
+TEST_CASE("sol_util_indexed sorts by index, keeps holes legal and refuses other keys") {
+  auto lua{ envy::sol_util_make_lua_state() };
+  auto const joined{ [&](char const *expr) {
+    std::string out;
+    for (auto const &[i, v] :
+         envy::sol_util_indexed(lua->script(std::string{ "return " } + expr), "t")) {
+      out += std::to_string(i) + v.as<std::string>();
+    }
+    return out;
+  } };
+  CHECK(joined("{ [1] = 'a', [2] = 'b', [3] = 'c', [4] = 'd', [5] = 'e' }") ==
+        "1a2b3c4d5e");
+  CHECK(joined("{ 'a', nil, 'c', nil, nil }") == "1a3c");
+  CHECK(joined("{}").empty());
+  CHECK_THROWS_WITH_AS(joined("{ 'a', note = 'b' }"),
+                       "t must be a list; it has the key 'note'",
+                       std::runtime_error);
+  CHECK_THROWS_WITH_AS(joined("{ 'a', [1.5] = 'b' }"),
+                       "t must be a list; it has the key '1.5'",
+                       std::runtime_error);
+}
+
+TEST_CASE("sol_util_get_string_list refuses a list with a hole, not a trailing nil") {
+  auto lua{ envy::sol_util_make_lua_state() };
+  lua->script("t = { holed = {'a', nil, 'c', nil, nil}, tail = {'a', 'b', nil} }");
+  sol::table const t{ (*lua)["t"].get<sol::table>() };
+  CHECK_THROWS_WITH_AS(envy::sol_util_get_string_list(t, "holed", "ctx"),
+                       "ctx: holed must not have holes: [2] is nil",
+                       std::runtime_error);
+  CHECK(envy::sol_util_get_string_list(t, "tail", "ctx").size() == 2);
+}
+

@@ -1,0 +1,122 @@
+"""A malformed declaration is an error, never a quiet no-op.
+
+A nil hole in a list, a misspelled platform and a key nothing reads each used to drop what
+the author wrote -- an uninstalled package, a SETUP pair that never ran, a product with no
+script -- while envy exited 0.
+"""
+
+import sys
+import unittest
+
+from .env import EnvyTestCase
+
+HOST = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+
+USER_MANAGED_TAIL = """
+USER_MANAGED = true
+SETUP = { main = { CHECK = function() return true end, INSTALL = function() end } }
+"""
+
+
+class DeclarationCase(EnvyTestCase):
+    def spec(self, identity: str, body: str) -> str:
+        """Write the spec `identity` names; returns a PACKAGES or DEPENDENCIES entry."""
+        path = self.write_spec(
+            f"{identity.split('.')[1].split('@')[0]}.lua", f'IDENTITY = "{identity}"\n{body}'
+        )
+        return f'{{ spec = "{identity}", source = "{self.lua_path(path)}" }}'
+
+    def host(self, identity: str, body: str = "") -> str:
+        return self.spec(identity, body + USER_MANAGED_TAIL)
+
+    def install_entry(self, entry: str, prelude: str = ""):
+        return self.install(self.write_manifest(f"{prelude}PACKAGES = {{ {entry} }}\n"))
+
+    def refuses(self, entry: str, *needles: str, prelude: str = ""):
+        run = self.install_entry(entry, prelude)
+        self.assertNotEqual(0, run.returncode, f"accepted: {run.stdout}{run.stderr}")
+        for needle in needles:
+            self.assertIn(needle, run.stderr)
+
+    def accepts(self, entry: str, prelude: str = ""):
+        run = self.install_entry(entry, prelude)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return run
+
+
+class TestListHoles(DeclarationCase):
+    """`#` may stop at any hole, so entries past one were dropped or not by luck."""
+
+    def test_dependencies(self):
+        a, c = self.host("local.a@v1"), self.host("local.c@v1")
+        self.refuses(
+            self.host("local.top@v1", f"DEPENDENCIES = {{ {a}, nil, {c}, nil, nil }}"),
+            "local.top@v1",
+            "DEPENDENCIES must not have holes: [2] is nil",
+        )
+
+    def test_a_trailing_nil_is_no_hole(self):
+        a, c = self.host("local.a@v1"), self.host("local.c@v1")
+        run = self.accepts(
+            self.host("local.top@v1", f"DEPENDENCIES = {{ {a}, {c}, nil, nil }}")
+        )
+        self.assertIn("local.c@v1", run.outcomes())
+
+    def test_fetch(self):
+        for name in ("one", "three"):
+            (self.work / name).write_text(name, encoding="utf-8")
+        one, three = (self.lua_path(self.work / n) for n in ("one", "three"))
+        for form in (
+            f'{{ "{one}", nil, "{three}", nil, nil }}',
+            f'{{ {{ source = "{one}" }}, nil, {{ source = "{three}" }}, nil, nil }}',
+        ):
+            for fetch in (form, f"function() return {form} end"):
+                with self.subTest(fetch=fetch):
+                    self.refuses(
+                        self.spec(
+                            "local.f@v1", f"FETCH = {fetch}\nINSTALL = function() end\n"
+                        ),
+                        "local.f@v1",
+                        "FETCH must not have holes: [2] is nil",
+                    )
+
+    def test_vendor_selectors_and_setup_selection(self):
+        self.refuses(
+            self.spec(
+                "local.v@v1",
+                'FETCH = function() end\nVENDOR = { "a/**", nil, "b/**", nil, nil }\n',
+            ),
+            "VENDOR must not have holes: [2] is nil",
+        )
+        a = self.host("local.a@v1").replace(
+            " }", ', setup = { "main", nil, "main", nil, nil } }'
+        )
+        self.refuses(
+            self.host("local.top@v1", f"DEPENDENCIES = {{ {a} }}"),
+            "setup must not have holes: [2] is nil",
+        )
+
+    def test_fetch_prerequisites(self):
+        a, c = self.host("local.a@v1"), self.host("local.c@v1")
+        source = (
+            f"source = {{ dependencies = {{ {a}, nil, {c}, nil, nil }},"
+            " fetch = function() end }"
+        )
+        for entry in (
+            f'{{ spec = "local.x@v1", {source} }}',
+            f'{{ bundle = "local.x@v1", {source} }}',
+        ):
+            with self.subTest(entry=entry):
+                self.refuses(
+                    self.host("local.top@v1", f"DEPENDENCIES = {{ {entry} }}"),
+                    "source.dependencies must not have holes: [2] is nil",
+                )
+        self.refuses(
+            '{ spec = "local.m@v1", bundle = "b" }',
+            "source.dependencies must not have holes: [2] is nil",
+            prelude=f'BUNDLES = {{ b = {{ identity = "local.x@v1", {source} }} }}\n',
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

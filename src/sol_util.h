@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -139,8 +140,21 @@ T sol_util_get_or_default(sol::table const &table,
   return opt.value_or(default_value);
 }
 
+// `list`'s entries by ascending index, nil holes skipped. The one ordered walk: `#` stops
+// at whichever hole it likes, and lua_next visits hashed indices in any order.
+std::vector<std::pair<lua_Integer, sol::object>> sol_util_indexed(sol::table const &list,
+                                                                  std::string_view what);
+
+// `list`'s entries, exactly [1]..[n]: throws at the first hole, or what follows an
+// `x and y or nil` would silently drop.
+std::vector<sol::object> sol_util_list(sol::table const &list, std::string_view what);
+
+// An optional list of hosts, each one util_platform_matches knows: darwin, linux or
+// windows, optionally -x86_64 or -arm64. A typo would match no host and say nothing.
+std::vector<std::string> sol_util_platforms(sol::object const &obj, std::string_view what);
+
 // Read an optional array-of-strings field; empty when the key is absent. Throws when
-// the value isn't a table or holds anything but non-empty strings.
+// the value isn't a table or a sol_util_list of non-empty strings.
 std::vector<std::string> sol_util_get_string_list(sol::table const &table,
                                                   std::string_view key,
                                                   std::string_view context);

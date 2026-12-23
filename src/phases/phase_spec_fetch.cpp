@@ -1067,12 +1067,13 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
   sol::object deps_obj{ lua["DEPENDENCIES"] };
   if (!deps_obj.valid() || deps_obj.get_type() != sol::type::table) { return parsed_deps; }
 
-  sol::table deps_table{ deps_obj.as<sol::table>() };
-  for (size_t i{ 1 }; i <= deps_table.size(); ++i) {
+  auto const entries{ sol_util_list(deps_obj.as<sol::table>(),
+                                    "spec '" + cfg.identity + "': DEPENDENCIES") };
+  for (size_t i{ 1 }; i <= entries.size(); ++i) {
     // One wrapper for the whole loop: every throw below names its own problem, and
     // this is the only place that knows which entry of which spec raised it.
     try {
-      sol::object entry{ deps_table[i] };
+      sol::object const &entry{ entries[i - 1] };
 
       if (!entry.is<sol::table>()) {
         // Non-table entries use standard parsing
@@ -1093,33 +1094,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
 
       // Optional 'setup' selection: spec authors may demand host-state pairs from
       // their dependencies. Merged (union) with all other referrers' selections.
-      auto const dep_setup{ [&]() -> std::optional<std::vector<std::string>> {
-        sol::object setup_obj{ table["setup"] };
-        if (!setup_obj.valid() || setup_obj.get_type() == sol::type::lua_nil) {
-          return std::nullopt;
-        }
-        if (setup_obj.get_type() != sol::type::table) {
-          throw_runtime_error(
-              { "Dependency 'setup' field must be a table of pair "
-                "names (spec '",
-                cfg.identity,
-                "')" });
-        }
-        std::vector<std::string> names;
-        sol::table t{ setup_obj.as<sol::table>() };
-        for (size_t j{ 1 }; j <= t.size(); ++j) {
-          sol::object elem{ t[j] };
-          if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-            throw_runtime_error(
-                { "Dependency 'setup' entries must be non-empty "
-                  "strings (spec '",
-                  cfg.identity,
-                  "')" });
-          }
-          names.push_back(elem.as<std::string>());
-        }
-        return names;
-      }() };
+      auto const dep_setup{ pkg_cfg_parse_setup(table, "Dependency") };
 
       // Check for pure bundle dependency: {bundle = "id", source = "..."}
       if (auto pure_bundle{ try_parse_pure_bundle_dep(table, origin) }) {

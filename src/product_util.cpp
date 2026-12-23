@@ -514,13 +514,15 @@ std::vector<std::string> product_util_parse_argv(
   if (obj.get_type() != sol::type::table) { fail("must be a list of strings"); }
   sol::table const t{ obj.as<sol::table>() };
   std::size_t entries{ 0 };
+  std::size_t last{ 0 };  // not `#t`, which stops at whichever hole it likes
   for (auto const &kv : t) {
     if (!kv.first.is<std::size_t>() || !kv.second.is<std::string>()) {
       fail("must be a list of strings");
     }
     ++entries;
+    last = std::max(last, kv.first.as<std::size_t>());
   }
-  if (entries != t.size()) { fail("must not have holes"); }
+  if (entries != last) { fail("must not have holes"); }
 
   std::vector<std::string> out;
   out.reserve(entries);

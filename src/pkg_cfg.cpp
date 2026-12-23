@@ -88,22 +88,8 @@ pkg_cfg::source_t parse_source_table(sol::table const &source_table,
                                      pkg_decl_origin const &origin,
                                      std::vector<pkg_cfg *> &out_dependencies) {
   // Check for dependencies field (need to parse as array)
-  bool has_dependencies{ false };
-  sol::object deps_obj{ source_table["dependencies"] };
-  if (deps_obj.valid()) {
-    if (deps_obj.is<sol::table>()) {
-      sol::table deps_table{ deps_obj.as<sol::table>() };
-      has_dependencies = true;
-      for (size_t i{ 1 }, n{ deps_table.size() }; i <= n; ++i) {
-        out_dependencies.push_back(pkg_cfg::parse_fetch_dependency(deps_table[i], origin));
-      }
-      pkg_cfg_reject_option_variants(
-          out_dependencies,
-          "source.dependencies in " + origin.declaring_file.string());
-    } else {
-      throw_runtime_error({ "source.dependencies must be array (table)" });
-    }
-  }
+  bool const has_dependencies{ has_value(source_table, "dependencies") };
+  out_dependencies = pkg_cfg::parse_fetch_dependencies(source_table, origin);
 
   bool const has_fetch{ [&] {  // Check for fetch function
     sol::object fetch_obj{ source_table["fetch"] };
@@ -536,6 +522,23 @@ pkg_cfg *pkg_cfg::parse_fetch_dependency(sol::object const &entry,
   return cfg;
 }
 
+std::vector<pkg_cfg *> pkg_cfg::parse_fetch_dependencies(sol::table const &source_table,
+                                                         pkg_decl_origin const &origin) {
+  if (!has_value(source_table, "dependencies")) { return {}; }
+  sol::object const obj{ source_table["dependencies"] };
+  if (obj.get_type() != sol::type::table) {
+    throw_runtime_error({ "source.dependencies must be array (table)" });
+  }
+  std::vector<pkg_cfg *> deps;
+  for (auto const &entry : sol_util_list(obj.as<sol::table>(), "source.dependencies")) {
+    deps.push_back(parse_fetch_dependency(entry, origin));
+  }
+  pkg_cfg_reject_option_variants(
+      deps,
+      "source.dependencies in " + origin.declaring_file.string());
+  return deps;
+}
+
 pkg_cfg *pkg_cfg::parse_from_stack(sol::state_view lua,
                                    int index,
                                    pkg_decl_origin const &origin,
@@ -715,6 +718,12 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
   return pkg_cfg::git_source{ .url = info.canonical,
                               .ref = std::move(*ref),
                               .submodules = std::move(submodules) };
+}
+
+std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,
+                                                            std::string_view context) {
+  if (!has_value(table, "setup")) { return std::nullopt; }
+  return sol_util_get_string_list(table, "setup", context);
 }
 
 void pkg_cfg_reject_platforms(sol::table const &table, std::string_view context) {

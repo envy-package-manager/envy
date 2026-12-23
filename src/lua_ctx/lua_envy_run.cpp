@@ -26,7 +26,7 @@ namespace {
 std::string join_script_array(sol::table const &tbl) {
   std::ostringstream oss;
   bool first{ true };
-  for (auto const &[key, value] : tbl) {
+  for (auto const &[_, value] : sol_util_indexed(tbl, "envy.run: script")) {
     if (!value.is<std::string>()) {
       throw_runtime_error({ "envy.run: script array elements must be strings" });
     }

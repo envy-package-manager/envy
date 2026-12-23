@@ -105,18 +105,82 @@ std::optional<std::string> sol_util_get_sha256(sol::table const &table,
   return sha256;
 }
 
+std::vector<std::pair<lua_Integer, sol::object>> sol_util_indexed(sol::table const &list,
+                                                                  std::string_view what) {
+  std::vector<std::pair<lua_Integer, sol::object>> items;
+  for (auto const &[key, value] : list) {
+    lua_State *const L{ key.lua_state() };
+    key.push();
+    lua_Integer const index{ lua_isinteger(L, -1) ? lua_tointeger(L, -1) : 0 };
+    if (index < 1) {
+      std::string const shown{ luaL_tolstring(L, -1, nullptr) };
+      lua_pop(L, 2);
+      throw_runtime_error({ what, " must be a list; it has the key '", shown, "'" });
+    }
+    lua_pop(L, 1);
+    items.emplace_back(index, value);
+  }
+  util_sort(items, [](auto const &a, auto const &b) { return a.first < b.first; });
+  return items;
+}
+
+std::vector<sol::object> sol_util_list(sol::table const &list, std::string_view what) {
+  std::vector<sol::object> values;
+  for (auto &[index, value] : sol_util_indexed(list, what)) {
+    values.push_back(std::move(value));
+    if (index != static_cast<lua_Integer>(values.size())) {
+      throw_runtime_error(
+          { what, " must not have holes: [", values.size(), "] is nil" });
+    }
+  }
+  return values;
+}
+
+std::vector<std::string> sol_util_platforms(sol::object const &obj,
+                                            std::string_view what) {
+  if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return {}; }
+  if (obj.get_type() != sol::type::table) {
+    throw_runtime_error({ what, " must be a list of strings" });
+  }
+  constexpr std::string_view kOs[]{ "darwin", "linux", "windows" };
+  constexpr std::string_view kArch[]{ "x86_64", "arm64" };
+  std::vector<std::string> names;
+  for (auto const &elem : sol_util_list(obj.as<sol::table>(), what)) {
+    if (elem.get_type() != sol::type::string) {
+      throw_runtime_error({ what, " must be a list of strings" });
+    }
+    std::string name{ elem.as<std::string>() };
+    std::string_view const v{ name };
+    std::size_t const dash{ v.find('-') };
+    if (std::ranges::find(kOs, v.substr(0, dash)) == std::end(kOs) ||
+        (dash != std::string_view::npos &&
+         std::ranges::find(kArch, v.substr(dash + 1)) == std::end(kArch))) {
+      throw_runtime_error(
+          { what,
+            ": unknown platform '",
+            name,
+            "'; one is darwin, linux or windows, optionally with -x86_64 or -arm64",
+            name == "posix" ? " ('posix' is @envy platforms' word: list darwin and linux)"
+            : name == "all" ? " (for all of them, leave platforms out)"
+                            : "" });
+    }
+    names.push_back(std::move(name));
+  }
+  return names;
+}
+
 std::vector<std::string> sol_util_get_string_list(sol::table const &table,
                                                   std::string_view key,
                                                   std::string_view context) {
   auto const list{ sol_util_get_optional<sol::table>(table, key, context) };
   if (!list) { return {}; }
 
+  std::string const what{ std::string{ context } + ": " + std::string{ key } };
   std::vector<std::string> values;
-  values.reserve(list->size());
-  for (std::size_t i{ 1 }; i <= list->size(); ++i) {
-    sol::object const elem{ (*list)[i] };
+  for (auto const &elem : sol_util_list(*list, what)) {
     if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-      throw_runtime_error({ context, ": ", key, "[", i, "] must be a non-empty string" });
+      throw_runtime_error(
+          { what, "[", values.size() + 1, "] must be a non-empty string" });
     }
     values.push_back(elem.as<std::string>());
   }
