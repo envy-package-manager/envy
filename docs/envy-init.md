@@ -258,7 +258,7 @@ Location: `src/resources/envy.bat`
 
 Pure batch implementation for directive parsing—avoids ~100-200ms PowerShell startup overhead on every invocation. Downloads with native `curl.exe` and extracts the `.zip` with native `tar.exe` (bsdtar); both ship in `System32` on Windows 10 1803+ and are immune to PowerShell policy. PowerShell `Invoke-WebRequest`/`Expand-Archive` are kept only as a fallback for older Windows—avoided on the primary path because `Expand-Archive`'s module (`Microsoft.PowerShell.Archive`) can be blocked by machine policy (WDAC/AppLocker constrained-language mode) even while compiled binaries still run.
 
-Batch's limits—delayed expansion eats `!`, `for /f` reads the console codepage—are the grammar's: envy rejects such values, so no manifest it accepts reads differently here.
+Batch's limits—delayed expansion eats `!`, `for /f` reads the console codepage—are the grammar's: envy rejects such values, so no manifest it accepts reads differently here. The script's own path can't hold a `!` either; it says so and exits 1.
 
 ### Security Model
 

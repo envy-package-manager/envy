@@ -1,5 +1,10 @@
 @echo off
 REM envy-managed bootstrap script - do not edit
+REM Delayed expansion, on below, eats a `!` in this script's own path: refuse it by name.
+setlocal DisableDelayedExpansion
+set "ENVY_DIR=%~dp0"
+if not "%ENVY_DIR:!=%"=="%ENVY_DIR%" goto :bang_path
+endlocal
 setlocal EnableDelayedExpansion
 
 REM A product shim earlier on PATH than a command this script runs starts this script again,
@@ -557,6 +562,11 @@ if not defined ENVY_HASH_OUT exit /b 0
 if "!ENVY_HASH_OUT:~63,1!"=="" set "ENVY_HASH_OUT="
 if defined ENVY_HASH_OUT if not "!ENVY_HASH_OUT:~64!"=="" set "ENVY_HASH_OUT="
 exit /b 0
+
+REM From the first lines, before delayed expansion.
+:bang_path
+echo ERROR: envy.bat cannot run from a path containing '!': "%ENVY_DIR%" >&2
+exit /b 1
 
 REM --project ahead of the caller's argv: this script belongs to one project; take_last
 REM means a hand-typed --project wins. The dot keeps %~dp0's backslash off the quote.
