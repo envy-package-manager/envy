@@ -258,6 +258,18 @@ TEST_CASE_FIXTURE(fixture, "product_expand: a command product stays out of quote
   allowed("echo \\' {{yarn}}", bash);
   allowed("cat <<EOF\n{{{{x}}}}\nEOF\n{{yarn}}", bash);
   allowed("echo $((1 + 2)) {{yarn}}", bash);
+  allowed("cat <<< foo\n{{yarn}}", bash);  // a here-string's word is on its line
+  allowed("v=$(cat <<< \"foo bar\")\n{{yarn}}", bash);
+  allowed("(( x = 1 << 3 ))\n{{yarn}}", bash);  // a shift
+  allowed("(( (1 << 3) + 2 ))\n{{yarn}}", bash);
+  allowed("echo $(( 1 << 3 ))\n{{yarn}}", bash);
+  allowed("echo \"$(( 1 << 3 ))\"\n{{yarn}}", bash);
+  allowed("printf $'it\\'s'\n{{yarn}}", bash);  // `\'` doesn't close $'...'
+  refused("echo $'it\\'s {{yarn}} '", bash);
+  refused("echo \"$'\" ' {{yarn}} '", bash);  // no $'...' within double quotes
+  refused("(cat <<EOF\n {{yarn}}\nEOF\n)", bash);  // a subshell's heredoc is one
+  refused("((cat <<EOF\n {{yarn}}\nEOF\n) | sort)", bash);  // `((`, but not arithmetic
+  refused("v=$( (cat <<EOF\n {{yarn}}\nEOF\n) )", bash);
 
   auto const pwsh{ shell_choice::powershell };
   refused("Write-Output \" {{yarn}} \"", pwsh);
