@@ -22,9 +22,23 @@ _running_tests: dict[str, tuple[float, float]] = {}
 _running_tests_lock = threading.Lock()
 _default_watchdog_timeout: float = 5.0
 
+# (kind, test, traceback) of every failure so far; the watchdog reports them too.
+_failure_details: list[tuple[str, str, str]] = []
+
+
+def _report_failures() -> None:
+    if _failure_details:
+        sys.stdout.write("=" * 70 + "\n")
+    for failure_type, test_case, details in list(_failure_details):
+        sys.stdout.write(f"{failure_type}: {test_case}\n")
+        sys.stdout.write("-" * 70 + "\n")
+        sys.stdout.write(details)
+        sys.stdout.write("\n")
+    sys.stdout.flush()
+
 
 def _resolve_timeout(test: unittest.TestCase, default: float) -> float:
-    """An override only raises the budget; a slow runner's ENVY_TEST_TIMEOUT floors it."""
+    """An override only raises the budget; a slow runner's default floors it."""
     method = getattr(test, test._testMethodName, None)
     override = getattr(method, "envy_watchdog_timeout", None)
     if override is None:
@@ -39,6 +53,8 @@ def _watchdog_loop() -> None:
         with _running_tests_lock:
             for name, (start, timeout) in _running_tests.items():
                 if now - start > timeout:
+                    sys.stdout.write("\n")
+                    _report_failures()
                     sys.stderr.write(
                         f"\nwatchdog: test '{name}' exceeded {timeout:.0f}s; "
                         "terminating\n"
@@ -160,13 +176,14 @@ def _run_single_test(
 
 
 def _get_test_timeout() -> int:
-    """Get per-test watchdog timeout in seconds from ENVY_TEST_TIMEOUT (default: 5)."""
+    """Per-test watchdog seconds: 5, or twice ENVY_TEST_TIMEOUT. The variable itself floors
+    test_config.run's timeouts: a hung command fails its own test, not the whole run."""
     timeout_env = os.environ.get("ENVY_TEST_TIMEOUT")
     if timeout_env:
         try:
             t = int(timeout_env)
             if t >= 1:
-                return t
+                return 2 * t
             print(
                 f"Warning: Invalid ENVY_TEST_TIMEOUT={timeout_env} (must be >= 1), using 5"
             )
@@ -216,7 +233,6 @@ def _run_parallel(
     failed = 0
     errors = 0
     skipped = 0
-    failure_details = []
 
     # Run tests in parallel
     with ThreadPoolExecutor(max_workers=jobs) as executor:
@@ -232,7 +248,7 @@ def _run_parallel(
             except Exception as e:
                 sys.stdout.write("E")
                 errors += 1
-                failure_details.append(
+                _failure_details.append(
                     ("ERROR", str(test), f"Test execution failed: {e}\n")
                 )
                 sys.stdout.flush()
@@ -241,13 +257,13 @@ def _run_parallel(
             if result.errors:
                 sys.stdout.write("E")
                 errors += 1
-                for test_case, traceback in result.errors:
-                    failure_details.append(("ERROR", test_case, traceback))
+                for test_case, details in result.errors:
+                    _failure_details.append(("ERROR", str(test_case), details))
             elif result.failures:
                 sys.stdout.write("F")
                 failed += 1
-                for test_case, traceback in result.failures:
-                    failure_details.append(("FAIL", test_case, traceback))
+                for test_case, details in result.failures:
+                    _failure_details.append(("FAIL", str(test_case), details))
             elif result.skipped:
                 sys.stdout.write("s")
                 skipped += 1
@@ -262,13 +278,7 @@ def _run_parallel(
 
     sys.stdout.write("\n")
 
-    if failure_details:
-        sys.stdout.write("=" * 70 + "\n")
-        for failure_type, test_case, traceback in failure_details:
-            sys.stdout.write(f"{failure_type}: {test_case}\n")
-            sys.stdout.write("-" * 70 + "\n")
-            sys.stdout.write(traceback)
-            sys.stdout.write("\n")
+    _report_failures()
 
     elapsed = time.time() - start_time
     sys.stdout.write("-" * 70 + "\n")
