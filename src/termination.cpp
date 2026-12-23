@@ -275,9 +275,10 @@ void end_scripts(int sig) {
       hosts.signal(SIGCONT);  // after Ctrl-Z, nothing else would wake one to hear it
     }
     bool const session_left{ ms < kKilledMs &&
-                             std::any_of(sessions.pids,
-                                         sessions.pids + sessions.size,
-                                         [](pid_t p) { return ::killpg(p, 0) == 0; }) };
+                             std::any_of(
+                                 sessions.pids,
+                                 sessions.pids + sessions.size,
+                                 [](pid_t p) { return ::killpg(p, 0) == 0; }) };
     if (!hosts.any_running() && !session_left) { return; }
     sleep_ms(kStepMs);
   }
