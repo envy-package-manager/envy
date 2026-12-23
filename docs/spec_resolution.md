@@ -44,10 +44,10 @@ may not restate it.
 ## Graph Construction
 
 `resolve_graph` interns every root before starting any worker (so each manifest entry's
-SETUP selection is merged before a dependency thread can race it), interns
-`DEFAULT_SHELL.DEPENDS` (interned only — the `#default_shell` task starts them, so a run
-that never needs a shell never builds the interpreter), then starts each root toward
-`spec_fetch`.
+SETUP selection is merged before a dependency thread can race it), interns and flags
+`DEFAULT_SHELL`'s and `PACKAGE_DEPOTS`' `DEPENDS` (interned only — the `#default_shell` and
+`#depot` tasks start them, so a run that needs neither never builds the interpreter or the
+depot's tools), then starts each root toward `spec_fetch`.
 
 Each `spec_fetch`:
 1. fetches the spec (declarative source, custom fetch, or a spec out of a bundle);

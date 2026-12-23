@@ -873,14 +873,20 @@ void engine::ensure_depot_task_started() {
     task_engine::task_config cfg;
     cfg.key = kDepotTaskKey;
     cfg.step_count = 1;
-    cfg.on_start = [this] { depot_edge_deps_ = spawn_depot_dependencies(); };
+    cfg.on_start = [this] {
+      intern_depot_deps();  // no-op after resolve_graph, which does it first
+      for (auto const &[_, deps] : depot_fn_deps_) {
+        for (pkg *dep : deps) { start_pkg_thread(dep, pkg_phase::completion); }
+      }
+    };
     cfg.edges = [this](int) {
       std::vector<task_engine::edge> edges;
-      edges.reserve(depot_edge_deps_.size());
-      for (pkg *dep : depot_edge_deps_) {
-        edges.push_back({ dep->key.canonical(),
-                          kDependencySatisfiedWatermark,
-                          kDependencyRunThroughWatermark });
+      for (auto const &[_, deps] : depot_fn_deps_) {
+        for (pkg *dep : deps) {
+          edges.push_back({ dep->key.canonical(),
+                            kDependencySatisfiedWatermark,
+                            kDependencyRunThroughWatermark });
+        }
       }
       return edges;
     };
@@ -901,36 +907,32 @@ void engine::ensure_depot_task_started() {
   });
 }
 
-std::vector<pkg *> engine::spawn_depot_dependencies() {
-  std::vector<pkg *> edge_deps;
-  std::unordered_set<pkg *> seen;
-
-  for (auto const &src : manifest_->package_depots) {
-    auto const *fn{ std::get_if<manifest::depot_fetch_fn>(&src) };
-    if (!fn) { continue; }
-
-    std::vector<pkg *> fn_deps;
-    if (!fn->depends.empty()) {
-      auto const cfgs{
-        engine_resolve_targets(manifest_->packages, fn->depends, "package-depot")
-      };
-      fn_deps.reserve(cfgs.size());
-      for (auto const *cfg : cfgs) {
-        pkg *dep{ ensure_pkg(cfg) };
-        mark_closure(dep, pkg_closure::depot_bootstrap, "a PACKAGE_DEPOTS dependency");
-        fn_deps.push_back(dep);
-        if (seen.insert(dep).second) {
-          edge_deps.push_back(dep);
-          // Run to full completion: depot deps may spawn after the resolution
-          // loop, so nothing else ratchets them.
-          start_pkg_thread(dep, pkg_phase::completion);
-        }
-      }
-    }
-    depot_fn_deps_.emplace_back(fn->lua_index, std::move(fn_deps));
+std::vector<pkg *> engine::intern_closure(std::vector<std::string> const &depends,
+                                          pkg_closure kind,
+                                          std::string const &what,
+                                          char const *reason) {
+  std::vector<pkg *> deps;
+  if (depends.empty()) { return deps; }  // no queries would name every package
+  for (auto const *cfg : engine_resolve_targets(manifest_->packages, depends, what)) {
+    deps.push_back(ensure_pkg(cfg));
+    mark_closure(deps.back(), kind, reason);
   }
+  return deps;
+}
 
-  return edge_deps;
+void engine::intern_depot_deps() {
+  if (!depot_fn_deps_.empty()) { return; }
+  decltype(depot_fn_deps_) fns;
+  for (auto const &src : manifest_->package_depots) {
+    if (auto const *const fn{ std::get_if<manifest::depot_fetch_fn>(&src) }) {
+      fns.emplace_back(fn->lua_index,
+                       intern_closure(fn->depends,
+                                      pkg_closure::depot_bootstrap,
+                                      "package-depot",
+                                      "a PACKAGE_DEPOTS dependency"));
+    }
+  }
+  depot_fn_deps_ = std::move(fns);
 }
 
 void engine::run_depot_step() {
@@ -1163,18 +1165,10 @@ void engine::intern_default_shell_deps() {
   if (!default_shell_deps_.empty()) { return; }  // the identities never change
 
   // DEPENDS names packages the manifest already declares, as PACKAGE_DEPOTS does.
-  auto const cfgs{ engine_resolve_targets(manifest_->packages,
-                                          default_shell_decl_.depends,
-                                          "DEFAULT_SHELL") };
-
-  std::vector<pkg *> deps;
-  deps.reserve(cfgs.size());
-  for (auto const *cfg : cfgs) {
-    pkg *dep{ ensure_pkg(cfg) };
-    mark_closure(dep, pkg_closure::default_shell, "a DEFAULT_SHELL dependency");
-    deps.push_back(dep);
-  }
-  default_shell_deps_ = std::move(deps);
+  default_shell_deps_ = intern_closure(default_shell_decl_.depends,
+                                       pkg_closure::default_shell,
+                                       "DEFAULT_SHELL",
+                                       "a DEFAULT_SHELL dependency");
 }
 
 void engine::ensure_default_shell_task_started() {
@@ -1786,10 +1780,15 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
   }
 
   // After root registration (its ensure_pkg calls may name the same packages) but
-  // before any worker exists, so no string verb can outrun the shell's carve-out.
-  // Interning only: the #default_shell task is what starts them, so a command that
-  // never runs a string verb never builds the interpreter.
+  // before any worker exists, so no string verb can outrun the shell's carve-out, and no
+  // member's setup or weak reference the closure rules. Interning only: the
+  // #default_shell and #depot tasks start them, for the first package that needs either.
   intern_default_shell_deps();
+  if (manifest_ && !depot_pre_set_ && !depot_ignored_) {
+    try {
+      intern_depot_deps();
+    } catch (std::exception const &) {}  // the #depot task throws it, if one needs that
+  }
 
   for (size_t i{ 0 }; i < root_pkgs.size(); ++i) {
     start_pkg_thread(root_pkgs[i], pkg_phase::spec_fetch);

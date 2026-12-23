@@ -247,10 +247,18 @@ class engine : unmovable {
   void log_failure(std::string const &key);
   void report_failed_pkg(pkg *p);  // and its row's last word: failed or skipped
 
+  // Intern the packages `depends` names and flag them `kind`, without starting any.
+  // `what` prefixes a query's error; `reason` is why each is in the closure.
+  std::vector<pkg *> intern_closure(std::vector<std::string> const &depends,
+                                    pkg_closure kind,
+                                    std::string const &what,
+                                    char const *reason);
+
   // Intern DEFAULT_SHELL.DEPENDS and flag the closure. resolve_graph calls it before
   // any worker exists, so a member's own string verbs see the carve-out without
   // racing; the #default_shell task repeats it (a no-op) and is what starts them.
   void intern_default_shell_deps();
+  void intern_depot_deps();  // the same for PACKAGE_DEPOTS' and the #depot task
 
   // Whether `p` is exempt from the manifest shell: no package at all, or one in a
   // bootstrap closure. Pure atomic reads — a wait predicate calls it.
@@ -279,8 +287,7 @@ class engine : unmovable {
 
   void start_shared_task(char const *key);  // a throw would lose the once_flag's latch
   void ensure_depot_task_started();
-  std::vector<pkg *> spawn_depot_dependencies();  // #depot on_start (worker thread)
-  void run_depot_step();                          // #depot step 0 (worker thread)
+  void run_depot_step();  // #depot step 0 (worker thread)
 
   void ensure_default_shell_task_started();
   void run_default_shell_step();  // #default_shell step 0 (worker thread)
@@ -311,10 +318,9 @@ class engine : unmovable {
   std::atomic_bool depot_pre_set_{ false };
   std::atomic_bool depot_ignored_{ false };
 
-  // #depot worker-local: written in on_start, read by edges/step on the same
-  // thread. lua_index → deps for each FETCH entry; flat list for edge queries.
+  // lua_index → deps for each FETCH entry: written before any worker exists, else by the
+  // #depot worker, the only one to read it.
   std::vector<std::pair<size_t, std::vector<pkg *>>> depot_fn_deps_;
-  std::vector<pkg *> depot_edge_deps_;
 
   // Domain state (mutex_ guards the maps below; never held across core_ waits)
   std::unordered_map<pkg_key, std::unique_ptr<pkg>> packages_;

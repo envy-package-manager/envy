@@ -2042,5 +2042,69 @@ end
         self.assertIn("PACKAGE_DEPOTS", r.stderr + r.stdout)
 
 
+class TestDepotDependencies(EnvyTestCase):
+    """PACKAGE_DEPOTS DEPENDS join the graph with it, whenever the depot itself starts."""
+
+    def cached(self, name: str, extra: str = "") -> None:
+        self.write_spec(
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\n{extra}\nFETCH = function() end\n'
+            "INSTALL = function() end\n",
+        )
+
+    @staticmethod
+    def entry(name: str, more: str = "") -> str:
+        return f'{{ spec = "local.{name}@v1", source = "{name}.lua"{more} }}'
+
+    def manifest(self, tool: str, *entries: str) -> Path:
+        return self.write_manifest(
+            f'PACKAGE_DEPOTS = {{ {{ DEPENDS = {{ "local.{tool}@v1" }},\n'
+            "  FETCH = function(ctx) return {} end } }\n"
+            "PACKAGES = { " + ", ".join(entries) + " }\n"
+        )
+
+    def test_a_depot_tool_may_carry_a_manifest_setup_selection(self):
+        """The depot CLI with a login pair, itself a dependency: the first miss started
+        the depot after the CLI's setup had run, which refused the selection."""
+        self.cached(
+            "jf",
+            "SETUP = { login = { CHECK = function() return true end,"
+            " INSTALL = function() end } }",
+        )
+        self.cached(
+            "a",
+            'DEPENDENCIES = { { spec = "local.jf@v1", source = "jf.lua",'
+            ' needed_by = "check" } }',
+        )
+        m = self.manifest("jf", self.entry("a"), self.entry("jf", ', setup = { "login" }'))
+        for query in ("local.jf", "local.a"):
+            r = self.install(m, query)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_weak_reference_in_a_depot_tool_is_refused_every_time(self):
+        """Refused only when the depot happened to start while the graph resolved."""
+        self.cached("lib")
+        self.cached("d", 'DEPENDENCIES = { { spec = "local.lib@v1" } }')
+        self.cached("z")
+        m = self.manifest("d", self.entry("lib"), self.entry("d"), self.entry("z"))
+        for query in ([], ["local.z"]):
+            with self.subTest(query=query):
+                r = self.install(m, *query)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(
+                    "package-depot dependency closure must use strong dependencies",
+                    r.stderr,
+                )
+
+    def test_a_cached_package_never_starts_the_depot(self):
+        self.cached("d")
+        self.cached("z")
+        m = self.manifest("d", self.entry("d"), self.entry("z"))
+        self.assertEqual(0, self.install(m).returncode)
+        test_config.rmtree(self.cache_root / "packages" / "local.d@v1")
+        r = self.install(m, "local.z")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertFalse(self.pkg_complete("local.d@v1"))
+
 if __name__ == "__main__":
     unittest.main()
