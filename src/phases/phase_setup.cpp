@@ -48,8 +48,10 @@ bool run_pair_check_command(pkg *p,
                             std::filesystem::path const &env_root) {
   shell_run_cfg cfg;
   cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root);
-  cfg.on_stdout_line = [](std::string_view) {};
-  cfg.on_stderr_line = [](std::string_view) {};
+  cfg.on_stdout_line = [](std::string_view line) {  // why it failed, if it says
+    tui::debug("%.*s", static_cast<int>(line.size()), line.data());
+  };
+  cfg.on_stderr_line = cfg.on_stdout_line;
   cfg.cwd = project_root;
   cfg.shell = pkg_default_shell(p);
   std::string const what{ p->cfg->identity + " " + context };
@@ -308,6 +310,13 @@ void run_setup_pair(pkg *p,
   tui::debug("setup: running pair '%s' install (check failed)", name.c_str());
   p->setup_ran = true;
   run_pair_install(p, eng, name, section);
+
+  // Not an error: an always-false CHECK is how a pair asks to run every time.
+  if (!run_pair_check(p, eng, name)) {
+    tui::warn("SETUP.%s.CHECK is still not satisfied after INSTALL; every install will "
+              "run it again",
+              name.c_str());
+  }
 }
 
 void run_setup_phase(pkg *p, engine &eng) {

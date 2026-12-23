@@ -188,7 +188,7 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 ### SETUP Pair Install
 
-1. **First run with CHECK=false**: pair CHECK returns false (not satisfied) → pair lock acquired, `mark_user_managed()` called → post-lock re-CHECK returns false → pair INSTALL runs against `project_root` and modifies the host (udev rules, brew install, etc.) → lock destructor detects `user_managed_` flag → entire `entry_dir` deleted → lock released.
+1. **First run with CHECK=false**: pair CHECK returns false (not satisfied) → pair lock acquired, `mark_user_managed()` called → post-lock re-CHECK returns false → pair INSTALL runs against `project_root` and modifies the host (udev rules, brew install, etc.) → CHECK runs once more, warning if still false → lock destructor detects `user_managed_` flag → entire `entry_dir` deleted → lock released.
 
 2. **Second run with CHECK=true**: pair CHECK returns true (already satisfied) → no lock acquired → pair skipped.
 

@@ -1354,5 +1354,54 @@ SETUP = {{
                              f"waiter run failed: {err_path.read_text(encoding='utf-8')}")
 
 
+
+class TestSetupCheckReports(EnvyTestCase):
+    """What the user hears about a CHECK that does not say what its author thinks."""
+
+    def install_pair(self, check: str, install: str, *flags):
+        spec = self.write_spec(
+            "um.lua",
+            'IDENTITY = "local.um@v1"\nUSER_MANAGED = true\n'
+            f"SETUP = {{ main = {{ CHECK = [[{check}]], INSTALL = [[{install}]] }} }}\n",
+        )
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "local.um@v1", source = "{self.lua_path(spec)}", '
+            'setup = { "main" } } }'
+        )
+        run = self.run_envy(*flags, "install", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return run
+
+    def test_an_install_that_leaves_its_check_unsatisfied_warns(self):
+        run = self.install_pair("exit 1", "echo did nothing")
+        warnings = [l for l in run.stderr.splitlines() if l.startswith("warning: ")]
+        self.assertEqual(1, len(warnings), run.stderr)
+        self.assertIn("local.um@v1", warnings[0])
+        self.assertIn("SETUP.main.CHECK", warnings[0])
+
+    def test_an_install_that_satisfies_its_check_does_not(self):
+        exists = (
+            "if (Test-Path state.txt) { exit 0 } else { exit 1 }"
+            if sys.platform == "win32"
+            else "test -f state.txt"
+        )
+        run = self.install_pair(exists, "echo x > state.txt")
+        self.assertNotIn("warning: ", run.stderr)
+
+    def test_verbose_shows_what_a_check_printed(self):
+        """The shell's own complaint is the only clue to a CHECK that cannot run."""
+        why = (
+            "[Console]::Error.WriteLine('WHY NOT')"
+            if sys.platform == "win32"
+            else "echo 'WHY NOT' >&2"
+        )
+        run = self.install_pair(f"echo SAW; {why}; exit 1", "echo x", "--verbose")
+        lines = run.stderr.splitlines()
+        self.assertTrue([l for l in lines if l.endswith("SAW")], run.stderr)
+        self.assertTrue([l for l in lines if l.endswith("WHY NOT")], run.stderr)
+        quiet = self.install_pair(f"echo SAW; {why}; exit 1", "echo x")
+        self.assertNotIn("WHY NOT", quiet.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
