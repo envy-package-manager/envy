@@ -180,6 +180,21 @@ class MirrorEnvyFunctionalTest(EnvyTestCase):
         # Same invariant as a failed download: never advertise a bad mirror as latest.
         self.assertFalse((dest / "latest").exists())
 
+    def test_a_mirror_that_fails_attestation_leaves_the_served_one_alone(self) -> None:
+        """Re-mirroring a release publishes the whole attested set or touches nothing."""
+        dest = self._temp / "staged"
+        args = ["mirror-envy", "1.2.3", str(dest), f"--from={self._from_uri()}"]
+        self.assertEqual(0, self._run(args).returncode)
+        served = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+        (self._source / "v1.2.3" / "envy-linux-x86_64.tar.gz").write_bytes(b"truncated")
+        result = self._run(args)
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("attestation", result.stderr.lower())
+        now = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        self.assertEqual(served, now)
+
     def test_missing_upstream_sums_fails_the_mirror(self) -> None:
         (self._source / "v1.2.3" / "SHA256SUMS").unlink()
         dest = self._temp / "staged"
@@ -398,6 +413,28 @@ class MirrorEnvyFunctionalTest(EnvyTestCase):
         self.assertIn("uploads failed", result.stderr)
         self.assertIn("NoSuchBucket", result.stderr)
         self.assertIn("envy never creates buckets", result.stderr)
+
+    def test_a_failed_upload_does_not_advertise_the_version(self) -> None:
+        """`latest` goes up last, and only once everything it points at is there."""
+        with S3Stub() as stub:
+            stub.objects["releases/latest"] = b"1.0.0"
+            stub.put_error = (403, "AccessDenied", "Access Denied")
+            stub.put_error_key = "envy-linux-x86_64.tar.gz"
+            result = self._run(
+                [
+                    "mirror-envy",
+                    "1.2.3",
+                    "s3://test-bucket/releases",
+                    f"--from={self._from_uri()}",
+                ],
+                env_extra=self._s3_env(stub.port),
+            )
+            puts = [r["key"] for r in stub.requests if r["method"] == "PUT"]
+
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("uploads failed", result.stderr)
+        self.assertEqual(b"1.0.0", stub.objects["releases/latest"])
+        self.assertNotIn("releases/latest", puts)
 
     def test_s3_error_body_is_quoted_as_received(self) -> None:
         """S3's own code and message, not a rewording that reads like envy's diagnosis."""
