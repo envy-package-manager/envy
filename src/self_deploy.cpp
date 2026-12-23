@@ -45,11 +45,11 @@ bool copy_binary(path const &src, path const &dst) {
 
   // Atomic deploy: copy to temp, set permissions, then rename. Avoids ETXTBSY on
   // Linux when another process is executing the destination binary concurrently.
-  auto const tmp{ dst.parent_path() /
-                  (std::string{ kUtilTempPrefix } + dst.filename().string()) };
+  scoped_path_cleanup tmp{ dst.parent_path() /
+                           (std::string{ kUtilTempPrefix } + dst.filename().string()) };
 
   std::filesystem::copy_file(src,
-                             tmp,
+                             tmp.path(),
                              std::filesystem::copy_options::overwrite_existing,
                              ec);
   if (ec) {
@@ -58,7 +58,7 @@ bool copy_binary(path const &src, path const &dst) {
   }
 
 #ifndef _WIN32
-  std::filesystem::permissions(tmp,
+  std::filesystem::permissions(tmp.path(),
                                std::filesystem::perms::owner_exec |
                                    std::filesystem::perms::group_exec |
                                    std::filesystem::perms::others_exec,
@@ -70,13 +70,13 @@ bool copy_binary(path const &src, path const &dst) {
   }
 #endif
 
-  std::filesystem::rename(tmp, dst, ec);
+  std::filesystem::rename(tmp.path(), dst, ec);
   if (ec) {
-    std::filesystem::remove(tmp);
     tui::warn("self-deploy: failed to install binary: %s", ec.message().c_str());
     return false;
   }
 
+  tmp.release();
   return true;
 }
 

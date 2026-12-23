@@ -97,6 +97,13 @@ class TestHostLimits(EnvyTestCase):
         self.assertEqual(160, len(masks))
         self.assertEqual({"0022"}, set(masks))
 
+    def test_a_deploy_that_runs_out_of_disk_leaves_no_partial_copy(self):
+        """The binary is larger than the file size limit, which stands in for the disk."""
+        manifest = self.write_manifest("PACKAGES = {}\n")
+        self.limited("trap '' XFSZ; ulimit -f 200", "install", "--manifest", manifest)
+        deployed = [p.name for p in (self.cache_root / "envy").glob("*/*")]
+        self.assertEqual(["envy.lua"], deployed)
+
 
 if __name__ == "__main__":
     unittest.main()
