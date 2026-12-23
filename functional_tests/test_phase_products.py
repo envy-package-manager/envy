@@ -809,6 +809,85 @@ class TestPhaseProducts(EnvyTestCase):
                 self.assertNotIn(bin_dir, path)
                 self.assertIsNone(phase)
 
+    def bin_dir_first(self, env: dict[str, str]) -> dict[str, str]:
+        """`env` as CI leaves it once a step adds the project's bin dir to PATH."""
+        return {**env, "PATH": os.pathsep.join([str(self.work / "envy-bin"), env["PATH"]])}
+
+    def test_an_inherited_bin_dir_satisfies_no_pair(self):
+        """The pair's CHECK finds the host's `uown`, or nothing: never the product's own
+        script, which would report an absent tool as installed."""
+        out, installed = self.marker("installed.json")
+        check = '"where.exe uown"' if WINDOWS else '"command -v uown"'
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = {check},\n"
+            f"  INSTALL = function() {installed} end }} }}\n",
+        )
+        m = self.manifest(("local.u@v1", u), setup=["main"])
+        r = self.install(m, env=self.bin_dir_first(test_config.get_test_env()),
+                         timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(out.exists(), "CHECK found the product's own script")
+
+    def test_no_phase_sees_the_callers_project_root(self):
+        """`envy run` and an activation export it; a payload that recorded it would differ
+        by who built it."""
+        c = self.consumer(f"BUILD = [==[{PY.as_posix()} -c \"import json, os; json.dump("
+                          "os.environ.get('ENVY_PROJECT_ROOT'), open('root.json', 'w'))\""
+                          "]==]\n")
+        m = self.manifest(("local.c@v1", c))
+        env = {**test_config.get_test_env(), "ENVY_PROJECT_ROOT": str(self.work)}
+        r = self.install(m, env=env, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIsNone(self.read(m, "root.json"))
+
+    def capped(self, log: Path, command: str) -> str:
+        """`command`, noted in `log`; past 20 notes it fails instead, so that a command
+        which runs itself ends."""
+        return f"echo x >> '{log}'; test $(wc -l < '{log}') -le 20 && {command}"
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_may_probe_its_own_tool_by_name(self):
+        """`envy run uown` leads PATH with the bin dir. A CHECK that found bin/uown there
+        would run the product, so the CHECK, so the product, without end."""
+        checks = self.work / "checks"
+        for check in ("uown /dev/null ver", "{{uown}} /dev/null ver"):
+            with self.subTest(check=check):
+                checks.unlink(missing_ok=True)
+                u = self.write_spec(
+                    "u.lua",
+                    'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\n'
+                    'PRODUCTS = { uown = "uown" }\n'
+                    f"SETUP = {{ main = {{ CHECK = [==[{self.capped(checks, check)}]==],\n"
+                    "  INSTALL = function() end } }\n",
+                )
+                m = self.manifest(("local.u@v1", u), setup=["main"])
+                env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+                self.assertEqual(0, self.install(m, env=env, timeout=TIMEOUT).returncode)
+                checks.unlink()
+                out = self.work / "out.json"
+                r = self.run_envy("run", "uown", out, "all", cwd=self.work, env=env,
+                                  timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
+                self.assertEqual(1, len(checks.read_text().splitlines()), "CHECKs run")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_manifest_may_run_a_products_tool_by_name(self):
+        """As a CHECK may: envy.run at manifest scope finds the host's, not bin/uown."""
+        runs, out = self.work / "runs", self.work / "out.json"
+        u = self.user_spec("u", '{ uown = "uown" }')
+        text = self.capped(runs, "uown /dev/null ver")
+        m = self.manifest(("local.u@v1", u), header=f"envy.run([==[{text}]==])\n")
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.install(m, env=env, timeout=TIMEOUT).returncode)
+        runs.unlink()
+        r = self.run_envy("run", "uown", out, "all", cwd=self.work, env=env, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
+        self.assertEqual(1, len(runs.read_text().splitlines()), "manifest loads")
+
     def test_manifest_flag_names_another_project(self):
         """`--manifest` names another project, whose tool runs instead; its own phases see
         their own ENVY_PHASE, none of this one's."""
