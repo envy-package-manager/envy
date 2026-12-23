@@ -2083,6 +2083,92 @@ class TestPowerShellHook(EnvyTestCase):
         combined = result.stdout + result.stderr
         self.assertNotIn("raccoon icon hidden", combined)
 
+    # --- the user's own prompt, and paths ---
+
+    def test_the_prompt_sees_the_last_commands_status(self) -> None:
+        """Entering a project runs its launcher, whose exit code is not the user's."""
+        project = _write_pinned_projects(self._temp_dir, "ps-status")["0.0.0"]
+        result = self._run_pwsh_hook_test(
+            'function global:prompt { $ok = $?; "ok=$ok code=$LASTEXITCODE" }\n'
+            f'. "{self._hook_path}"\n'
+            f'Set-Location "{project}"\n'
+            "$global:LASTEXITCODE = 7\n"
+            "Write-Error 'x' -ErrorAction Ignore\n"
+            "prompt\n"
+            "$global:LASTEXITCODE = 0\n"
+            "prompt\n"
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertTrue((project / "tools" / "ran").exists(), "the launcher never ran")
+        self.assertEqual(["ok=False code=7", "ok=True code=0"],
+                         [ln[ln.index("ok="):] for ln in result.stdout.splitlines()])
+
+    def test_the_icon_is_a_raccoon(self) -> None:
+        project = self._make_envy_project("ps-icon")
+        result = self._run_pwsh_hook_test(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
+            f'. "{self._hook_path}"\nSet-Location "{project}"\nprompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn("\U0001f99d ", result.stdout)
+        self.assertIn("envy: entering ps-icon \u2014 tools added to PATH", result.stderr)
+
+    def test_brackets_in_a_path_are_no_wildcard(self) -> None:
+        """Enter, re-activate after an install, leave: with `[ ]` in the project's path and
+        in the cache's."""
+        project = self._temp_dir / "a[b]c"
+        env = _init_project(project, self._temp_dir / "cache[x]y")
+        script = (
+            f'. "{self._hook_path}"\n'
+            "$before = $env:PATH\n"
+            f"Set-Location -LiteralPath '{project}'\n_envy_hook\n"
+            "Write-Output $env:PATH $env:ENVY_ACTIVATE_KEY\n"
+            "$gen = [IO.FileInfo]::new($env:ENVY_ACTIVATE_GENFILE); $gen.Directory.Create()\n"
+            "[IO.File]::WriteAllText($gen.FullName, '999')\n_envy_hook\n"
+            "Write-Output $env:ENVY_ACTIVATE_GEN\n"
+            f"Set-Location '{self._temp_dir}'\n_envy_hook\n"
+            'Write-Output "restored=$($env:PATH -eq $before) key=$env:ENVY_ACTIVATE_KEY"\n'
+        )
+        result = test_config.run_pwsh(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=30, env=env,
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        path, key, gen, left = result.stdout.splitlines()
+        self.assertEqual(_real(project / "tools"), _path_entries(path)[0], result.stderr)
+        self.assertEqual(str(project), key)
+        self.assertEqual("999", gen)
+        self.assertEqual("restored=True key=", left)
+        self.assertNotIn("cannot restore", result.stderr)
+
+
+class TestWindowsPowerShellHook(EnvyTestCase):
+    """5.1 comes with Windows, and reads the same hook.ps1."""
+
+    def test_no_escape_only_powershell_6_knows(self) -> None:
+        """5.1 prints "`u{2014}" as u{2014}; it reads raw non-ASCII bytes in the ANSI code
+        page, so those stay in comments."""
+        hook = self.project_root / "src" / "resources" / "shell_hook.ps1"
+        code = [ln for ln in hook.read_text(encoding="utf-8").splitlines()
+                if not ln.lstrip().startswith("#")]
+        self.assertEqual([], [ln for ln in code if "`u{" in ln or not ln.isascii()])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
+    def test_the_icon_and_dash_print(self) -> None:
+        project = self.work.resolve() / "ps5"
+        env = _init_project(project, self.cache_root)
+        result = test_config.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command",
+             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
+             f". '{self.cache_root / 'shell' / 'hook.ps1'}'\n"
+             f"Set-Location -LiteralPath '{project}'\nprompt\n"],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("\U0001f99d ", result.stdout)
+        self.assertNotIn("u{", result.stdout + result.stderr)
+
 
 class TestHookUpdateAnnouncement(EnvyTestCase):
     """An update is one line naming the shells, not a line apiece for one restart."""
