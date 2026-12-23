@@ -244,6 +244,11 @@ void util_write_file(std::filesystem::path const &path,
                      std::string_view content,
                      util_file_mode mode = util_file_mode::DEFAULT);
 
+// `write()`, tried again while refused (permission_denied): Windows will not replace a
+// file another process holds. Envys at once write one shared file the same bytes, so a
+// `write` that looks first finds them there. Gives up, rethrowing, after ~30 ms.
+void util_retry_refused(function_ref<void()> write);
+
 // One embedded resource: bytes [offset, offset + size) of the xz stream `pack`, as emitted
 // by cmake/scripts/embed_resource.py --compress; `sha256` checks a copy without unpacking.
 struct packed_resource {

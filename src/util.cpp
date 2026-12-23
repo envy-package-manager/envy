@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 
@@ -255,6 +257,18 @@ void util_write_file(std::filesystem::path const &path,
     throw_system_error(code.value(),
                        code.category(),
                        { "util_write_file: cannot write ", path });
+  }
+}
+
+void util_retry_refused(function_ref<void()> write) {
+  constexpr int kTries{ 8 };
+  for (int attempt{ 1 };; ++attempt) {
+    try {
+      return write();
+    } catch (std::system_error const &e) {
+      if (e.code() != std::errc::permission_denied || attempt == kTries) { throw; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
   }
 }
 

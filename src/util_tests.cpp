@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -547,6 +549,32 @@ TEST_CASE("util_load_file handles files with null bytes") {
   CHECK(data[5] == 0x00);
   CHECK(data[6] == 0x00);
   CHECK(data[7] == 'e');
+}
+
+TEST_CASE("util_retry_refused outwaits a refusal, no other failure, and not for ever") {
+  int calls{ 0 };
+  envy::util_retry_refused([&] {
+    if (++calls < 3) {
+      envy::throw_system_error(EACCES, std::generic_category(), { "held" });
+    }
+  });
+  CHECK(calls == 3);
+
+  calls = 0;
+  CHECK_THROWS_AS(envy::util_retry_refused([&] {
+                    ++calls;
+                    envy::throw_system_error(ENOSPC, std::generic_category(), { "full" });
+                  }),
+                  std::system_error);
+  CHECK(calls == 1);
+
+  calls = 0;
+  CHECK_THROWS_AS(envy::util_retry_refused([&] {
+                    ++calls;
+                    envy::throw_system_error(EACCES, std::generic_category(), { "held" });
+                  }),
+                  std::system_error);
+  CHECK(calls == 8);
 }
 
 TEST_CASE("util_temp_sibling names a temp beside its target: prefix, tag, pid, sequence") {
