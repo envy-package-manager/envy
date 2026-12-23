@@ -375,11 +375,18 @@ REM These name a tree other than this launcher's (--local and --shared only `cac
 REM so a pass here would fill the wrong one: such a command runs from TEMP.
 REM cmd splits `--flag=value` at the `=`, so the bare names catch both spellings.
 set "ENVY_BIN=!ENVY_TEMP_DIR!\envy.exe"
-set "ENVY_SCAN=1"
-for %%A in (%*) do if defined ENVY_SCAN (
-    if "%%~A"=="--" set "ENVY_SCAN="
-    for %%O in (--local --shared --cache-root --project) do if "%%~A"=="%%O" goto :run
-)
+REM One argument at a time: an unquoted `)` ends the set of a FOR over them all. The # hides
+REM a help switch from SET. These two skip it: `shift` would move what :run reads of them.
+for %%V in (activate deactivate) do if /i "%~1"=="%%V" goto :scanned
+:scan
+set ENVY_ARG=#%1
+if "!ENVY_ARG!"=="#" goto :scanned
+set "ENVY_ARG=!ENVY_ARG:"=!"
+if "!ENVY_ARG!"=="#--" goto :scanned
+for %%O in (--local --shared --cache-root --project) do if "!ENVY_ARG!"=="#%%O" goto :run
+shift /1
+goto :scan
+:scanned
 REM Install pass: the download places itself by the project's rules and prints where; the
 REM installed copy runs. Nothing printed (unwritable, refused, too old): run from TEMP.
 set "ENVY_DEPLOYED="

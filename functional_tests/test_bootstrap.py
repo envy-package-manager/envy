@@ -905,6 +905,21 @@ class BootstrapIntegrationTest(EnvyTestCase):
         bare = re.findall(r"(?im)^(?!\s*rem\b).*?(?<![\\\w])powershell(?:\.exe)?\s+-", text)
         self.assertEqual([], bare)
 
+    def test_a_cold_launch_carries_any_argument(self) -> None:
+        """envy.bat looks through its arguments once it has downloaded envy: an unquoted `)`
+        or an empty one ends neither that scan nor the script."""
+        bootstrap = self._setup_test_project("simple.lua")
+        show = "import sys; print(sys.argv[1:])"
+        script = self._write_verbatim(bootstrap.parent.parent / "show.py", show)
+        args = ["foo(1).zip", "a b)", "", "/?", "x=y"]
+        manifest = bootstrap.parent.parent / "envy.lua"
+        self._write_verbatim(manifest, '-- @envy version "1.2.3"\n-- @envy bin "tools"\n')
+        result = self._run_bootstrap(
+            bootstrap, ["run", sys.executable, str(script), *args])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(any(p.endswith(_EXT) for p in self._server.request_paths))
+        self.assertEqual(repr(args), result.stdout.strip())
+
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's :private_dir")
     def test_a_temp_that_takes_no_directory_fails_the_download_plainly(self) -> None:
         """Every name free, every mkdir refused: three tries, then a plain error."""
