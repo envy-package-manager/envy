@@ -678,6 +678,16 @@ class TestEnvyInitGitignore(EnvyTestCase):
         lines = self._gitignore.read_text().splitlines()
         self.assertEqual(["out/", *self._ENTRIES], lines)
 
+    @unittest.skipIf(sys.platform == "win32", "symlinks need elevation on Windows")
+    def test_appends_through_a_link(self) -> None:
+        """A shared .gitignore stays shared."""
+        shared = self._project_dir / "shared-ignores"
+        shared.write_text("out/\n")
+        self._gitignore.symlink_to(shared.name)
+        self._init()
+        self.assertTrue(self._gitignore.is_symlink(), "the link became a file")
+        self.assertEqual(["out/", *self._ENTRIES], shared.read_text().splitlines())
+
     def test_leaves_the_file_alone_when_already_ignored(self) -> None:
         original = ".envy/\n.envy-cache-*\nout/\n"
         self._gitignore.write_text(original)

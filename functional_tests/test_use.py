@@ -165,6 +165,20 @@ class UseTests(EnvyTestCase):
         self.assertEqual(before, path.read_bytes())
         self.assertIn("already", run.stderr)
 
+    @unittest.skipIf(sys.platform == "win32", "symlinks need elevation on Windows")
+    def test_a_linked_manifest_stays_a_link(self):
+        """Projects sharing one manifest keep sharing it: the edit lands in the file."""
+        shared = self.manifest('-- @envy version "0.1.5"\n', directory=self.work / "shared")
+        link = self.work / "proj" / "envy.lua"
+        link.parent.mkdir()
+        link.symlink_to(Path("..") / "shared" / "envy.lua")
+
+        run = self.use(link, "--mirror", self.mirror_url)
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(link.is_symlink(), "the link became a file")
+        self.assertIn('"0.1.6"', shared.read_text(encoding="utf-8"))
+
     def saving_mirror(self, path: Path, old: str, new: str) -> str:
         """A mirror that edits `path`, as an editor might, before it answers."""
 

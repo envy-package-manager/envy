@@ -169,7 +169,7 @@ void update_luarc_types_path(fs::path const &project_dir, envy_meta const &meta)
     auto const result{ rewrite_luarc_types_path(content, canonical) };
     if (!result) { return; }
 
-    util_write_file(luarc_path, *result);
+    util_write_file(util_canonical_path(luarc_path), *result);  // through a link
     tui::info("Updated .luarc.json types paths");
   });
 }

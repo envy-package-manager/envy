@@ -171,7 +171,7 @@ void ensure_gitignore_entries(fs::path const &project_dir) {
   if (!content.empty() && content.back() != '\n') { content += '\n'; }
   content += additions;
 
-  util_write_file(path, content);
+  util_write_file(util_canonical_path(path), content);  // through a link, not over it
   tui::info("Updated %s", path.string().c_str());
 }
 

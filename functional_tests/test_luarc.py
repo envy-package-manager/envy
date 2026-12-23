@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +89,22 @@ class TestLuarcTypesPathUpdate(EnvyTestCase):
         for entry in envy_entries:
             self.assertIn(self._version, entry)
             self.assertNotIn("0.0.0-stale", entry)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need elevation on Windows")
+    def test_install_updates_a_linked_luarc_in_place(self) -> None:
+        """Projects sharing one .luarc.json through a link keep sharing it."""
+        self.assertEqual(0, self._run_init().returncode)
+        self._make_stale_luarc()
+        luarc = self._project_dir / ".luarc.json"
+        shared = self._temp_dir / "shared.json"
+        luarc.rename(shared)
+        luarc.symlink_to(shared)
+
+        result = self._run_install()
+
+        self.assertEqual(0, result.returncode, f"install stderr: {result.stderr}")
+        self.assertTrue(luarc.is_symlink(), "the link became a file")
+        self.assertNotIn("0.0.0-stale", shared.read_text())
 
     def test_sync_only_updates_stale_luarc(self) -> None:
         """envy install --sync-only updates stale .luarc.json envy types path."""

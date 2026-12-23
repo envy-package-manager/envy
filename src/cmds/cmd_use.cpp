@@ -194,7 +194,7 @@ void cmd_use::execute() {
     return;
   }
 
-  util_write_file(path, updated);
+  util_write_file(util_canonical_path(path), updated);  // through a link, not over it
 
   // Loud by design. The edit is a durable change to a checked-in file, not a shell-session
   // switch, and the verb invites that misreading.
