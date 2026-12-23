@@ -138,10 +138,11 @@ void cmd_use::execute() {
       cfg_.manifest_path,
       cfg_.subproject,
       subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
-  auto const bytes{ util_load_file(path) };
-  std::string_view const content{ reinterpret_cast<char const *>(bytes.data()),
-                                  bytes.size() };
-  auto const meta{ parse_envy_meta(content, path) };
+  auto const read{ [&path] {
+    auto const bytes{ util_load_file(path) };
+    return std::string{ bytes.begin(), bytes.end() };
+  } };
+  auto const meta{ parse_envy_meta(read(), path) };
   meta.require_host("use");  // before the network: nothing here serves this OS
   auto const name{ path.filename().string() };
 
@@ -183,6 +184,7 @@ void cmd_use::execute() {
     return pin ? std::optional{ std::move(hex) } : std::nullopt;
   }() };
 
+  auto const content{ read() };  // again: an edit saved during the fetch is the user's
   auto const updated{ use_rewrite_header(content, cfg_.version, sums_hex) };
   if (updated == content) {
     tui::info("%s: already @envy version \"%s\"%s",

@@ -7,6 +7,8 @@ writes is the hash of what the mirror actually serves.
 from __future__ import annotations
 
 import hashlib
+import http.server
+import sys
 import unittest
 from pathlib import Path
 
@@ -162,6 +164,56 @@ class UseTests(EnvyTestCase):
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual(before, path.read_bytes())
         self.assertIn("already", run.stderr)
+
+    def saving_mirror(self, path: Path, old: str, new: str) -> str:
+        """A mirror that edits `path`, as an editor might, before it answers."""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                text = path.read_text(encoding="utf-8")
+                path.write_text(text.replace(old, new), encoding="utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(_SUMS_BODY)))
+                self.end_headers()
+                self.wfile.write(_SUMS_BODY)
+
+            def log_message(self, format, *args) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = test_config.serve_in_thread(server)
+
+        def stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)
+
+        self.addCleanup(stop)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_an_edit_saved_during_the_fetch_survives(self):
+        path = self.manifest('-- @envy version "0.1.5"\n')
+        mirror = self.saving_mirror(path, "PACKAGES = {\n", 'PACKAGES = {\n  "local.new@v1",\n')
+
+        run = self.use(path, "--mirror", mirror, "--pin-sums")
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(
+            "-- envy.lua - Project manifest\n"
+            '-- @envy version "0.1.6"\n'
+            f'-- @envy sha256sums "{_FRESH_PIN}"\n'
+            'PACKAGES = {\n  "local.new@v1",\n}\n',
+            path.read_text(encoding="utf-8"),
+        )
+
+    def test_a_version_removed_during_the_fetch_is_not_put_back(self):
+        path = self.manifest('-- @envy version "0.1.5"\n')
+        mirror = self.saving_mirror(path, '-- @envy version "0.1.5"\n', "")
+
+        run = self.use(path, "--mirror", mirror)
+
+        self.assertNotEqual(0, run.returncode)
+        self.assertNotIn("@envy version", path.read_text(encoding="utf-8"))
 
     def test_subproject_edits_the_nearest_manifest(self):
         root = self.manifest('-- @envy version "0.1.5"\n-- @envy root "true"\n')
