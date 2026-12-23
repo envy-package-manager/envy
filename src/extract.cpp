@@ -49,6 +49,7 @@ struct archive_reader : unmovable {
     archive_read_support_filter_all(handle);
     if (bare_stream) {
       archive_read_support_format_raw(handle);
+      archive_read_support_format_empty(handle);
     } else {
       archive_read_support_format_all(handle);
     }
@@ -413,6 +414,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
+  bool wrote_any{ false };                // links and directories too
   std::vector<char> buffer(1024 * 1024);  // once: zeroing it costs more than a small file
   glob_match_flags own_matched;
   glob_match_flags &selector_matched{ options.selector_matched ? *options.selector_matched
@@ -547,6 +549,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       throw_runtime_error(
           { "Failed to write entry header: ", error_text(writer.handle) });
     }
+    wrote_any = true;
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
     // Whatever size the header states: a raw or streamed zip entry states none.
@@ -577,6 +580,18 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   }
   platform::retype_symlinks(links);
 
+  // A compressed empty file: no entry to read, yet still a file. A damaged stream fails to
+  // open, so it cannot land here.
+  if (bare_name && archive_format(reader.handle) == ARCHIVE_FORMAT_EMPTY &&
+      (selectors.empty() || selectors.selects(bare_name->string(), selector_matched))) {
+    auto const path{ destination / *bare_name };
+    ensure_directory(path);
+    util_write_file(path, {});
+    wrote_any = true;
+    ++files_extracted;
+    report(path, true);
+  }
+
   if (!options.selector_matched) {
     throw_on_unmatched(glob_unmatched_selectors(selectors.include, selector_matched),
                        "extract " + archive_path.filename().string() + kOnlyUnmatched);
@@ -584,7 +599,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
   // A selector list legitimately yields zero files (directories only, or nothing this
   // archive contributes); only a wholesale extraction of nothing is a failure.
-  if (files_extracted == 0 && selectors.empty()) {
+  if (!wrote_any && selectors.empty()) {
     std::string msg{ "Archive extraction failed: 0 files extracted from " +
                      archive_path.filename().string() };
     if (options.strip_components > 0) {

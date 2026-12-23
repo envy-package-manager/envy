@@ -459,6 +459,33 @@ class EnvyExtractTests(unittest.TestCase):
             self.assertEqual(oct(before), oct(after))
             self.assertEqual(b"f\n", (dest / "f.txt").read_bytes())
 
+    @unittest.skipIf(sys.platform == "win32", "creating a symlink may need a privilege")
+    def test_extract_an_archive_of_links_and_directories(self) -> None:
+        """No regular file is not nothing: what the archive holds was still extracted."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "links.tar"
+            with tarfile.open(archive, "w") as tar:
+                bin_dir = tarfile.TarInfo("bin")
+                bin_dir.type, bin_dir.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(bin_dir)
+                link = tarfile.TarInfo("bin/tool")
+                link.type, link.linkname = tarfile.SYMTYPE, "/usr/bin/env"
+                tar.addfile(link)
+
+            dest = Path(tmpdir) / "dest"
+            result = self._run_envy("extract", str(archive), str(dest))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("/usr/bin/env", os.readlink(dest / "bin" / "tool"))
+
+    def test_extract_an_empty_archive_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "empty.tar"
+            with tarfile.open(archive, "w"):
+                pass
+            result = self._run_envy("extract", str(archive), str(Path(tmpdir) / "dest"))
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("0 files extracted from empty.tar", result.stderr)
+
     def test_extract_to_current_directory(self) -> None:
         """Test extracting to current directory when destination is not specified."""
         archive = self._archives_dir / "test.tar.gz"
@@ -550,6 +577,30 @@ class EnvyExtractTests(unittest.TestCase):
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertEqual([f"{name}.txt"], [p.name for p in dest.iterdir()])
                     self.assertEqual(payloads[name], (dest / f"{name}.txt").read_bytes())
+
+    def test_extract_bare_empty_payload(self) -> None:
+        """An empty file compresses to a valid stream and comes back as an empty file; a
+        stream that is itself empty, or cut short, is still an error."""
+        good = {
+            "e.txt.gz": gzip.compress(b""),
+            "e.txt.bz2": bz2.compress(b""),
+            "e.txt.xz": lzma.compress(b""),
+        }
+        bad = {"zero.txt.gz": b"", "cut.txt.gz": gzip.compress(b"")[:12]}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for name, data in (good | bad).items():
+                with self.subTest(name):
+                    archive = Path(tmpdir) / name
+                    archive.write_bytes(data)
+                    dest = Path(tmpdir) / f"out-{name}"
+                    result = self._run_envy("extract", str(archive), str(dest))
+                    if name in bad:
+                        self.assertEqual(1, result.returncode, result.stderr)
+                        self.assertFalse((dest / name).with_suffix("").exists())
+                        continue
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIn("Extracted 1 files", result.stderr)
+                    self.assertEqual(b"", (dest / "e.txt").read_bytes())
 
     def test_extract_bare_to_default_dest(self) -> None:
         """Bare-compressed extracts to cwd when destination is omitted."""
