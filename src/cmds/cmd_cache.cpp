@@ -97,8 +97,10 @@ void cmd_cache::set_mode(envy_meta const &meta,
   auto const ovr{ cli_cache_root_ ? std::optional{ resolve_cache_root(
                                         { .cli_override = cli_cache_root_ }) }
                                   : std::nullopt };  // a bad one fails before the write
+  // So does this, even under an explicit root: it decides whether a marker is redundant,
+  // and ignoring it would drop the user's choice once that root is gone.
   auto const mode_override{ parse_cache_mode_override(
-      meta.cache_request(std::nullopt, manifest_dir).mode_override) };  // so does this
+      meta.cache_request(std::nullopt, manifest_dir).mode_override) };
 
   auto const state{ resolve_state_dir(meta.state_dir, manifest_dir) };
 

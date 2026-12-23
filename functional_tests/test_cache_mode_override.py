@@ -251,6 +251,27 @@ class TestModeOverrideAndTheMarkerCommands(_ModeOverrideBase):
         self.assertEqual(0, self.envy_as(None, "cache", "--local").returncode)
         self.assertEqual(set(), self.recorded())
 
+    def test_the_choice_is_recorded_even_under_an_explicit_root(self) -> None:
+        """The root outranks the mode for this run only. Skipping the variable here would
+        find `--local` redundant and record nothing, losing it once the root is unset."""
+        self.declare(LOCAL_DEFAULT)
+        explicit = self.work / "explicit"
+        by_flag = lambda mode: self.envy_as(mode, "--cache-root", explicit, "cache", "--local")
+        by_env = lambda mode: self.envy_as(
+            mode, "cache", "--local", ENVY_CACHE_ROOT=str(explicit))
+        for name, choose_local in (("flag", by_flag), ("env", by_env)):
+            with self.subTest(root=name):
+                self.set_marker(None)
+                r = choose_local("bogus")  # so a bad value can't be waved through
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn(REFUSED, r.stderr)
+                self.assertEqual(set(), self.recorded())
+
+                r = choose_local("shared")
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual({"local"}, self.recorded())
+                self.assertEqual(self.local_tree(), self.root("shared"))
+
     def test_both_markers_is_still_an_error_and_still_repairable(self) -> None:
         self.declare("")
         for name in MARKERS.values():

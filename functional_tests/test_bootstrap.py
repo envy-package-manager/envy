@@ -2239,6 +2239,32 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertEqual([], self._server.request_paths)
         self.assertFalse((project / "out").exists())
 
+    def test_a_cache_root_flag_does_not_hide_the_mode_override(self) -> None:
+        """The launcher doesn't parse `--cache-root`: the project's mode still says where it
+        finds envy, so a bad value fails here as a bad marker pair does. ENVY_CACHE_ROOT it
+        does read, and then never looks at the mode."""
+        test_config.seed_cached_envy(self._sandbox_user_wide_root(), "1.2.3")
+        project, script = self._local_cache_project("mode-and-root")
+        explicit = self._temp_dir / "explicit"
+        for flag in (["--cache-root", str(explicit)], [f"--cache-root={explicit}"]):
+            with self.subTest(flag=flag):
+                result = self._run_mode(script, "bogus", [*flag, "cache", "--root"])
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn("ENVY_CACHE_MODE_OVERRIDE must be", result.stderr)
+
+                result = self._run_mode(script, "shared", [*flag, "cache", "--root"])
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertEqual(str(explicit), result.stdout.strip())
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+        test_config.seed_cached_envy(explicit, "1.2.3")
+        result = self._run_bootstrap(
+            script, ["cache", "--root"], cache_dir=explicit,
+            env_overrides={"ENVY_CACHE_MODE_OVERRIDE": "bogus"})
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(explicit), result.stdout.strip())
+
     def test_a_mode_override_never_trips_the_version_guard(self) -> None:
         """One global variable must not break every project pinned to an older envy, which
         just follows its manifest. The guard stays for what the project itself declares."""
