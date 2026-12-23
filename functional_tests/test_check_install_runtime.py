@@ -167,7 +167,7 @@ SETUP = {
             "local.check_ctx_run_quiet_fail@v1",
             should_fail=True,
         )
-        self.assertIn("exit code 1\n", result.stderr)
+        self.assertIn("(exit code 1)\n", result.stderr)
         self.assertNotIn("Should have thrown", result.stderr)
 
     def test_ctx_run_capture(self):
@@ -544,7 +544,7 @@ SETUP = {
             "local.check_empty_output@v1",
             should_fail=True,
         )
-        self.assertIn("exit code 42\n", result.stderr)
+        self.assertIn("(exit code 42)\n", result.stderr)
         self.assertNotIn("--- std", result.stderr, "no heading over nothing")
         self.assertNotIn("Should have thrown", result.stderr)
 

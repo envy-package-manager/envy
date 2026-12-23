@@ -48,8 +48,9 @@ bool run_pair_check_command(pkg *p,
                             std::filesystem::path const &env_root) {
   shell_run_cfg cfg;
   cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root);
-  cfg.on_stdout_line = [](std::string_view line) {  // why it failed, if it says
-    tui::debug("%.*s", static_cast<int>(line.size()), line.data());
+  std::string output;
+  cfg.on_stdout_line = [&output](std::string_view line) {
+    output.append("\n  ").append(line);
   };
   cfg.on_stderr_line = cfg.on_stdout_line;
   cfg.cwd = project_root;
@@ -74,10 +75,11 @@ bool run_pair_check_command(pkg *p,
     }
   }() };
 
-  tui::debug("setup: %s check exit=%d (%s)",
+  tui::debug("setup: %s check exit=%d (%s)%s",
              context.c_str(),
              result.exit_code,
-             result.exit_code == 0 ? "satisfied" : "not satisfied");
+             result.exit_code == 0 ? "satisfied" : "not satisfied",
+             result.exit_code == 0 ? "" : output.c_str());  // why, if it says
   return result.exit_code == 0;
 }
 

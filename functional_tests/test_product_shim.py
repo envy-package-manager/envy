@@ -456,7 +456,7 @@ class TestCommands(_ProductRunBase):
                           timeout=90)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertTrue(flag.exists())
-        self.assertEqual("xx", runs.read_text(), "each CHECK runs the tool, which succeeds")
+        self.assertEqual("xxx", runs.read_text(), "each CHECK runs the tool, which succeeds")
         # The skipped pass covered nothing: a command the tool runs must not skip its own.
         self.assertNotIn("ENVY_RUN_INSTALLED", json.loads(seen.read_text())["env"])
 
