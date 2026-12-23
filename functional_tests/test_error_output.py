@@ -466,3 +466,122 @@ end
         output = self.run_spec_fail("fetch_fn_errout", "local.fetch_fn_errout@v1")
         self.assert_markers_visible(output, stdout_markers, "FETCH function")
         self.assert_markers_visible(output, stderr_markers, "FETCH function")
+
+
+WINDOWS = sys.platform == "win32"
+
+
+def _stderr_line(text: str) -> str:
+    """A default-shell command writing one line to stderr."""
+    return f"[Console]::Error.WriteLine('{text}')" if WINDOWS else f"echo '{text}' >&2"
+
+
+class TestFailureReports(EnvyTestCase):
+    """Every failure names its package, its phase and its cause, once."""
+
+    def write_project(self, specs: dict[str, str], header: str = "", roots=None) -> Path:
+        """`specs`: name -> body after IDENTITY. `roots`: the ones PACKAGES lists."""
+        for name, body in specs.items():
+            fetch = "" if "FETCH = " in body else "FETCH = function() end\n"
+            self.write_spec(f"{name}.lua", f'IDENTITY = "local.{name}@v1"\n{fetch}{body}\n')
+        entries = "".join(
+            f'  {{ spec = "local.{name}@v1", source = "{name}.lua" }},\n'
+            for name in (roots or specs)
+        )
+        return self.write_manifest(f"{header}\nPACKAGES = {{\n{entries}}}\n")
+
+    def errors(self, run) -> list[str]:
+        """stderr's `error:` blocks, each with the lines that follow it."""
+        return ("\n" + run.stderr).split("\nerror: ")[1:]
+
+    def fail_install(self, manifest: Path, *extra, **kwargs):
+        run = self.install(manifest, *extra, **kwargs)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        return run
+
+    def test_fetch_function_names_the_source_and_the_cause(self):
+        """envy.fetch puts each cause on its own line; the report keeps them."""
+        present = self.write_spec("present.txt", "payload")
+        missing = self.lua_path(self.work / "missing.txt")
+        specs = {
+            "gone": f'FETCH = function(tmp)\n  envy.fetch("{missing}", {{ dest = tmp }})\nend',
+            "pin": "FETCH = function(tmp)\n"
+            f'  envy.fetch({{ source = "{self.lua_path(present)}", sha256 = "{"0" * 64}" }},'
+            " { dest = tmp })\nend",
+        }
+        run = self.fail_install(self.write_project(specs))
+
+        self.assertIn("missing.txt", run.stderr)
+        self.assertIn("SHA256 mismatch: expected " + "0" * 64, run.stderr)
+
+    def test_every_line_of_a_lua_error_is_reported(self):
+        specs = {"multi": 'BUILD = function() error("first line\\nTHE CAUSE") end'}
+        run = self.fail_install(self.write_project(specs))
+        self.assertIn("first line", run.stderr)
+        self.assertIn("THE CAUSE", run.stderr)
+
+    def test_a_string_verb_failure_shows_its_command(self):
+        run = self.fail_install(self.write_project({"quiet": 'BUILD = "exit 7"'}))
+        self.assertIn("Command: exit 7", run.stderr)
+        self.assertIn("exit code 7", run.stderr)
+
+    def test_long_output_keeps_its_first_and_last_lines(self):
+        """The first compiler error is what matters; the last lines say how it ended."""
+        script = (
+            "1..2000 | % { [Console]::Error.WriteLine(\"note $_ \" + 'x' * 60) }"
+            if WINDOWS
+            else 'i=1; while [ $i -le 2000 ]; do echo "note $i '
+            + "x" * 60
+            + '" >&2; i=$((i+1)); done'
+        )
+        body = f"{_stderr_line('THE FIRST ERROR')}\n{script}\nexit 1"
+        for kind, verb in {
+            "string": f"BUILD = [==[\n{body}\n]==]",
+            "envy.run": f"BUILD = function() envy.run([==[\n{body}\n]==]) end",
+        }.items():
+            with self.subTest(kind=kind):
+                run = self.fail_install(self.write_project({"noisy": verb}))
+                report = "".join(self.errors(run))
+                self.assertIn("THE FIRST ERROR", report)
+                self.assertIn("note 2000 ", report)
+                self.assertIn("lines omitted", report)
+                self.assertNotIn("note 1000 ", report)
+
+    @unittest.skipIf(WINDOWS, "printf")
+    def test_a_nul_in_the_output_hides_nothing_after_it(self):
+        script = "printf 'before\\0after\\n'; echo OUT_TAIL; echo ERR_TAIL >&2; exit 3"
+        for kind, verb in {
+            "string": f"BUILD = [==[{script}]==]",
+            "envy.run": f"BUILD = function() envy.run([==[{script}]==]) end",
+        }.items():
+            with self.subTest(kind=kind):
+                run = self.fail_install(self.write_project({"nul": verb}))
+                report = "".join(self.errors(run))
+                for marker in ("before", "after", "OUT_TAIL", "--- stderr ---", "ERR_TAIL"):
+                    self.assertIn(marker, report)
+
+    @unittest.skipIf(WINDOWS, "printf")
+    def test_captured_output_keeps_its_nul(self):
+        run = self.run_lua(
+            "local r = envy.run([[printf 'a\\0b']], { capture = true })\n"
+            'assert(r.stdout == "a\\0b\\n", "captured " .. #r.stdout .. " bytes")\n'
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_a_caught_envy_run_failure_prints_no_error(self):
+        body = f"""BUILD = function()
+  local ok, err = pcall(envy.run, "{_stderr_line("nope")}; exit 3")
+  assert(not ok and tostring(err):find("exit code 3", 1, true) and err:find("nope", 1, true))
+  envy.run("echo fallback > x.txt")
+end
+INSTALL = function(install_dir) envy.copy("x.txt", install_dir) end"""
+        run = self.install(self.write_project({"tolerant": body}))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], self.errors(run), run.stderr)
+
+    def test_an_uncaught_envy_run_failure_is_reported_once(self):
+        body = f'BUILD = function() envy.run("{_stderr_line("ONLY ONCE")}; exit 3") end'
+        run = self.fail_install(self.write_project({"broken": body}))
+        report = "".join(self.errors(run))
+        self.assertEqual(1, report.count("exit code 3"), run.stderr)
+        self.assertEqual(1, report.count("\nONLY ONCE"), run.stderr)

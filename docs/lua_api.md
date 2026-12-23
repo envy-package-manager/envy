@@ -95,6 +95,10 @@ Execute shell script in phase context.
 
 **Returns:** `{ exit_code, stdout, stderr }`
 
+**Failure** throws `envy.run: command failed (exit code N)` or `(terminated by signal N)`,
+then the command and both streams—each cut to its first 50 and last 200 lines. Nothing is
+printed unless the error goes uncaught.
+
 **Products:** `{{name}}` in `script` is a product, rendered for this run's shell, `env` and
 `cwd`; `{{{{x}}}}` is the text `{{x}}` (`docs/products.md`, "In phase strings"). Pass data
 that may hold `{{` through `env`, never the script.

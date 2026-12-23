@@ -709,7 +709,51 @@ shell_result run_shell_with_progress(std::string_view script,
   return shell_run(script, cfg);
 }
 
-// ==== run_phase_shell_script ====
+// ==== shell failures ====
+
+namespace {
+
+// `text` whole, or its first and last lines around a count of the rest: the first
+// compiler error and how the command ended.
+std::string first_and_last_lines(std::string_view text) {
+  constexpr std::ptrdiff_t kFirst{ 50 };
+  constexpr std::ptrdiff_t kLast{ 200 };
+  while (text.ends_with('\n')) { text.remove_suffix(1); }
+  auto const total{ std::ranges::count(text, '\n') + 1 };
+  if (total <= kFirst + kLast) { return std::string{ text } + "\n"; }
+
+  auto const line_start{ [&](std::ptrdiff_t line) {
+    std::size_t at{ 0 };
+    for (; line > 0; --line) { at = text.find('\n', at) + 1; }
+    return at;
+  } };
+  std::string out{ text.substr(0, line_start(kFirst)) };
+  out += "... " + std::to_string(total - kFirst - kLast) + " lines omitted ...\n";
+  out.append(text.substr(line_start(total - kLast))).push_back('\n');
+  return out;
+}
+
+}  // namespace
+
+std::string shell_failure_report(std::string_view what,
+                                 std::string_view command,
+                                 shell_result const &result,
+                                 std::string_view stdout_text,
+                                 std::string_view stderr_text) {
+  std::string out{ what };
+  out += result.signal ? " (terminated by signal " + std::to_string(*result.signal) + ")"
+                       : " (exit code " + std::to_string(result.exit_code) + ")";
+  out.append("\nCommand: ").append(first_and_last_lines(command));
+  if (!stdout_text.empty()) {
+    out += "--- stdout ---\n" + first_and_last_lines(stdout_text);
+  }
+  if (!stderr_text.empty()) {
+    out += "--- stderr ---\n" + first_and_last_lines(stderr_text);
+  }
+  out.pop_back();
+  std::erase(out, '\0');  // what() and "%s" end at one, hiding all that follows
+  return out;
+}
 
 void run_phase_shell_script(std::string_view script,
                             std::string_view phase_label,
@@ -735,27 +779,12 @@ void run_phase_shell_script(std::string_view script,
   };
   if (result.exit_code == 0) { return; }
 
-  std::string const stdout_str{ stdout_capture.str() };
-  if (!stdout_str.empty()) { tui::error("%s", stdout_str.c_str()); }
-
-  std::string const stderr_str{ stderr_capture.str() };
-  if (!stderr_str.empty()) {
-    std::ostringstream oss;
-    constexpr size_t kMaxStderrBytes{ 2048 };
-    if (stderr_str.size() > kMaxStderrBytes) {
-      oss << "... (truncated)\n"
-          << std::string_view{ stderr_str }.substr(stderr_str.size() - kMaxStderrBytes);
-    } else {
-      oss << stderr_str;
-    }
-    tui::error("%s", oss.str().c_str());
-  }
-
-  std::string const suffix{
-    result.signal ? " (terminated by signal " + std::to_string(*result.signal) + ")"
-                  : " (exit code " + std::to_string(result.exit_code) + ")"
-  };
-  throw_runtime_error({ phase_label, " shell script failed for ", identity, suffix });
+  throw_runtime_error({ shell_failure_report(
+      std::string{ phase_label } + " shell script failed for " + identity,
+      script,
+      result,
+      stdout_capture.str(),
+      stderr_capture.str()) });
 }
 
 }  // namespace envy::tui_actions

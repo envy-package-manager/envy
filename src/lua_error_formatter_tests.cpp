@@ -166,6 +166,22 @@ TEST_CASE("format_lua_error includes error message") {
   CHECK(result.find("assertion failed: version required") != std::string::npos);
 }
 
+TEST_CASE("format_lua_error keeps every line of the message") {
+  formatter_test_fixture f;
+  lua_error_context ctx{ .lua_error_message =
+                             "envy.fetch failed:\n  a.txt: not found\n  b.txt: 404\n"
+                             "stack traceback:\n\t/specs/x.lua:5: in function 'FETCH'\n",
+                         .r = f.p.get(),
+                         .phase = "" };
+
+  CHECK(format_lua_error(ctx).starts_with("Lua error in test.package@v1:\n"
+                                          "  envy.fetch failed:\n"
+                                          "  a.txt: not found\n"
+                                          "  b.txt: 404\n"
+                                          "Stack traceback:\n"
+                                          "  /specs/x.lua:5: in function 'FETCH'\n"));
+}
+
 TEST_CASE("format_lua_error drops frames inside envy's own Lua") {
   formatter_test_fixture f;
   lua_error_context ctx{ .lua_error_message =

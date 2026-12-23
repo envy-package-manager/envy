@@ -230,10 +230,16 @@ shell_result run_shell_with_progress(std::string_view script,
                                      std::filesystem::path const &cache_root,
                                      shell_run_cfg cfg);
 
-// Run a phase's shell script with stdout/stderr capture. On nonzero exit, prints
-// captured stdout and a truncated stderr tail via tui::error, then throws
-// "<phase_label> shell script failed for <identity> (exit code N)" (or the
-// terminated-by-signal variant).
+// What a failed command is reported as, a string verb or envy.run: "<what> (exit code N)",
+// the command, then each stream that said anything, long ones cut in the middle.
+std::string shell_failure_report(std::string_view what,
+                                 std::string_view command,
+                                 shell_result const &result,
+                                 std::string_view stdout_text,
+                                 std::string_view stderr_text);
+
+// Run a phase's shell script. On nonzero exit, throws a shell_failure_report led by
+// "<phase_label> shell script failed for <identity>".
 void run_phase_shell_script(std::string_view script,
                             std::string_view phase_label,
                             std::filesystem::path const &cwd,

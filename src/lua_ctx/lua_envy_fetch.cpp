@@ -13,7 +13,6 @@
 
 #include <filesystem>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -162,12 +161,7 @@ void commit_files(std::vector<commit_entry> const &entries,
   }
 
   if (!errors.empty()) {
-    // Kept to one line because the Lua error report shows only a message's first line.
-    std::string message{ "envy.commit_fetch failed: " };
-    for (std::size_t i{ 0 }; i < errors.size(); ++i) {
-      message += (i ? "; " : "") + errors[i];
-    }
-    throw_runtime_error({ message });
+    throw_runtime_error({ "envy.commit_fetch failed:\n  ", util_join(errors, "\n  ") });
   }
 }
 
@@ -274,10 +268,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
     }
 
     if (!errors.empty()) {
-      std::ostringstream oss;
-      oss << "envy.fetch failed:\n";
-      for (auto const &err : errors) { oss << "  " << err << "\n"; }
-      throw_runtime_error({ oss.str() });
+      throw_runtime_error({ "envy.fetch failed:\n  ", util_join(errors, "\n  ") });
     }
 
     // Return basename(s) to Lua

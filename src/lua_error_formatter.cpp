@@ -35,7 +35,7 @@ std::vector<pkg_cfg const *> build_provenance_chain(pkg_cfg const *spec) {
 }
 
 struct parsed_lua_error {
-  std::string headline;                   // First line of error
+  std::string message;                    // Every line ahead of the traceback
   std::vector<std::string> stack_frames;  // Cleaned stack frames
 };
 
@@ -53,7 +53,7 @@ parsed_lua_error parse_lua_error(std::string const &msg) {
         stack_seen = true;
         continue;
       }
-      if (parsed.headline.empty() && !line.empty()) { parsed.headline = line; }
+      if (!parsed.message.empty() || !line.empty()) { parsed.message += line + '\n'; }
       continue;
     }
 
@@ -81,6 +81,7 @@ parsed_lua_error parse_lua_error(std::string const &msg) {
     parsed.stack_frames.push_back(line);
   }
 
+  parsed.message.resize(parsed.message.find_last_not_of('\n') + 1);
   return parsed;
 }
 
@@ -94,7 +95,7 @@ std::string format_lua_error(lua_error_context const &ctx) {
   if (!ctx.r->cfg->serialized_options.empty() && ctx.r->cfg->serialized_options != "{}") {
     oss << ctx.r->cfg->serialized_options;
   }
-  oss << ":\n  " << (parsed.headline.empty() ? ctx.lua_error_message : parsed.headline)
+  oss << ":\n  " << (parsed.message.empty() ? ctx.lua_error_message : parsed.message)
       << "\n";
 
   if (!parsed.stack_frames.empty()) {
