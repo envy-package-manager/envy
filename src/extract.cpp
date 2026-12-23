@@ -470,9 +470,8 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
 
     // Kept past the pathname rewrite below so hardlink diagnostics can name the entry.
-    std::string const canonical_entry{ selectors.empty()
-                                           ? std::string{}
-                                           : glob_canonical_path(entry_path) };
+    std::string const canonical_entry{ glob_canonical_path(entry_path) };
+    if (canonical_entry.empty()) { continue; }  // "./": the destination is the caller's
     if (!selectors.empty() && !selectors.selects(canonical_entry, selector_matched)) {
       continue;  // Not selected: leave it compressed, never touch the disk.
     }

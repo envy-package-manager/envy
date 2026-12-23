@@ -145,6 +145,37 @@ FETCH = {{
         self.assertTrue((pkg_path / "root" / "file2.txt").exists())
         self.assertTrue((pkg_path / "root" / "subdir1" / "file3.txt").exists())
 
+    def _write_tar_spec(self, name: str, tars: dict[str, list[tuple]], verbs: str) -> str:
+        """A spec fetching `tars`, {file name: [(TarInfo, bytes)]}, in the order given."""
+        fetch = []
+        for file_name, members in tars.items():
+            path = self.test_dir / file_name
+            with tarfile.open(path, "w") as tar:
+                for info, data in members:
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            fetch.append(f'{{ source = "{path.as_posix()}", sha256 = "{digest}" }}')
+        (self.test_dir / f"{name}.lua").write_text(
+            f'IDENTITY = "local.{name}@v1"\nFETCH = {{ {", ".join(fetch)} }}\n{verbs}\n',
+            encoding="utf-8",
+        )
+        return f"local.{name}@v1"
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_a_read_only_archive_root_leaves_the_stage_writable(self):
+        """stage/ is envy's directory; an archive's "./" entry, always 0555 in an .iso,
+        must not lock BUILD out of it."""
+        root, inner = tarfile.TarInfo("./"), tarfile.TarInfo("./f.txt")
+        root.type, root.mode = tarfile.DIRTYPE, 0o555
+        identity = self._write_tar_spec(
+            "stage_ro_root",
+            {"ro.tar": [(root, b""), (inner, b"f")]},
+            'BUILD = "echo built > built.txt"',
+        )
+        self.run_spec("stage_ro_root", identity)
+        self.assertTrue((self.get_pkg_path(identity) / "built.txt").exists())
+
     def test_declarative_strip_removes_top_level(self):
         """Spec with stage = {strip=1} removes top-level directory."""
         # Declarative stage with strip=1 to remove root/ prefix

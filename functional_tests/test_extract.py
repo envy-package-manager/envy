@@ -436,6 +436,29 @@ class EnvyExtractTests(unittest.TestCase):
             self.assertEqual(1, result.returncode, result.stderr)
             self.assertIn("cut.zip", result.stderr)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX modes")
+    def test_extract_leaves_the_destinations_mode_alone(self) -> None:
+        """An archive's "./" entry describes its own root, not the directory it lands in."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "rootro.tar"
+            with tarfile.open(archive, "w") as tar:
+                root = tarfile.TarInfo("./")
+                root.type, root.mode = tarfile.DIRTYPE, 0o555
+                tar.addfile(root)
+                info = tarfile.TarInfo("./f.txt")
+                info.size = 2
+                tar.addfile(info, io.BytesIO(b"f\n"))
+
+            dest = Path(tmpdir) / "dest"
+            dest.mkdir(mode=0o755)
+            before = dest.stat().st_mode
+            result = self._run_envy("extract", str(archive), cwd=str(dest))
+            after = dest.stat().st_mode
+            dest.chmod(0o755)  # so the temp dir can be removed either way
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(oct(before), oct(after))
+            self.assertEqual(b"f\n", (dest / "f.txt").read_bytes())
+
     def test_extract_to_current_directory(self) -> None:
         """Test extracting to current directory when destination is not specified."""
         archive = self._archives_dir / "test.tar.gz"
