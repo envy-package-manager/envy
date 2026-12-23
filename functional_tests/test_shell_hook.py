@@ -1479,6 +1479,55 @@ class TestFishHook(EnvyTestCase):
         self.assertIn("envy: entering", result.stderr)
         self.assertNotIn("\U0001f99d", result.stdout)
 
+    # --- the user's own prompt ---
+
+    def test_the_prompt_sees_the_last_commands_status(self) -> None:
+        project = self._make_envy_project("fish-status")
+        result = self._run_fish_hook_test(
+            "function fish_prompt; echo st=$status pipe=(string join , $pipestatus); end\n"
+            f'cd /tmp\nsource "{self._hook_path}"\nfish_prompt\n'
+            f'cd "{project}"\nfalse\nfish_prompt\nfalse | true\nfish_prompt\n'
+            "cd /tmp\nfalse\nfish_prompt\n"
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(
+            ["st=0 pipe=0", "\U0001f99d st=1 pipe=1", "\U0001f99d st=0 pipe=1,0", "st=1 pipe=1"],
+            result.stdout.splitlines(),
+        )
+
+    def test_a_prompt_defined_after_the_hook_survives_leaving(self) -> None:
+        """A terminal opens in a project, then config.fish loads starship: its prompt stays,
+        and has the icon once a later entry finds it there."""
+        project = self._make_envy_project("fish-later")
+        result = self._run_fish_hook_test(
+            f'cd "{project}"\nsource "{self._hook_path}"\n'
+            "function fish_prompt; echo NEW; end\n"
+            f'cd /tmp\nfish_prompt\ncd "{project}"\nfish_prompt\ncd /tmp\nfish_prompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(["NEW", "\U0001f99d NEW", "NEW"], result.stdout.splitlines())
+
+    def test_a_prompt_wrapping_the_hooks_neither_recurses_nor_doubles_the_icon(self) -> None:
+        """virtualenv's activate.fish copies fish_prompt, calls the copy from its own, and
+        puts the copy back on deactivate."""
+        project = self._make_envy_project("fish-venv")
+        (project / "sub").mkdir()
+        result = self._run_fish_hook_test(
+            "function fish_prompt; echo BASE; end\n"
+            f'source "{self._hook_path}"\ncd "{project}"\n'
+            "functions -c fish_prompt _old_fish_prompt\n"
+            "function fish_prompt; printf '(venv) '; _old_fish_prompt; end\n"
+            "cd sub\nfish_prompt\n"
+            "functions -e fish_prompt\nfunctions -c _old_fish_prompt fish_prompt\n"
+            "functions -e _old_fish_prompt\n"
+            f'fish_prompt\ncd "{project}"\nfish_prompt\ncd /tmp\nfish_prompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        lines = result.stdout.splitlines()
+        self.assertEqual("(venv) BASE", lines[0].replace("\U0001f99d ", ""))
+        self.assertEqual(1, lines[0].count("\U0001f99d"))
+        self.assertEqual(["\U0001f99d BASE", "\U0001f99d BASE", "BASE"], lines[1:])
+
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh not installed")
 class TestPowerShellHook(EnvyTestCase):
