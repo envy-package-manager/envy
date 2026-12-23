@@ -222,15 +222,21 @@ void run_vendor_phase(pkg *p, engine &eng) {
 
   auto const chosen{ [&] {
     std::error_code ec;
-    if (!fs::is_directory(dest, ec) || ec) { return kAbsent; }
+    auto const type{ fs::symlink_status(dest, ec).type() };
+    if (type == fs::file_type::not_found) { return kAbsent; }
+    if (type == fs::file_type::none) {
+      throw_runtime_error({ "vendor: cannot stat ", dest, ": ", ec.message() });
+    }
 
     // Hashed whole, with no selectors: whatever sits in the destination counts, which
     // is what makes a stray file a mismatch. The payload's own digest is the only thing
     // worth comparing against -- an edited copy and a moved-on package are both just
-    // "this is not what the package holds", and both want the same repair.
-    auto const digest{ tree_hash(dest, {}, 0, nullptr, &present).digest };
-    auto const current{ util_bytes_to_hex(digest.data(), digest.size()) };
-    if (current == pristine) { return kCurrent; }
+    // "this is not what the package holds", and both want the same repair. So does a file
+    // or a dangling link there, which has no tree to hash.
+    if (fs::is_directory(dest, ec)) {
+      auto const digest{ tree_hash(dest, {}, 0, nullptr, &present).digest };
+      if (util_bytes_to_hex(digest.data(), digest.size()) == pristine) { return kCurrent; }
+    }
     return destination->auto_sync ? kMismatch : kKept;
   }() };
   hash_ms = elapsed_ms(hash_start);
@@ -254,35 +260,48 @@ void run_vendor_phase(pkg *p, engine &eng) {
     auto const copy_start{ std::chrono::steady_clock::now() };
     auto const entries{ tree_list(p->pkg_path, filter) };
 
+    // The old tree is wiped, and the new one built, under one fixed name beside the
+    // destination, which a rename empties and a rename fills: whatever interrupts this
+    // leaves it absent or whole, never half a copy that reads as the project's own edit.
+    // The name is fixed so the next run clears what a killed one left; the install lock
+    // keeps two runs off it.
+    fs::path const staged{ [&] {
+      fs::path name{ std::string{ kUtilTempPrefix } };
+      return dest.parent_path() / (name += dest.filename());
+    }() };
+    scoped_path_cleanup const unfinished{ dry ? fs::path{} : staged };
+    auto const clear_staged{ [&] {
+      if (auto const ec{ tree_remove_insisting(staged) }) {
+        throw_runtime_error({ "vendor: cannot clear ", staged, ": ", ec.message() });
+      }
+    } };
+
     // Wipe rather than merge: a file the payload dropped must not survive, and
     // reconciling two trees is the same walk plus a way to get it wrong.
     if (!dry) {
       auto const wipe_start{ std::chrono::steady_clock::now() };
       thread_budget const budget{ plan->threads };
-      // The listed delete is the fast path and reports when it did not finish; the
-      // retrying whole-tree remove is the backstop, and is the whole story for an absent
-      // destination, where the drift check listed nothing.
-      //
-      // A destination that is itself a symlink goes straight to the backstop. The
-      // listing came from tree_hash, which followed the link, so every relpath in it
-      // names something under the *target*: deleting them would empty a directory the
-      // package does not own, where remove_all unlinks the link and leaves the target
-      // whole. That is also what makes the recreate below a real directory.
-      std::error_code link_ec;
-      bool const cleared{ !present.empty() && !fs::is_symlink(dest, link_ec) &&
-                          tree_remove_listed(dest, present, budget.threads()) };
-      if (!cleared) {
-        // Whatever the listed delete could not take, plus the symlink case it declined
-        // outright: tree_remove unlinks a link rather than following it, exactly as the
-        // retrying remove_all behind it would.
-        if (auto const ec{ tree_remove_insisting(dest) }) {
-          throw_runtime_error({ "vendor: cannot clear ", dest, ": ", ec.message() });
+      clear_staged();
+      if (kind == outcome::REVENDORED) {
+        platform::atomic_rename(dest, staged);
+        // The listed delete is the fast path and reports when it did not finish; the
+        // retrying whole-tree remove is the backstop.
+        //
+        // A destination that is itself a symlink goes straight to the backstop. The
+        // listing came from tree_hash, which followed the link, so every relpath in it
+        // names something under the *target*: deleting them would empty a directory the
+        // package does not own, where the backstop unlinks the link and leaves the
+        // target whole. A file, or an empty directory, listed nothing.
+        std::error_code link_ec;
+        if (present.empty() || fs::is_symlink(staged, link_ec) ||
+            !tree_remove_listed(staged, present, budget.threads())) {
+          clear_staged();
         }
       }
       std::error_code mk;
-      fs::create_directories(dest, mk);
+      fs::create_directories(staged, mk);
       if (mk) {
-        throw_runtime_error({ "vendor: cannot create ", dest, ": ", mk.message() });
+        throw_runtime_error({ "vendor: cannot create ", staged, ": ", mk.message() });
       }
       wipe_ms = elapsed_ms(wipe_start);
     }
@@ -300,7 +319,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
 
     if (!dry) {
       thread_budget const budget{ plan->threads };
-      copy_entries(p->pkg_path, dest, entries, budget.threads(), [&](std::uint64_t done) {
+      copy_entries(p->pkg_path, staged, entries, budget.threads(), [&](std::uint64_t done) {
         bar(p,
             label,
             100.0 * static_cast<double>(done) /
@@ -308,6 +327,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
             std::to_string(done) + "/" + std::to_string(total) + " files",
             false);
       });
+      platform::atomic_rename(staged, dest);
     }
 
     // The last word names the cause: a wipe-and-recopy over someone's edited tree is

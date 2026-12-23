@@ -437,9 +437,17 @@ A spec chooses what of its install directory is worth copying:
 VENDOR = { "include/**", "LICENSE", "!include/internal/**" }   -- absent = everything
 ```
 
-Every destination is resolved and checked—for duplicates and for nesting, where the outer
-package's wipe-and-recopy would erase the inner one—**before any file is written**, so a
-bad manifest fails with nothing half-copied.
+Every destination is resolved and checked—for duplicates, for nesting, where the outer
+package's wipe-and-recopy would erase the inner one, and for holding the bin dir, the
+manifest or `.git`—**before any file is written**, so a bad manifest fails with nothing
+half-copied. Names differing by case alone count as one on every host, as they are on
+macOS and Windows.
+
+**The swap.** The old copy moves to `.envy-tmp-<leaf>` beside the destination and is wiped
+there; the new one is built there and renamed into place. Interrupted anywhere, the
+destination is absent or whole—never half a copy the next run takes for an edit—and that
+run clears the leftover. The manifest's install lock, which `envy vendor` takes as `envy
+install` does, keeps two runs off the name.
 
 **The copy.** Directories first, on the calling thread, in the sorted order `tree_list`
 already guarantees; then every file and symlink across a pool sized like the hasher's
@@ -492,8 +500,8 @@ the destination is wiped and recopied. Reconciling two trees entry by entry is t
 walk plus a way to get it wrong.
 
 **Opting out of the repair.** `vendor = { auto_sync = false }` exempts an entry: a
-destination that no longer matches is reported as a warning and left exactly as it is.
-An absent destination is still copied -- there is nothing to preserve -- and a matching
+destination that no longer matches—a file or a dangling link there included—is reported as
+a warning and left exactly as it is. An absent destination is still copied -- there is nothing to preserve -- and a matching
 one is still quiet. This is for a project that edits its vendored copy on purpose and
 wants to be told when it has diverged, not corrected. `envy vendor --force` is how that
 project throws its edits away when it is done with them; the exemption is a manifest

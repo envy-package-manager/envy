@@ -21,6 +21,7 @@ from .env import EnvyTestCase
 
 
 POSIX_ONLY = unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+RUNNING_AS_ROOT = sys.platform != "win32" and os.geteuid() == 0
 
 # A cache-managed package whose INSTALL copies a payload tree the test built. FETCH is
 # required of every cache-managed spec, so it takes the cheapest local file there is.
@@ -796,6 +797,95 @@ class TestVendorAutoSyncExemption(VendorTestCase):
             self.install(self.manifest_path), "local.nanocobs@r3", "kept", "mismatch"
         )
         self.assertTrue((dest / "notes.md").exists())
+
+    def test_a_file_at_the_destination_is_kept(self):
+        """Not a directory is not absent: with auto_sync off, a file there is the user's."""
+        notes = self.project / "NOTES"
+        notes.write_text("precious\n", encoding="utf-8")
+        manifest = self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"),
+                       vendor='{ path = "NOTES", auto_sync = false }'))
+
+        run = self.install(manifest)
+        self.assertVendored(run, "local.nanocobs@r3", "kept", "mismatch")
+        self.assertEqual("precious\n", notes.read_text(encoding="utf-8"))
+        self.assertIn("NOTES no longer matches", run.stderr)
+
+        # --force is the way to say the file may go.
+        run = self.run_envy("vendor", "--all", "--force", "--manifest", manifest)
+        self.assertVendored(run, "local.nanocobs@r3", "redeployed", "mismatch")
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(notes))
+
+    @POSIX_ONLY
+    def test_a_dangling_link_at_the_destination_is_kept(self):
+        (self.project / "link").symlink_to("not-there-yet")
+        run = self.install(self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"),
+                       vendor='{ path = "link", auto_sync = false }')))
+        self.assertVendored(run, "local.nanocobs@r3", "kept", "mismatch")
+        self.assertEqual("not-there-yet", os.readlink(self.project / "link"))
+
+    # -- half a copy is never mistaken for an edit ----------------------------
+
+    def unreadable_payload_file(self) -> Path:
+        """One cached payload file nothing can read, so a copy fails partway through."""
+        [entry] = self.pkg_entries("local.nanocobs@r3")
+        victim = entry / "pkg" / "src" / "lib.c"
+        victim.chmod(0)
+        self.addCleanup(victim.chmod, 0o644)
+        return victim
+
+    @POSIX_ONLY
+    @unittest.skipIf(RUNNING_AS_ROOT, "root reads any file")
+    def test_a_copy_that_fails_partway_is_finished_by_the_next_run(self):
+        dest = self.exempt_install()
+        rmtree_retry(dest)
+        victim = self.unreadable_payload_file()
+        self.assertNotEqual(0, self.install(self.manifest_path).returncode)
+        victim.chmod(0o644)
+
+        run = self.install(self.manifest_path)
+        self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
+
+    @POSIX_ONLY
+    @unittest.skipIf(RUNNING_AS_ROOT, "root reads any file")
+    def test_a_forced_repair_that_fails_partway_is_finished_by_the_next_run(self):
+        dest = self.exempt_install()
+        (dest / "LICENSE").write_text("mine\n", encoding="utf-8")
+        victim = self.unreadable_payload_file()
+        run = self.run_envy("vendor", "--all", "--force", "--manifest", self.manifest_path)
+        self.assertNotEqual(0, run.returncode)
+        victim.chmod(0o644)
+
+        run = self.install(self.manifest_path)
+        self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
+
+    def test_a_killed_copy_is_finished_by_the_next_run(self):
+        """SIGKILL once the copy has begun: whatever is left, the next run leaves the whole
+        payload at the destination and nothing beside it."""
+        for i in range(1500):
+            self.write_payload(f"many/{i % 40}/f{i}.txt", f"{i}\n")
+        manifest = self.exempt_install().parents[1] / "envy.lua"
+        dest = self.project / "vendor" / "nanocobs"
+        rmtree_retry(dest)
+
+        proc = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), "install", "--manifest",
+             str(manifest)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            while not any((self.project / "vendor").iterdir()) and proc.poll() is None:
+                pass
+        finally:
+            proc.kill()
+            proc.wait()
+
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        want, got = self.tree_of(self.payload), self.tree_of(dest)
+        self.assertTrue(want == got, f"{len(got)} of {len(want)} files")
+        self.assertEqual(["nanocobs"], os.listdir(self.project / "vendor"))
 
     def test_deleted_file_is_not_restored(self):
         dest = self.exempt_install()
