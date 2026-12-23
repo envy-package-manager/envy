@@ -436,8 +436,12 @@ PACKAGES = {{
         result = self.run_package("local.build_dependency@v1", manifest)
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("multiple times", result.stderr.lower())
-        self.assertIn("different options", result.stderr.lower())
+        self.assertIn(
+            "query 'local.build_dependency@v1' is ambiguous: "
+            'local.build_dependency@v1{["mode"]="debug"}, '
+            'local.build_dependency@v1{["mode"]="release"}',
+            result.stderr,
+        )
 
     def test_package_duplicate_same_options_ok(self):
         """Duplicate identity with same options should succeed."""
@@ -468,7 +472,7 @@ PACKAGES = {{
         result = self.run_package("local.nonexistent@v1", manifest)
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no package matching", result.stderr.lower())
+        self.assertIn("not found in manifest", result.stderr.lower())
 
     def test_package_programmatic_package(self):
         """Error for programmatic packages (no cached artifacts)."""
@@ -863,7 +867,7 @@ PACKAGES = {{
         result = self.run_package("nonexistent", manifest)
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no package matching", result.stderr.lower())
+        self.assertIn("not found in manifest", result.stderr.lower())
         self.assertIn("nonexistent", result.stderr)
 
 

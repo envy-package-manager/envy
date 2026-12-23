@@ -166,7 +166,17 @@ bool install_project(cmd_install::cfg const &cfg,
   auto const platforms{ deploy_platforms(m.meta) };
   deploy_prepare_bin_dir(bin_dir, m.manifest_path, m.meta);
 
-  auto const targets{ engine_resolve_targets(m.packages, cfg.queries, "install") };
+  auto const host{ engine_resolve_targets(m.packages, cfg.queries, "install") };
+  auto const other{
+    [&] {  // their scripts live here too (a query names host packages only)
+      std::vector<pkg_cfg const *> v;
+      if (!cfg.queries.empty()) { return v; }
+      std::ranges::copy_if(m.packages, std::back_inserter(v), [&](auto const *t) {
+        return std::ranges::find(host, t) == host.end();
+      });
+      return v;
+    }()
+  };
 
   engine eng{ c, &m };
   eng.set_quiet_idle_outcomes(for_run);
@@ -184,23 +194,14 @@ bool install_project(cmd_install::cfg const &cfg,
                     prune);
   } };
 
-  if (cfg.sync_only || targets.empty()) {
-    if (!targets.empty()) { eng.resolve_graph(targets); }  // installs nothing
+  if (cfg.sync_only || m.packages.empty()) {
+    if (!m.packages.empty()) {  // installs nothing
+      eng.resolve_graph({ m.packages.begin(), m.packages.end() });
+    }
     if (check_runs) { check_commands(m, eng.collect_all_products()); }
     finalize(whole);
     return true;
   }
-
-  auto const host{ engine_filter_host_platform(targets) };
-  auto const other{
-    [&] {  // their scripts live here too (a query names host packages only)
-      std::vector<pkg_cfg const *> v;
-      std::ranges::copy_if(targets, std::back_inserter(v), [&](auto const *t) {
-        return std::ranges::find(host, t) == host.end();
-      });
-      return v;
-    }()
-  };
 
   eng.set_vendor_plan(m.resolve_vendor_plan());  // collisions fail before any copy
   eng.resolve_graph(host);

@@ -363,7 +363,9 @@ project_command::install_t command_install_of(sol::object const &obj,
   }
   std::vector<std::string> queries;
   for (auto &q : string_list_of(obj, what, "must be true or a list of package queries")) {
-    manifest_match_query(packages, q, what);  // a typo fails on every host
+    for (auto const on : kEnvyReleaseTargets) {  // a typo fails on every host
+      manifest_match_query(packages, q, what, on);
+    }
     if (std::ranges::find(queries, q) == queries.end()) {
       queries.push_back(std::move(q));
     }
@@ -986,16 +988,23 @@ std::unique_ptr<manifest> manifest::load(std::vector<unsigned char> const &conte
 
 pkg_cfg const *manifest_match_query(std::vector<pkg_cfg *> const &packages,
                                     std::string const &query,
-                                    std::string_view what) {
+                                    std::string_view what,
+                                    platform_target on) {
   // Distinct packages, not entries: envy.subproject can splice two declarations of one
   // key, which ensure_pkg treats as one package. Sorted so the message is reproducible.
   std::map<std::string, pkg_cfg const *> matches;
+  bool elsewhere{ false };
   for (auto const *pkg : packages) {
-    if (pkg_key const key{ *pkg }; key.matches(query)) {
+    if (pkg_key const key{ *pkg }; !key.matches(query)) {
+      continue;
+    } else if (util_platform_matches(pkg->platforms, on)) {
       matches.try_emplace(key.canonical(), pkg);
+    } else {
+      elsewhere = true;
     }
   }
   if (matches.empty()) {
+    if (elsewhere) { return nullptr; }
     throw_runtime_error({ what, ": query '", query, "' not found in manifest" });
   }
   // First-wins would pick whichever entry the manifest happened to list first; make the

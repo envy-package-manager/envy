@@ -1027,14 +1027,14 @@ class TestReexecAcrossCommands(_ReexecTestBase):
     def test_reexec_with_package(self) -> None:
         """Package command reaches package logic after re-exec.
 
-        The error 'no package matching' proves re-exec succeeded and
+        The error 'not found in manifest' proves re-exec succeeded and
         the child reached package resolution (past the reexec check).
         """
         self._setup_reexec_project("1.2.3")
         env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
         result = self._run_envy(["package", "nonexistent"], cwd=self._project, env=env)
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("no package matching", result.stderr)
+        self.assertIn("not found in manifest", result.stderr)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX exit code tests")
     def test_reexec_preserves_exit_code(self) -> None:

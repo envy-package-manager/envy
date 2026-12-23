@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sha256.h"
+#include "util.h"
 
 #include <array>
 #include <filesystem>
@@ -56,14 +57,9 @@ inline constexpr std::string_view kEnvyMinDirectiveVersion{ "0.2.0" };
 // against every mirror downstream of it.
 inline constexpr std::string_view kEnvyReleaseSumsFile{ "SHA256SUMS" };
 
-struct envy_release_target {
-  std::string_view os;
-  std::string_view arch;
-};
-
 // Every artifact published per envy release; see .github/workflows/release.yml. Ordered
 // for deterministic output when mirroring the whole set.
-inline constexpr std::array<envy_release_target, 6> kEnvyReleaseTargets{ {
+inline constexpr std::array<platform_target, 6> kEnvyReleaseTargets{ {
     { "darwin", "arm64" },
     { "darwin", "x86_64" },
     { "linux", "arm64" },

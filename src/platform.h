@@ -230,6 +230,7 @@ bool is_tty();
 platform_id native();
 std::string_view os_name();
 std::string_view arch_name();
+inline platform_target host() { return { os_name(), arch_name() }; }
 
 // Platform-correct executable suffix: ".exe" on Windows, "" otherwise.
 std::string_view exe_suffix();

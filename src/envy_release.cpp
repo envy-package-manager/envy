@@ -179,7 +179,7 @@ std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
   }
 
   auto const text{ envy_release_load_sums(dest, std::nullopt, op) };
-  if (std::ranges::none_of(kEnvyReleaseTargets, [&](envy_release_target const &t) {
+  if (std::ranges::none_of(kEnvyReleaseTargets, [&](platform_target const &t) {
         return envy_release_sums_lookup(text, envy_release_archive_name(t.os, t.arch))
             .has_value();
       })) {

@@ -1427,11 +1427,7 @@ std::vector<pkg_cfg const *> engine_filter_host_platform(
   std::vector<pkg_cfg const *> result;
   result.reserve(cfgs.size());
   for (auto const *cfg : cfgs) {
-    if (util_platform_matches(cfg->platforms,
-                              platform::os_name(),
-                              platform::arch_name())) {
-      result.push_back(cfg);
-    }
+    if (util_platform_matches(cfg->platforms, platform::host())) { result.push_back(cfg); }
   }
   return result;
 }
@@ -1440,14 +1436,16 @@ std::vector<pkg_cfg const *> engine_resolve_targets(
     std::vector<pkg_cfg *> const &packages,
     std::vector<std::string> const &queries,
     std::string const &cmd_name) {
-  if (queries.empty()) { return { packages.begin(), packages.end() }; }
+  if (queries.empty()) {
+    return engine_filter_host_platform({ packages.begin(), packages.end() });
+  }
 
   std::vector<pkg_cfg const *> targets;
   for (auto const &query : queries) {
-    pkg_cfg const *const target{ manifest_match_query(packages, query, cmd_name) };
-    if (!util_platform_matches(target->platforms,
-                               platform::os_name(),
-                               platform::arch_name())) {
+    pkg_cfg const *const target{
+      manifest_match_query(packages, query, cmd_name, platform::host())
+    };
+    if (!target) {
       throw_runtime_error(
           { cmd_name, ": '", query, "' is not available on this platform" });
     }

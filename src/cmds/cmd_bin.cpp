@@ -199,12 +199,11 @@ std::optional<install_scope> install_scope_of(project_command const &c,
              [&](std::vector<std::string> const &queries) -> std::optional<install_scope> {
                install_scope r;
                for (auto const &q : queries) {
-                 auto const *const target{
-                   manifest_match_query(m.packages, q, "COMMANDS[\"" + c.name + "\"]")
-                 };
-                 if (util_platform_matches(target->platforms,
-                                           platform::os_name(),
-                                           platform::arch_name())) {
+                 if (auto const *const target{
+                         manifest_match_query(m.packages,
+                                              q,
+                                              "COMMANDS[\"" + c.name + "\"]",
+                                              platform::host()) }) {
                    r.marker.queries.push_back(q);
                    r.targets.push_back(target);
                  }

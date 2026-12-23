@@ -2855,6 +2855,22 @@ TEST_CASE("COMMANDS: an install query matches on any platform, once, or fails at
                         "local.tool@v1, local.tool@v2"));
 }
 
+TEST_CASE("COMMANDS: an install query names one package per platform") {
+  auto const load{ [](char const *linux_entries) {
+    return load_super(std::string{ R"(PACKAGES = {
+      { spec = "local.tool@v1", source = "t.lua", platforms = { "darwin" } },
+      { spec = "local.tool@v2", source = "t.lua", platforms = { "windows" } },
+)" } + linux_entries + R"(}
+COMMANDS = { x = { install = { "tool" } } })");
+  } };
+  CHECK_NOTHROW(load(R"({ spec = "local.tool@v2", source = "t.lua", platforms = { "linux" } })"));
+  CHECK_THROWS_WITH(load(R"(
+      { spec = "local.tool@v2", source = "t.lua", platforms = { "linux" } },
+      { spec = "local.tool@v1", source = "t.lua", platforms = { "linux-arm64" } })"),
+                    doctest::Contains("COMMANDS[\"x\"].install: query 'tool' is "
+                                      "ambiguous: local.tool@v1, local.tool@v2"));
+}
+
 TEST_CASE("COMMANDS: argv and texts are what a run renders and scans") {
   auto const m{ load_super(R"(
     PACKAGES = {}

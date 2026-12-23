@@ -318,7 +318,7 @@ PACKAGES = {{
             str(manifest),
         )
         self.assertEqual(export.returncode, 1)
-        self.assertIn("no package matching", export.stderr.lower())
+        self.assertIn("not found in manifest", export.stderr.lower())
 
     def test_import_exported_package(self):
         """Export then import: verify package path is printed and usable."""

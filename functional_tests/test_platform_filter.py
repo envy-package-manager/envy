@@ -964,3 +964,67 @@ class TestPerPlatformEntries(PlatformFilterBase):
     # -- products -----------------------------------------------------------
 
     # -- queries ------------------------------------------------------------
+
+    def test_queries_name_the_host_entry(self):
+        self.cached("x", "EXPORTABLE = true", "f:write(tostring(options.v))")
+        out = self.test_dir / "out"
+        for opts in (("", ""), ('options = { v = "h" }', 'options = { v = "f" }')):
+            here = self.entry("x", ", ".join(filter(None, [opts[0], "vendor = true"])), HOST)
+            there = self.entry(
+                "x", ", ".join(filter(None, [opts[1], "vendor = true"])), FOREIGN
+            )
+            for entries in ((here, there), (there, here)):
+                m = self.manifest(*entries, before='VENDOR_ROOT = "vend"')
+                with self.subTest(entries=entries):
+                    self.ok(m, "install", "local.x")
+                    self.ok(m, "vendor", "local.x")
+                    self.ok(m, "export", "local.x", "-o", str(out))
+                    got = self.payload(self.ok(m, "package", "local.x"))
+                    self.assertEqual("h" if opts[0] else "nil", got)
+
+    def test_shell_depends_names_the_host_entry(self):
+        self.cached("x")
+        self.cached("y")
+        m = self.manifest(
+            self.entry("x", platforms=FOREIGN),
+            self.entry("x", platforms=HOST),
+            self.entry("y"),
+            before='DEFAULT_SHELL = { DEPENDS = { "local.x@v1" },\n'
+            "  SHELL = function() return envy.PLATFORM == 'windows' and"
+            " ENVY_SHELL.POWERSHELL or ENVY_SHELL.BASH end }",
+        )
+        self.ok(m, "install")
+
+    def test_a_command_installs_the_host_entry(self):
+        """Listed after another platform's entry, the host's was skipped without a word."""
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here"))
+        m = self.manifest(
+            self.entry("x", platforms=FOREIGN),
+            self.entry("x", 'setup = { "here" }', HOST),
+            before='COMMANDS = { go = { run = { "git", "--version" },'
+            ' install = { "local.x" } } }',
+        )
+        self.run_cmd("bin", m, ["go"])
+        self.assertEqual(["here"], self.done())
+
+    def test_a_command_may_install_per_platform_options(self):
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here"))
+        m = self.manifest(
+            self.entry("x", 'options = { v = "f" }', FOREIGN),
+            self.entry("x", 'options = { v = "h" }, setup = { "here" }', HOST),
+            before='COMMANDS = { go = { run = { "git", "--version" },'
+            ' install = { "local.x" } } }',
+        )
+        r = self.run_cmd("bin", m, ["go"])
+        self.assertEqual(["here"], self.done(), r.stderr)
+
+    def test_export_refuses_an_ambiguous_query(self):
+        self.cached("x", "EXPORTABLE = true")
+        m = self.manifest(
+            self.entry("x", 'options = { v = "1" }'), self.entry("x", 'options = { v = "2" }')
+        )
+        out = self.test_dir / "out"
+        r = self.run_cmd("export", m, ["local.x", "-o", str(out)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("is ambiguous", r.stderr)
+        self.assertEqual([], list(out.glob("*")) if out.exists() else [])

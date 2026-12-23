@@ -309,10 +309,20 @@ script_write util_write_script(std::filesystem::path const &path,
                                std::string content,
                                platform_id plat);
 
+// An OS and architecture envy runs on; kEnvyReleaseTargets lists them all.
+struct platform_target {
+  std::string_view os;
+  std::string_view arch;
+};
+
 // Empty constraints = match all. Checks target_os or "target_os-target_arch" membership.
 bool util_platform_matches(std::vector<std::string> const &constraints,
                            std::string_view target_os,
                            std::string_view target_arch);
+inline bool util_platform_matches(std::vector<std::string> const &constraints,
+                                  platform_target on) {
+  return util_platform_matches(constraints, on.os, on.arch);
+}
 
 // Sentinel platform constraint that matches nothing: what disjoint lists intersect to,
 // since an empty list reads as "all".

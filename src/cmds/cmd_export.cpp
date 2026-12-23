@@ -6,7 +6,6 @@
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_key.h"
-#include "platform.h"
 #include "reexec.h"
 #include "self_deploy.h"
 #include "tui.h"
@@ -44,35 +43,7 @@ void cmd_export::execute() {
                                       cfg_.project_dir,
                                       cmd_load::MUTATE) };
 
-  // Collect target packages: all if no queries, matched subset otherwise
-  auto const targets{ [&] {
-    std::vector<pkg_cfg const *> t;
-    if (cfg_.queries.empty()) {
-      for (auto const *pkg : m->packages) { t.push_back(pkg); }
-      t = engine_filter_host_platform(t);
-    } else {
-      for (auto const &query : cfg_.queries) {
-        bool found{ false };
-        for (auto const *pkg : m->packages) {
-          if (pkg_key const key{ *pkg }; key.matches(query)) {
-            if (!util_platform_matches(pkg->platforms,
-                                       platform::os_name(),
-                                       platform::arch_name())) {
-              throw_runtime_error(
-                  { "export: '", query, "' is not available on this platform" });
-            }
-            t.push_back(pkg);
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          throw_runtime_error({ "export: no package matching '", query, "'" });
-        }
-      }
-    }
-    return t;
-  }() };
+  auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "export") };
 
   if (targets.empty()) {
     tui::info("No packages to export on this platform");
