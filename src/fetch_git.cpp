@@ -317,10 +317,11 @@ class git_tree : unmovable {
     fetch_retrying(
         [&] {
           remote_ptr advertised{ origin() };
+          git_proxy_options const proxy{ libgit2_proxy_options(advertised.get()) };
           if (git_remote_connect(advertised.get(),
                                  GIT_DIRECTION_FETCH,
                                  &callbacks,
-                                 nullptr,
+                                 &proxy,
                                  nullptr)) {
             fail("connect to");
           }
@@ -371,6 +372,7 @@ class git_tree : unmovable {
       git_fetch_options o;
       git_fetch_options_init(&o, GIT_FETCH_OPTIONS_VERSION);
       o.callbacks = callbacks;
+      o.proxy_opts = libgit2_proxy_options(remote);
       o.depth = plan.depth;
       o.download_tags = GIT_REMOTE_DOWNLOAD_TAGS_NONE;  // the plan's refspecs name any
       return o;

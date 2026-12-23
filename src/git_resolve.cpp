@@ -153,11 +153,12 @@ std::string git_resolve_remote(std::string const &repo, std::string const &ref) 
 
   git_remote_callbacks callbacks;
   git_remote_init_callbacks(&callbacks, GIT_REMOTE_CALLBACKS_VERSION);
+  git_proxy_options const proxy{ libgit2_proxy_options(remote.get()) };
 
   if (git_remote_connect(remote.get(),
                          GIT_DIRECTION_FETCH,
                          &callbacks,
-                         nullptr,
+                         &proxy,
                          nullptr)) {
     throw git_last_error("git-resolve: cannot connect to '" + repo + "'");
   }
