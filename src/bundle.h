@@ -51,6 +51,13 @@ struct bundle {
   static pkg_cfg::bundle_source parse_inline(sol::table const &table,
                                              pkg_decl_origin const &origin);
 
+  // Where `table` says to get bundle `identity`: the one reader for a BUNDLES alias, an
+  // inline declaration and a pure bundle dependency.
+  static pkg_cfg::bundle_source parse_source(std::string identity,
+                                             sol::table const &table,
+                                             pkg_decl_origin const &origin,
+                                             std::string_view context);
+
   // Bundle → BUNDLE_ONLY package cfg, memoized by bundle identity. Every
   // referenced bundle becomes a package so it rides the ordinary scheduling,
   // progress-bar, and outcome-row machinery instead of a bundle-only copy of it;

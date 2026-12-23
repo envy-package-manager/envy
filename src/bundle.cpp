@@ -23,139 +23,10 @@ namespace envy {
 
 namespace {
 
-// Internal representation of a bundle declaration (not exposed in header)
-struct bundle_decl {
-  std::string identity;
-
-  struct remote_source {
-    std::string url;
-    std::string sha256;
-  };
-  using local_source = pkg_cfg::local_source;
-  using git_source = pkg_cfg::git_source;
-  struct custom_fetch_source {
-    std::vector<pkg_cfg *> dependencies;  // Parsed dependencies
-  };
-
-  using source_t =
-      std::variant<remote_source, local_source, git_source, custom_fetch_source>;
-  source_t source;
-};
-
-// Parse source table for custom fetch: { fetch = function, dependencies = {...} }
-bundle_decl::source_t parse_source_table_for_bundle(sol::table const &source_table,
-                                                    pkg_decl_origin const &origin) {
-  sol::object fetch_obj{ source_table["fetch"] };
-  if (!fetch_obj.valid() || !fetch_obj.is<sol::function>()) {
-    throw_runtime_error({ "Bundle source table requires 'fetch' function" });
-  }
-
-  bundle_decl::custom_fetch_source result;
-
-  sol::object deps_obj{ source_table["dependencies"] };
-  if (deps_obj.valid() && deps_obj.get_type() != sol::type::lua_nil) {
-    if (!deps_obj.is<sol::table>()) {
-      throw_runtime_error({ "Bundle source.dependencies must be array (table)" });
-    }
-    sol::table deps_table{ deps_obj.as<sol::table>() };
-    for (size_t i{ 1 }, n{ deps_table.size() }; i <= n; ++i) {
-      result.dependencies.push_back(
-          pkg_cfg::parse_fetch_dependency(deps_table[i], origin));
-    }
-  }
-
-  return result;
-}
-
 // Keys a bundle declaration reads, whether it came from a BUNDLES alias or from an
 // inline `bundle = {...}` table.
 constexpr std::string_view kBundleDeclKeys[]{ kEnvyBaseKey, "identity", "ref",
                                               "sha256",     "source",   "submodules" };
-
-bundle_decl parse_decl(sol::table const &table, pkg_decl_origin const &caller_origin) {
-  sol_util_reject_unknown_keys(table, kBundleDeclKeys, "Bundle declaration");
-
-  bundle_decl decl;
-
-  // A subproject's BUNDLES entry carries its own anchor; every other one
-  // resolves against whatever declared it.
-  pkg_decl_origin const origin{ [&] {
-    auto tag{ sol_util_get_optional<std::string>(table, kEnvyBaseKey, "Bundle") };
-    return tag ? pkg_decl_origin{ caller_origin.declaring_file, std::move(*tag) }
-               : caller_origin;
-  }() };
-
-  // Required: identity
-  auto identity_opt{ sol_util_get_optional<std::string>(table, "identity", "Bundle") };
-  if (!identity_opt.has_value() || identity_opt->empty()) {
-    throw_runtime_error({ "Bundle declaration missing required 'identity' field" });
-  }
-  decl.identity = std::move(*identity_opt);
-
-  // Required: source (string or table)
-  sol::object source_obj{ table["source"] };
-  if (!source_obj.valid() || source_obj.get_type() == sol::type::lua_nil) {
-    throw_runtime_error({ "Bundle declaration missing required 'source' field" });
-  }
-
-  // Handle source as table (custom fetch with dependencies)
-  if (source_obj.is<sol::table>()) {
-    if (pkg_cfg_parse_submodules(table, "Bundle")) {
-      throw_runtime_error({ "Bundle: submodules requires a git source" });
-    }
-    decl.source = parse_source_table_for_bundle(source_obj.as<sol::table>(), origin);
-    return decl;
-  }
-
-  // Handle source as string (URL/path)
-  if (!source_obj.is<std::string>()) {
-    throw_runtime_error({ "Bundle 'source' must be string (URL/path) or table" });
-  }
-
-  std::string const source_uri{ source_obj.as<std::string>() };
-  if (source_uri.empty()) {
-    throw_runtime_error({ "Bundle 'source' string cannot be empty" });
-  }
-
-  auto const info{ uri_classify(source_uri) };
-
-  if (auto git{ pkg_cfg_parse_git_source(table, info, "Bundle") }) {
-    decl.source = std::move(*git);
-  } else if (info.scheme == uri_scheme::LOCAL_FILE_RELATIVE ||
-             info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
-    decl.source = bundle_local_source(info, origin);
-  } else {
-    auto sha256_opt{ sol_util_get_sha256(table, "Bundle") };
-    decl.source = bundle_decl::remote_source{ .url = info.canonical,
-                                              .sha256 = sha256_opt.value_or("") };
-  }
-
-  return decl;
-}
-
-// Convert internal bundle_decl to public pkg_cfg::bundle_source
-pkg_cfg::bundle_source decl_to_source(bundle_decl const &decl) {
-  return envy::visit(
-      match{
-          [&](bundle_decl::remote_source const &s) -> pkg_cfg::bundle_source {
-            return { .bundle_identity = decl.identity,
-                     .fetch_source =
-                         pkg_cfg::remote_source{ .url = s.url, .sha256 = s.sha256 } };
-          },
-          [&](bundle_decl::local_source const &s) -> pkg_cfg::bundle_source {
-            return { .bundle_identity = decl.identity, .fetch_source = s };
-          },
-          [&](bundle_decl::git_source const &s) -> pkg_cfg::bundle_source {
-            return { .bundle_identity = decl.identity, .fetch_source = s };
-          },
-          [&](bundle_decl::custom_fetch_source const &s) -> pkg_cfg::bundle_source {
-            return { .bundle_identity = decl.identity,
-                     .fetch_source =
-                         pkg_cfg::custom_fetch_source{ .dependencies = s.dependencies } };
-          },
-      },
-      decl.source);
-}
 
 }  // namespace
 
@@ -333,8 +204,7 @@ std::unordered_map<std::string, pkg_cfg::bundle_source> bundle::parse_aliases(
       throw_runtime_error({ "BUNDLES['", alias, "'] must be a table" });
     }
 
-    bundle_decl decl{ parse_decl(value.as<sol::table>(), origin) };
-    result.emplace(std::move(alias), decl_to_source(decl));
+    result.emplace(std::move(alias), parse_inline(value.as<sol::table>(), origin));
   }
 
   return result;
@@ -342,8 +212,80 @@ std::unordered_map<std::string, pkg_cfg::bundle_source> bundle::parse_aliases(
 
 pkg_cfg::bundle_source bundle::parse_inline(sol::table const &table,
                                             pkg_decl_origin const &origin) {
-  bundle_decl decl{ parse_decl(table, origin) };
-  return decl_to_source(decl);
+  sol_util_reject_unknown_keys(table, kBundleDeclKeys, "Bundle declaration");
+
+  auto identity{ sol_util_get_optional<std::string>(table, "identity", "Bundle") };
+  if (!identity || identity->empty()) {
+    throw_runtime_error({ "Bundle declaration missing required 'identity' field" });
+  }
+
+  // A subproject's BUNDLES entry carries its own anchor; every other one
+  // resolves against whatever declared it.
+  auto tag{ sol_util_get_optional<std::string>(table, kEnvyBaseKey, "Bundle") };
+  return parse_source(std::move(*identity),
+                      table,
+                      tag ? pkg_decl_origin{ origin.declaring_file, std::move(*tag) }
+                          : origin,
+                      "Bundle");
+}
+
+pkg_cfg::bundle_source bundle::parse_source(std::string identity,
+                                            sol::table const &table,
+                                            pkg_decl_origin const &origin,
+                                            std::string_view context) {
+  sol::object const source{ table["source"] };
+
+  if (source.is<sol::table>()) {  // custom fetch, with optional dependencies
+    pkg_cfg_reject_source_fields(table, context);
+    sol::table const fetch_table{ source.as<sol::table>() };
+    if (!fetch_table["fetch"].is<sol::function>()) {
+      throw_runtime_error({ "Bundle source table requires 'fetch' function" });
+    }
+    return { .bundle_identity = std::move(identity),
+             .fetch_source = pkg_cfg::custom_fetch_source{
+                 .dependencies =
+                     pkg_cfg::parse_fetch_dependencies(fetch_table, origin) } };
+  }
+
+  if (!source.valid() || source.get_type() == sol::type::lua_nil) {
+    throw_runtime_error({ context, " missing required 'source' field" });
+  }
+  if (!source.is<std::string>()) {
+    throw_runtime_error({ context, " 'source' must be string (URL/path) or table" });
+  }
+  std::string const uri{ source.as<std::string>() };
+  if (uri.empty()) {
+    throw_runtime_error({ context, " 'source' string cannot be empty" });
+  }
+
+  auto const info{ uri_classify(uri) };
+  if (auto git{ pkg_cfg_parse_git_source(table, info, context) }) {
+    return { .bundle_identity = std::move(identity), .fetch_source = std::move(*git) };
+  }
+
+  auto sha256{ sol_util_get_sha256(table, context) };
+  if (info.scheme != uri_scheme::LOCAL_FILE_RELATIVE &&
+      info.scheme != uri_scheme::LOCAL_FILE_ABSOLUTE) {
+    return { .bundle_identity = std::move(identity),
+             .fetch_source = pkg_cfg::remote_source{ .url = info.canonical,
+                                                     .sha256 = sha256.value_or("") } };
+  }
+
+  auto local{ bundle_local_source(info, origin) };
+  if (!sha256) {
+    return { .bundle_identity = std::move(identity), .fetch_source = std::move(local) };
+  }
+  if (std::filesystem::is_directory(local.file_path)) {
+    throw_runtime_error({ context,
+                          ": '",
+                          local.file_path,
+                          "' is a directory; sha256 pins an archive" });
+  }
+  // As a spec's pinned path: fetched into the cache and verified, keyed on the digest.
+  return { .bundle_identity = std::move(identity),
+           .fetch_source =
+               pkg_cfg::remote_source{ .url = "file://" + local.file_path.string(),
+                                       .sha256 = std::move(*sha256) } };
 }
 
 pkg_cfg *bundle::ensure_pkg_cfg(pkg_cfg::bundle_source const &src,

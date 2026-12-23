@@ -305,6 +305,10 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
                                                             uri_info const &info,
                                                             std::string_view context);
 
+// Throw if `table` carries a field only a source string reads: beside a fetch function, or
+// no source at all, it would select or verify nothing and say so to nobody.
+void pkg_cfg_reject_source_fields(sol::table const &table, std::string_view context);
+
 // An entry's `options`, serialized; "{}" when absent. Anything but a table throws.
 std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context);
 

@@ -1418,3 +1418,27 @@ TEST_CASE("serialize_option_table refuses a number Lua cannot read back") {
   }
 }
 
+TEST_CASE("sha256 or ref beside a source that never reads it is an error") {
+  sol::state lua;
+  auto const parse{ [&](char const *script, envy::pkg_entry_shape shape) {
+    return envy::pkg_cfg::parse(lua_eval(script, lua), fs::current_path(), shape);
+  } };
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = 'git://example.com/r.git', "
+            "ref = 'main', sha256 = 'nonsense' }",
+            envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("sha256"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = { fetch = function() end }, "
+            "sha256 = 'nonsense' }",
+            envy::pkg_entry_shape::DEPENDENCY),
+      doctest::Contains("sha256"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = { fetch = function() end }, "
+            "ref = 'main' }",
+            envy::pkg_entry_shape::DEPENDENCY),
+      doctest::Contains("ref requires a git source"),
+      std::runtime_error);
+}

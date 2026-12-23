@@ -852,59 +852,10 @@ std::optional<pkg_cfg::bundle_source> try_parse_pure_bundle_dep(
           "'" });
   }
 
-  // Parse source: string (URL/path) or table { fetch = function, dependencies = {} }
-  if (source_obj.is<sol::table>()) {  // Table: custom fetch with optional dependencies
-    if (pkg_cfg_parse_submodules(table, "Bundle dependency")) {
-      throw_runtime_error({ "Bundle dependency: submodules requires a git source" });
-    }
-    sol::table source_table{ source_obj.as<sol::table>() };
-    sol::object fetch_obj{ source_table["fetch"] };
-    if (!fetch_obj.valid() || !fetch_obj.is<sol::function>()) {
-      throw_runtime_error({ "Bundle source table requires 'fetch' function" });
-    }
-
-    pkg_cfg::custom_fetch_source custom;
-
-    sol::object deps_obj{ source_table["dependencies"] };
-    if (deps_obj.valid() && deps_obj.get_type() != sol::type::lua_nil) {
-      if (!deps_obj.is<sol::table>()) {
-        throw_runtime_error({ "Bundle source.dependencies must be array (table)" });
-      }
-      sol::table deps_table{ deps_obj.as<sol::table>() };
-      for (size_t i{ 1 }, n{ deps_table.size() }; i <= n; ++i) {
-        custom.dependencies.push_back(
-            pkg_cfg::parse_fetch_dependency(deps_table[i], origin));
-      }
-    }
-
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = std::move(custom) };
-  }
-
-  if (!source_obj.is<std::string>()) {
-    throw_runtime_error(
-        { "Pure bundle dependency 'source' field must be string or table" });
-  }
-  std::string const source_uri{ source_obj.as<std::string>() };
-  auto const info{ uri_classify(source_uri) };
-
-  if (auto git{ pkg_cfg_parse_git_source(table, info, "Bundle dependency") }) {
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = std::move(*git) };
-  }
-
-  if (info.scheme == uri_scheme::LOCAL_FILE_RELATIVE ||
-      info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = bundle_local_source(info, origin) };
-  }
-
-  // Remote source
-  auto sha256_opt{ sol_util_get_sha256(table, "Bundle dependency") };
-  return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                 .fetch_source = pkg_cfg::remote_source{
-                                     .url = info.canonical,
-                                     .sha256 = sha256_opt.value_or("") } };
+  return bundle::parse_source(std::move(bundle_identity),
+                              table,
+                              origin,
+                              "Bundle dependency");
 }
 
 // Parse a dependency entry that has a bundle field (spec-from-bundle)

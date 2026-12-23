@@ -4,6 +4,7 @@ Tests bundle fetching from local directories, identity verification,
 SPECS->IDENTITY validation, and spec-from-bundle resolution.
 """
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -938,6 +939,55 @@ PACKAGES = {{
         second = test_config.run(cmd, cwd=self.project_root, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, f"stderr: {second.stderr}")
         self.assertIn("[test.simple-bundle@v1] cache hit", second.stderr)
+
+
+class TestLocalBundleSha256(EnvyTestCase):
+    """A digest beside a local archive is checked, never quietly ignored."""
+
+    def setUp(self):
+        super().setUp()
+        source = self.make_temp_dir("bundle")
+        create_simple_bundle(source)
+        self.archive = self.work / "b.tar.gz"
+        with tarfile.open(self.archive, "w:gz") as tar:
+            for path in sorted(source.rglob("*")):
+                tar.add(path, arcname=path.relative_to(source).as_posix(), recursive=False)
+        self.directory = source
+        self.good = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+
+    def manifests(self, source: str, sha256: str) -> list[str]:
+        """The three places a bundle's source is written, as manifest bodies."""
+        fields = f'source = "{source}", sha256 = "{sha256}"'
+        dependent = self.write_spec(
+            "top.lua",
+            'IDENTITY = "local.top@v1"\nDEPENDENCIES = {\n'
+            f'  {{ bundle = "test.simple-bundle@v1", {fields} }} }}\n'
+            "FETCH = function() end\nINSTALL = function() end\n",
+        )
+        decl = f'{{ identity = "test.simple-bundle@v1", {fields} }}'
+        return [
+            f"BUNDLES = {{ b = {decl} }}\n"
+            'PACKAGES = { { spec = "test.spec_a@v1", bundle = "b" } }\n',
+            f'PACKAGES = {{ {{ spec = "test.spec_a@v1", bundle = {decl} }} }}\n',
+            f'PACKAGES = {{ {{ spec = "local.top@v1", source = "{dependent.name}" }} }}\n',
+        ]
+
+    def test_a_wrong_digest_fails_and_the_right_one_installs(self):
+        for spelling in ("b.tar.gz", self.archive.as_uri()):
+            for sha256, code in (("0" * 64, 1), (self.good, 0)):
+                for i, body in enumerate(self.manifests(spelling, sha256)):
+                    with self.subTest(spelling=spelling, code=code, form=i):
+                        run = self.install(self.write_manifest(body))
+                        self.assertEqual(code, run.returncode, run.stderr)
+                        if code:
+                            self.assertIn("SHA256 mismatch", run.stderr)
+
+    def test_a_directory_cannot_be_pinned(self):
+        for i, body in enumerate(self.manifests(self.lua_path(self.directory), self.good)):
+            with self.subTest(form=i):
+                run = self.install(self.write_manifest(body))
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn("is a directory; sha256 pins an archive", run.stderr)
 
 
 if __name__ == "__main__":

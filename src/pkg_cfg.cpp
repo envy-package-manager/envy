@@ -415,9 +415,8 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
     source = pkg_cfg::weak_ref{};
   }
 
-  // A source string read `submodules` already; beside anything else it would do nothing.
-  if (!source_obj.is<std::string>() && pkg_cfg_parse_submodules(table, rules.context)) {
-    throw_runtime_error({ rules.context, ": submodules requires a git source" });
+  if (!source_obj.is<std::string>()) {
+    pkg_cfg_reject_source_fields(table, rules.context);
   }
 
   std::string serialized_options{ pkg_cfg_parse_options(table, "Spec") };
@@ -706,9 +705,26 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
   if (!ref || ref->empty()) {
     throw_runtime_error({ context, " with git source requires 'ref' field" });
   }
+  if (has_value(table, "sha256")) {
+    throw_runtime_error(
+        { context, ": sha256 cannot verify a git source; pin a commit with 'ref'" });
+  }
   return pkg_cfg::git_source{ .url = info.canonical,
                               .ref = std::move(*ref),
                               .submodules = std::move(submodules) };
+}
+
+void pkg_cfg_reject_source_fields(sol::table const &table, std::string_view context) {
+  if (pkg_cfg_parse_submodules(table, context)) {
+    throw_runtime_error({ context, ": submodules requires a git source" });
+  }
+  if (has_value(table, "ref")) {
+    throw_runtime_error({ context, ": ref requires a git source" });
+  }
+  if (has_value(table, "sha256")) {
+    throw_runtime_error(
+        { context, ": sha256 verifies one downloaded file; this 'source' is not one" });
+  }
 }
 
 std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context) {
