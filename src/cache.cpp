@@ -393,7 +393,7 @@ envy::cache::ensure_result ensure_entry(
   }
 
   ENVY_TRACE(cache_miss, std::string(pkg_identity), .cache_key = std::string(cache_key));
-  std::filesystem::create_directories(entry_dir);  // under the lock: its last holder may purge
+  std::filesystem::create_directories(entry_dir);  // not sooner: a holder may purge it
   // What an earlier attempt left would ride into this payload, or describe it (a vendor
   // digest): clear it or stop. A package's fetch/ stays, for FETCH to pick from.
   std::vector<std::filesystem::directory_entry> const leftovers{
