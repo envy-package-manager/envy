@@ -179,15 +179,14 @@ void product_util_check_payload(pkg *p,
 
 // Where `program` runs from, UTF-8 in and out: absolute as is; relative anchored at
 // `root`, the project root, where SETUP runs; bare, searched on `path_list` with relative
-// entries anchored at `base` (where it will run), past `bin_dir` when it names one of
-// `owners` -- whose own deployed wrappers would only run envy again. nullopt: a bare name
-// found nowhere.
+// entries anchored at `base` (where it will run) -- past every bin-dir script envy wrote,
+// in any project, when it names one of `owners`: such a script would only run envy again.
+// nullopt: a bare name found nowhere.
 std::optional<std::string> product_util_find_program(
     std::string const &program,
     std::initializer_list<std::string_view> owners,
     std::filesystem::path const &root,
     std::string const &path_list,
-    std::filesystem::path const &base,
-    std::filesystem::path const *bin_dir);
+    std::filesystem::path const &base);
 
 }  // namespace envy

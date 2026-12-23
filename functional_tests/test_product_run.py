@@ -177,7 +177,8 @@ class _ProductRunBase(EnvyTestCase):
              cwd: Path | None = None, **kw) -> subprocess.CompletedProcess:
         return test_config.run(
             [str(a) for a in argv], env=env if env is not None else self.env,
-            cwd=cwd or self.tree, capture_output=True, text=True, timeout=90, **kw,
+            cwd=cwd or self.tree, capture_output=True, text=True,
+            timeout=kw.pop("timeout", 90), **kw,
         )
 
     def tool(self, proj: Path, *args, env: dict[str, str] | None = None,
@@ -466,6 +467,30 @@ class TestWrapperAppliesEnv(_ProductRunBase):
         seen = self.tool(a, env=env)
         self.assertEqual("REAL", seen["marker"])
         self.assertEqual("um", seen["env"].get("UM_VAR"))
+
+    def host_tool_project(self, name: str, product: str = "tool") -> Path:
+        """A project whose `product` is the host's `tool`."""
+        spec = self.user_spec(f"local.{name}@r1", f'{{ {product} = "tool" }}')
+        return self.project(name, {"um.lua": spec},
+                            [f'{{ spec = "local.{name}@r1", source = "um.lua" }}'])
+
+    def test_two_projects_naming_one_host_tool_reach_it(self) -> None:
+        """Each skips the other's wrapper as its own: past one of them only, they would
+        exec each other forever."""
+        real = self.payload("REAL")
+        a, b = self.host_tool_project("a"), self.host_tool_project("b")
+        path = os.pathsep.join(map(str, (a / "tools", b / "tools", real)))
+        env = dict(self.env, PATH=path + os.pathsep + self.env.get("PATH", ""))
+        for proj in (a, b):
+            with self.subTest(proj=proj.name):
+                self.assertEqual("REAL", self.tool(proj, env=env, timeout=20)["marker"])
+
+    def test_a_product_naming_its_tool_in_another_case_reaches_it(self) -> None:
+        """macOS's file system finds bin/Tool for `tool`."""
+        real = self.payload("REAL")
+        a = self.host_tool_project("a", product="Tool")
+        env = dict(self.env, PATH=str(real) + os.pathsep + self.env.get("PATH", ""))
+        self.assertEqual("REAL", self.tool(a, name="Tool", env=env, timeout=20)["marker"])
 
 
 class TestCallerAlreadyActivated(_ProductRunBase):

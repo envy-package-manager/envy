@@ -447,7 +447,6 @@ struct project_fixture : fixture {
                             .state_root = root,
                             .held = nullptr,
                             .project = [this](std::string const &n) { return owner(n); },
-                            .project_bin = {},
                             .project_command = "t" });
   }
 };

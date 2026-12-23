@@ -1,5 +1,6 @@
 #include "product_util.h"
 
+#include "bootstrap.h"
 #include "engine.h"  // pkg_type
 #include "lua_envy.h"
 #include "pkg.h"
@@ -318,8 +319,8 @@ struct argv_builder {
   }
 };
 
-// Whether `program` names `supplier`'s own bin-dir file, which runs the product again:
-// on Windows its shim answers to 'python' and 'python.exe' alike, in any case.
+// Whether `program` names `supplier`'s own bin-dir file, which runs the product again: in
+// any case, as APFS and NTFS look names up; a Windows shim answers to 'python.exe' too.
 bool names_own_file(std::string_view program, std::string_view supplier) {
 #ifdef _WIN32
   constexpr std::string_view kExe{ ".exe" };
@@ -327,10 +328,8 @@ bool names_own_file(std::string_view program, std::string_view supplier) {
       util_iequals_ascii(program.substr(supplier.size()), kExe)) {
     program.remove_suffix(kExe.size());
   }
-  return util_iequals_ascii(program, supplier);
-#else
-  return program == supplier;
 #endif
+  return util_iequals_ascii(program, supplier);
 }
 
 }  // namespace
@@ -755,35 +754,21 @@ std::optional<std::string> product_util_find_program(
     std::initializer_list<std::string_view> owners,
     std::filesystem::path const &root,
     std::string const &path_list,
-    std::filesystem::path const &base,
-    std::filesystem::path const *bin_dir) {
+    std::filesystem::path const &base) {
   if (std::filesystem::path const named{ util_path_from_utf8(program) };
       named.has_parent_path()) {
     return named.is_absolute() ? program : util_path_to_utf8(root / named);
   }
-#ifdef _WIN32
-  constexpr char kSep{ ';' };
-#else
-  constexpr char kSep{ ':' };
-#endif
-  // shell_find_executable reads native strings; empty entries (the cwd) stay skipped.
-  std::string anchored;
-  for (std::size_t at{ 0 }; at <= path_list.size();) {
-    std::size_t const end{ std::min(path_list.find(kSep, at), path_list.size()) };
-    std::string_view const entry{ std::string_view{ path_list }.substr(at, end - at) };
-    if (!entry.empty()) {
-      auto const dir{ util_path_from_utf8(entry) };
-      anchored += (dir.is_absolute() ? dir : base / dir).string();
-    }
-    anchored += kSep;
-    at = end + 1;
-  }
-  bool const own{ bin_dir && std::ranges::any_of(owners, [&](std::string_view o) {
-                    return names_own_file(program, o);
-                  }) };
-  auto const found{ shell_find_executable(util_path_from_utf8(program).string(),
-                                          anchored,
-                                          own ? bin_dir : nullptr) };
+  bool const own{ std::ranges::any_of(owners, [&](std::string_view o) {
+    return names_own_file(program, o);
+  }) };
+  // Any project's: two that each skipped only their own would run each other forever.
+  auto const skip{ [own](std::filesystem::path const &found) {
+    return own && bootstrap_is_envy_managed(found);
+  } };
+  auto const found{
+    shell_find_executable(util_path_from_utf8(program).string(), path_list, base, skip)
+  };
   return found ? std::optional{ util_path_to_utf8(*found) } : std::nullopt;
 }
 

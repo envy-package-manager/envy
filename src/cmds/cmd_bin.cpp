@@ -58,7 +58,6 @@ namespace {
 
 // The phase whose PATH found this project's script (kEnvPhase, from pkg_env_for_phase).
 struct calling_phase {
-  std::filesystem::path bin;
   std::filesystem::path manifest;
   std::string pkg;
   pkg_phase phase;
@@ -92,8 +91,7 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
   for (auto const &r : at.get("roots").get<picojson::array>()) {
     roots.push_back(r.to_str());
   }
-  return calling_phase{ .bin = bin,
-                        .manifest = util_path_from_utf8(text("manifest")),
+  return calling_phase{ .manifest = util_path_from_utf8(text("manifest")),
                         .pkg = text("pkg"),
                         .phase = *phase,
                         .root = util_path_from_utf8(text("root")),
@@ -136,7 +134,7 @@ tool_plan plan_phase_tool(engine &eng,
                             "': it runs its dependencies' products, and its own once "
                             "installed" });
     }
-    auto found{ product_util_find_program(name, { name }, at.root, path, cwd, &at.bin) };
+    auto found{ product_util_find_program(name, { name }, at.root, path, cwd) };
     return std::vector<std::string>{ found ? std::move(*found) : name };
   }() };
   if (!util_path_from_utf8(argv.front()).has_parent_path()) {  // bare: this script again
@@ -303,7 +301,6 @@ tool_plan plan_command(engine &eng,
           .state_root = anchor.root,
           .held = nullptr,
           .project = owner,
-          .project_bin = envy_meta_bin_dir(anchor.root, m.meta),
           .project_command = c.name }) };
     auto command{
       shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands", to)
@@ -321,7 +318,6 @@ tool_plan plan_command(engine &eng,
                                        { program, c.name },
                                        what,
                                        anchor,
-                                       m.meta,
                                        env_get(to, "PATH"));
     argv.insert(argv.end(), args.begin(), args.end());
   }

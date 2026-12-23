@@ -12,7 +12,6 @@
 namespace envy {
 
 class engine;
-struct envy_meta;
 struct manifest;
 struct pkg;
 
@@ -29,7 +28,6 @@ std::string product_run_program(std::string const &value,
                                 std::initializer_list<std::string_view> owners,
                                 std::string_view what,
                                 activation_anchor const &anchor,
-                                envy_meta const &meta,
                                 std::string const *path_list);
 
 // Appended to "no package on this host provides 'name'" when COMMANDS runs `name`: a

@@ -460,14 +460,12 @@ std::vector<std::string> phase_argv(pkg *consumer,
                                  .held = held },
                                &program) };
   // Resolve as `envy bin` does: past aliases, builtins and the product's own wrapper.
-  std::filesystem::path const bin{ product_bin_dir(consumer) };
   if (auto found{ product_util_find_program(
           argv.front(),
           { program },
           consumer->eng ? consumer->eng->project_root() : std::filesystem::path{},
           path(),
-          cwd,
-          bin.empty() ? nullptr : &bin) }) {
+          cwd) }) {
     argv.front() = std::move(*found);
   }
   return argv;
@@ -481,13 +479,11 @@ std::vector<std::string> project_argv(pkg *provider,
   std::string program;
   auto argv{ product_util_run_argv(provider, name, cfg.state_root, &program) };
   std::string const *const path{ env_get(cfg.env, "PATH") };
-  if (auto found{ product_util_find_program(
-          argv.front(),
-          { program, cfg.project_command },
-          cfg.state_root,
-          path ? *path : std::string{},
-          cfg.cwd,
-          cfg.project_bin.empty() ? nullptr : &cfg.project_bin) }) {
+  if (auto found{ product_util_find_program(argv.front(),
+                                            { program, cfg.project_command },
+                                            cfg.state_root,
+                                            path ? *path : std::string{},
+                                            cfg.cwd) }) {
     argv.front() = std::move(*found);
   }
   return argv;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "util.h"
+
 #include "sol/forward.hpp"
 
 #include <filesystem>
@@ -140,12 +142,13 @@ void shell_init();
 shell_env_t shell_getenv();
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg);
 
-// `name` searched along `path_list` (PATHEXT applied on Windows), skipping empty entries
-// -- the cwd -- and any directory equivalent to `skip_dir`.
+// `name` searched along `path_list` (PATHEXT applied on Windows), relative entries under
+// `base`, skipping empty entries -- the cwd -- and files `skip` turns down.
 std::optional<std::filesystem::path> shell_find_executable(
     std::string_view name,
     std::string_view path_list,
-    std::filesystem::path const *skip_dir = nullptr);
+    std::filesystem::path const &base = {},
+    function_ref<bool(std::filesystem::path const &)> skip = {});
 
 // Become argv[0] (PATH-searched unless a path) with this env and stdio: POSIX execs;
 // Windows runs it (.bat/.cmd via cmd.exe), leaves Ctrl-C to it, returns its exit code.

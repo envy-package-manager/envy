@@ -18,7 +18,8 @@ namespace envy {
 std::optional<std::filesystem::path> shell_find_executable(
     std::string_view name,
     std::string_view path_list,
-    std::filesystem::path const *skip_dir) {
+    std::filesystem::path const &base,
+    function_ref<bool(std::filesystem::path const &)> skip) {
 #ifdef _WIN32
   constexpr char kSep{ ';' };
   std::vector<std::string> const names{ [&] {
@@ -76,12 +77,11 @@ std::optional<std::filesystem::path> shell_find_executable(
     }
 #endif
     if (entry.empty()) { continue; }  // the cwd: a hijack nobody opted into
-    std::filesystem::path const dir{ dir_of(entry) };
-    if (std::error_code ec; skip_dir && std::filesystem::equivalent(dir, *skip_dir, ec)) {
-      continue;
-    }
+    std::filesystem::path const dir{ base / dir_of(entry) };
     for (auto const &n : names) {
-      if (auto candidate{ dir / n }; runnable(candidate)) { return candidate; }
+      if (auto candidate{ dir / n }; runnable(candidate) && !(skip && skip(candidate))) {
+        return candidate;
+      }
     }
   }
   return std::nullopt;

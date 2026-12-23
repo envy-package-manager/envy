@@ -82,8 +82,9 @@ PRODUCTS = {
   its cache root can move. A consumer that bakes a command's output into its own payload
   is keyed by every provider it reaches (see Cache key).
 - The program: absolute as is; bare is searched on `PATH` (relative entries from where it
-  will run), past the bin-dir wrapper of the product that supplied it — so user-managed
-  products take arguments too, and a PowerShell alias (`curl`) never shadows the program. A literal
+  will run) — one naming the product that supplied it, in any case, past every project's
+  bin-dir wrappers. So user-managed products take arguments too, two projects naming one
+  host tool both reach it, and a PowerShell alias (`curl`) never shadows the program. A literal
   relative program is refused in a cache-managed spec (join it to a function's `pkg_dir`);
   a user-managed relative value anchors at the project root under `envy bin`.
 

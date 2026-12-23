@@ -146,7 +146,8 @@ class TestProductCommand(EnvyTestCase):
         if WINDOWS:
             decoy.write_bytes(test_config.product_shim().read_bytes())
         else:
-            decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
+            decoy.write_text("#!/bin/sh\n# envy-managed schema \"9\"\necho '[\"decoy\"]'\n",
+                             encoding="utf-8")
             decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
         return decoy.parent
 
