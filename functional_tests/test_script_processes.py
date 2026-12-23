@@ -25,6 +25,13 @@ CURSOR_SHOW, CURSOR_HIDE = b"\x1b[?25h", b"\x1b[?25l"
 
 
 def alive(pid: int) -> bool:
+    """A zombie is dead: a container without an init never reaps an orphan."""
+    if sys.platform == "linux":
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        return stat.rpartition(")")[2].split()[0] not in "ZX"
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

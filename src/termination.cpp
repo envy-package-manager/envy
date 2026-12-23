@@ -69,6 +69,7 @@ constexpr pid_t kForking{ -1 };
 constexpr std::size_t kMaxLiveScripts{ 512 };
 constexpr int kStepMs{ 10 };
 constexpr int kGraceMs{ 2000 };  // for a host script to clean up after itself
+constexpr int kKilledMs{ 200 };  // for a SIGKILL to land: its target may be mid-write
 
 static_assert(std::atomic<pid_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
@@ -102,27 +103,45 @@ long now_ms() {
 }
 
 #if defined(__linux__)
-// The parent of the process /proc/<name> describes; 0 when `name` is no process.
-pid_t proc_parent(char const *name) {
-  if (*name < '1' || *name > '9') { return 0; }
+struct proc_stat {
+  pid_t parent;  // 0: no such process
+  char state;
+};
+
+// What /proc says of `name`, a pid in decimal or something that isn't one.
+proc_stat read_proc_stat(char const *name) {
+  if (*name < '1' || *name > '9') { return {}; }
   char path[64]{ "/proc/" };
   std::strncat(path, name, 32);
   std::strcat(path, "/stat");
   int const fd{ ::open(path, O_RDONLY | O_CLOEXEC) };
-  if (fd == -1) { return 0; }
+  if (fd == -1) { return {}; }
   char stat[512];
   ssize_t const got{ ::read(fd, stat, sizeof(stat) - 1) };
   ::close(fd);
   stat[std::max<ssize_t>(got, 0)] = '\0';
   char const *const name_end{ std::strrchr(stat, ')') };  // "pid (comm) S ppid ..."
-  if (!name_end || std::strlen(name_end) < 5) { return 0; }
+  if (!name_end || std::strlen(name_end) < 5) { return {}; }
   pid_t parent{ 0 };
   for (char const *p{ name_end + 4 }; *p >= '0' && *p <= '9'; ++p) {
     parent = parent * 10 + (*p - '0');
   }
-  return parent;
+  return { .parent = parent, .state = name_end[2] };
 }
 #endif
+
+// Not a zombie: in a container without an init, an orphan stays one for good.
+bool running(pid_t pid) {
+#if defined(__linux__)
+  char digits[16]{};
+  char *name{ digits + sizeof(digits) - 1 };
+  for (; pid > 0; pid /= 10) { *--name = static_cast<char>('0' + pid % 10); }
+  char const state{ read_proc_stat(name).state };
+  return state != '\0' && state != 'Z' && state != 'X';
+#else
+  return ::kill(pid, 0) == 0 || errno != ESRCH;
+#endif
+}
 
 struct pid_set {
   static constexpr std::size_t kCapacity{ 4096 };
@@ -170,7 +189,7 @@ struct pid_set {
         for (long at{ 0 }; at < got;) {
           auto const *const e{ reinterpret_cast<entry const *>(buf + at) };
           at += e->reclen;
-          pid_t const parent{ proc_parent(e->name) };
+          pid_t const parent{ read_proc_stat(e->name).parent };
           if (parent == 0 || std::find(pids, pids + size, parent) == pids + size) {
             continue;
           }
@@ -191,10 +210,7 @@ struct pid_set {
 
   bool any_running() {  // forgets the dead, whose pids may be reused
     size = static_cast<std::size_t>(
-        std::remove_if(pids,
-                       pids + size,
-                       [](pid_t p) { return ::kill(p, 0) == -1 && errno == ESRCH; }) -
-        pids);
+        std::remove_if(pids, pids + size, [](pid_t p) { return !running(p); }) - pids);
     return size != 0;
   }
 
@@ -258,7 +274,8 @@ void end_scripts(int sig) {
       hosts.signal(sig);
       hosts.signal(SIGCONT);  // after Ctrl-Z, nothing else would wake one to hear it
     }
-    bool const session_left{ std::any_of(sessions.pids,
+    bool const session_left{ ms < kKilledMs &&
+                             std::any_of(sessions.pids,
                                          sessions.pids + sessions.size,
                                          [](pid_t p) { return ::killpg(p, 0) == 0; }) };
     if (!hosts.any_running() && !session_left) { return; }
@@ -435,8 +452,7 @@ std::optional<int> live_script::wait(bool block) {
   bool const session{ slot_.detached.load() };
   if (failed && session) { kill(); }  // while the zombie leader still holds the group's id
   int const status{ reap() };
-  // SIGKILL lands when its target next leaves the kernel: outwait a write under way.
-  for (long const end{ now_ms() + 200 };
+  for (long const end{ now_ms() + kKilledMs };
        failed && session && ::killpg(child, 0) == 0 && now_ms() < end;) {
     sleep_ms(1);
   }

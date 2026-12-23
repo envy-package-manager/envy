@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -295,6 +297,18 @@ TEST_CASE("shell_run returns when child exits with descendant still writing") {
   CHECK(elapsed.count() < kExitLatencyBudgetSec);
 }
 
+// A zombie is dead: in a container without an init, nothing ever reaps an orphan.
+static bool alive(pid_t pid) {
+#if defined(__linux__)
+  std::ifstream file{ "/proc/" + std::to_string(pid) + "/stat" };
+  std::string const stat{ std::istreambuf_iterator<char>{ file }, {} };
+  auto const name_end{ stat.rfind(") ") };
+  return name_end != stat.npos && stat[name_end + 2] != 'Z';
+#else
+  return ::kill(pid, 0) == 0;
+#endif
+}
+
 // A backgrounded `sleep`, whose pid the script's first line of output is.
 static bool outlives(std::string_view after,
                      bool throwing,
@@ -315,11 +329,10 @@ static bool outlives(std::string_view after,
     envy::shell_run(script.append(after), inv);
   } catch (std::runtime_error const &) {}
   pid_t const child{ static_cast<pid_t>(std::stoi(pid)) };
-  // Dead, it is a zombie until init reaps it.
-  for (int i{ 0 }; i < polls && ::kill(child, 0) == 0; ++i) { ::usleep(10000); }
-  bool const alive{ ::kill(child, 0) == 0 };
-  if (alive) { ::kill(child, SIGKILL); }
-  return alive;
+  for (int i{ 0 }; i < polls && alive(child); ++i) { ::usleep(10000); }
+  bool const survived{ alive(child) };
+  if (survived) { ::kill(child, SIGKILL); }
+  return survived;
 }
 
 TEST_CASE("shell_run: a script that fails or is abandoned leaves nothing running") {
