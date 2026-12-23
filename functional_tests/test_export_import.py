@@ -1209,6 +1209,34 @@ PACKAGES = {{
         )
         return test_config.write_spec_manifest(self.test_dir, [(identity, spec)])
 
+    @unittest.skipIf(sys.platform == "win32", "the payload is made with ln")
+    def test_hard_links_are_archived_once(self):
+        """One archive copy per file, not per name, and the names share it once imported."""
+        identity = "local.hardlinks@v1"
+        blob = self.test_dir / "blob"
+        blob.write_bytes(random.Random(1).randbytes(4 << 20))  # beyond zstd's window
+        names = [f"link{i}" for i in range(10)]
+        manifest = self._write_build_spec(
+            identity,
+            f'cp "{blob}" blob && cp "{blob}" twin && mkdir sub\n'
+            f"for n in {' '.join(names)}; do ln blob sub/$n; done",
+        )
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        _, archive = parse_export_line(export.stdout)
+        self.assertLess(archive.stat().st_size, 9 << 20)
+
+        shutil.rmtree(self.cache_root / "packages")
+        run = self.run_envy("import", str(archive))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(" 2/2 files ", run.stderr)  # stated and extracted totals agree
+        pkg = Path(run.stdout.strip())
+        linked = [pkg / "blob", *(pkg / "sub" / n for n in names)]
+        self.assertEqual({blob.read_bytes()}, {p.read_bytes() for p in linked})
+        self.assertEqual(1, len({p.stat().st_ino for p in linked}))
+        # Equal bytes are not one file: only what was linked comes back linked.
+        self.assertNotEqual((pkg / "twin").stat().st_ino, (pkg / "blob").stat().st_ino)
+
     @unittest.skipIf(sys.platform == "win32", "no file size limit to hit")
     def test_a_failed_export_keeps_the_archive_it_would_replace(self):
         """Exporting over a served archive replaces it whole or leaves it as it was."""

@@ -213,6 +213,35 @@ class TestDepotArchiveSymlinks(_SymlinkCase):
         self.assertEqual("../real.txt", self.link_text(pkg / "sub" / "link.txt"))
         self.assertEqual("real\n", (pkg / "sub" / "link.txt").read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+    def test_a_dangling_link_survives_a_depot_round_trip(self):
+        """macOS links have modes: one archived with its missing target's cannot be read."""
+        identity = "local.dangling@v1"
+        source = self.work / "dangling.tar"
+        with tarfile.open(source, "w") as tar:
+            link = tarfile.TarInfo("dangling")
+            link.type, link.linkname = tarfile.SYMTYPE, "nowhere"
+            tar.addfile(link)
+            tar.addfile(tarfile.TarInfo("f.txt"), io.BytesIO())
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        spec = self.write_spec(
+            "dangling.lua",
+            f'IDENTITY = "{identity}"\nEXPORTABLE = true\n'
+            f'FETCH = {{ source = "{self.lua_path(source)}", sha256 = "{digest}" }}\n',
+        )
+        manifest = test_config.write_spec_manifest(self.work, [(identity, spec)])
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", exported)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(
+            "nowhere", os.readlink(self.pkg_entries(identity)[0] / "pkg" / "dangling")
+        )
+
 
 class TestStagedArchiveSymlinks(_SymlinkCase):
     IDENTITY = "local.staged_links@v1"

@@ -10,6 +10,7 @@
 #include "archive.h"
 #include "archive_entry.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -262,23 +264,46 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::filesystem::path const &source_dir,
                                      std::string const &prefix,
                                      extract_progress_cb_t const &progress) {
+  auto const archived{ [&](std::filesystem::path const &p) {
+    return prefix + "/" + p.lexically_relative(source_dir).generic_string();
+  } };
+
   // One walk: its totals ride on every progress call and land in the trailer.
   struct planned {
     std::filesystem::directory_entry entry;
     unsigned type;  // AE_IFLNK, AE_IFDIR or AE_IFREG; a symlink is never followed
     std::uint64_t size;
+    std::string hardlink;  // an earlier file's archived path, when this is that file too
   };
   std::vector<planned> plan;
+  struct linked_file {
+    std::filesystem::path path;
+    std::filesystem::file_time_type mtime;  // compared first: equivalent() stats twice
+  };
+  std::unordered_map<std::uint64_t, std::vector<linked_file>> linked;  // by size
   extract_totals totals{};
   for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
     if (e.is_symlink()) {
-      plan.push_back({ e, AE_IFLNK, 0 });
+      plan.push_back({ e, AE_IFLNK, 0, {} });
     } else if (e.is_directory()) {
-      plan.push_back({ e, AE_IFDIR, 0 });
+      plan.push_back({ e, AE_IFDIR, 0, {} });
     } else if (e.is_regular_file()) {
-      plan.push_back({ e, AE_IFREG, e.file_size() });
+      auto const size{ e.file_size() };
+      if (size > 0 && e.hard_link_count() > 1) {
+        auto &peers{ linked[size] };
+        auto const mtime{ e.last_write_time() };
+        auto const first{ std::ranges::find_if(peers, [&](linked_file const &peer) {
+          return peer.mtime == mtime && std::filesystem::equivalent(peer.path, e.path());
+        }) };
+        if (first != peers.end()) {  // extract() counts files, not names
+          plan.push_back({ e, AE_IFREG, 0, archived(first->path) });
+          continue;
+        }
+        peers.push_back({ e.path(), mtime });
+      }
+      plan.push_back({ e, AE_IFREG, size, {} });
       ++totals.files;
-      totals.bytes += plan.back().size;
+      totals.bytes += size;
     }
   }
 
@@ -315,33 +340,33 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     }
   } };
 
-  for (auto const &[dir_entry, type, size] : plan) {
+  for (auto const &[dir_entry, type, size, hardlink] : plan) {
     auto const &path{ dir_entry.path() };
     std::filesystem::path const rel{ path.lexically_relative(source_dir) };
-    std::string const archived_path{ prefix + "/" + rel.generic_string() };
-    bool const is_regular{ type == AE_IFREG };
+    bool const has_data{ type == AE_IFREG && hardlink.empty() };
 
     archive_entry_clear(entry);
-    archive_entry_set_pathname(entry, archived_path.c_str());
+    archive_entry_set_pathname(entry, archived(path).c_str());
     archive_entry_set_filetype(entry, type);
     archive_entry_set_size(entry, static_cast<la_int64_t>(size));
+    if (!hardlink.empty()) { archive_entry_set_hardlink(entry, hardlink.c_str()); }
     if (type == AE_IFLNK) {
       archive_entry_set_symlink(entry,
                                 std::filesystem::read_symlink(path).string().c_str());
+      archive_entry_set_perm(entry, 0777);  // not its target's: macOS enforces it
+    } else {
+      std::error_code ec;
+      auto const perms{ std::filesystem::status(path, ec).permissions() };
+      if (!ec) { archive_entry_set_perm(entry, static_cast<__LA_MODE_T>(perms)); }
     }
 
-    // Preserve permissions
-    std::error_code ec;
-    auto const perms{ std::filesystem::status(path, ec).permissions() };
-    if (!ec) { archive_entry_set_perm(entry, static_cast<__LA_MODE_T>(perms)); }
-
-    if (is_regular) { ++files_archived; }  // begun, as extract() counts
-    report(rel, is_regular);
+    if (has_data) { ++files_archived; }  // begun, as extract() counts
+    report(rel, has_data);
 
     if (archive_write_header(a, entry) != ARCHIVE_OK) {
       throw_runtime_error({ "Failed to write header: ", error_text(a) });
     }
-    if (!is_regular) { continue; }
+    if (!has_data) { continue; }
 
     std::ifstream in{ path, std::ios::binary };
     if (!in) { throw_runtime_error({ "Failed to open file: ", path }); }
