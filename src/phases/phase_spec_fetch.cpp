@@ -1009,8 +1009,14 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
         pkg_cfg *bundle_cfg{
           bundle::ensure_pkg_cfg(*pure_bundle, spec_path, &cfg, bundle_pkgs)
         };
-        bundle_cfg->needed_by = needed_by;
-        parsed_deps.push_back(bundle_cfg);
+        if (std::ranges::find(parsed_deps, bundle_cfg) == parsed_deps.end()) {
+          bundle_cfg->needed_by = needed_by;
+          parsed_deps.push_back(bundle_cfg);
+        } else {  // declared again: one package, wanted by whichever entry is earliest
+          bundle_cfg->needed_by =
+              std::min(bundle_cfg->needed_by.value_or(pkg_phase::pkg_build),
+                       needed_by.value_or(pkg_phase::pkg_build));
+        }
         continue;
       }
 
