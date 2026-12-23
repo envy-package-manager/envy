@@ -52,6 +52,9 @@ envy.error(msg)  -- Error (does not throw)
 envy.stdout(msg) -- Direct stdout (bypasses TUI)
 ```
 
+`bin`, `activate`, `package`, `product` and `export` keep stdout for the tool or the value
+they print: `envy.stdout`, `print` and `io.write` go to stderr there.
+
 ### DISPLAY (spec global)
 
 Names what this instance of the spec is working on. Printed as the first thing in column

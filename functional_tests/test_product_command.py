@@ -439,6 +439,37 @@ class TestProductCommand(EnvyTestCase):
 
     # -- stdout -------------------------------------------------------------
 
+    def noisy(self) -> Path:
+        """A manifest and a spec that write to stdout as they load and as they install."""
+        def noise(where: str) -> str:
+            return f'io.write("[io {where}]\\n"); envy.stdout("[envy {where}]\\n")\n'
+
+        spec = self.write_spec("noisy.lua", (
+            noise("load") + 'IDENTITY = "local.noisy@v1"\nEXPORTABLE = true\n'
+            'PRODUCTS = { noisy = "payload" }\nFETCH = function() end\n'
+            f"INSTALL = function(install_dir) {noise('install')}"
+            '  io.open(install_dir .. "/payload", "w"):close() end\n'))
+        m = self.manifest(("local.noisy@v1", spec))
+        m.write_text(m.read_text(encoding="utf-8") + noise("manifest"), encoding="utf-8")
+        return m
+
+    def test_stdout_is_the_value_alone(self):
+        """`$(envy product x)` and `--json | jq` read stdout; what Lua prints is stderr's."""
+        m = self.noisy()
+        for argv, lines in ((("product", "noisy"), 1), (("package", "local.noisy"), 1),
+                            (("export", "-o", self.work / "out"), 1)):
+            for state in ("cold", "warm"):
+                with self.subTest(argv=argv, state=state):
+                    r = self.run_envy(*argv, "--manifest", m)
+                    self.assertEqual(0, r.returncode, r.stderr)
+                    self.assertEqual(lines, len(r.stdout.splitlines()), r.stdout)
+                    self.assertNotIn("[io ", r.stdout)
+                    self.assertIn("[io load]", r.stderr)
+                    self.assertIn("[envy load]", r.stderr)
+            test_config.rmtree(self.cache_root / "packages")
+        self.assertEqual(
+            ["noisy"], list(json.loads(self.ok("product", "--json", "--manifest", m))))
+
     def test_json_lists_a_command_as_its_predicted_argv(self):
         m = self.standard()
         data = json.loads(self.ok("product", "--manifest", m, "--json"))

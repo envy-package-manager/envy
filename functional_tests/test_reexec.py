@@ -601,6 +601,29 @@ class TestReexecProductRun(_ReexecTestBase):
         self.assertEqual("TOOL-STDOUT", result.stdout.strip())
 
 
+    def test_a_printed_value_keeps_stdout_across_the_reexec(self) -> None:
+        """product, package and export hold stdout at stderr too, until the pinned envy."""
+        self._publish_stand_in()
+        (self._project / "tool.lua").write_text(
+            'IDENTITY = "local.tool@r1"\nEXPORTABLE = true\n'
+            'PRODUCTS = { tool = "payload" }\nFETCH = function() end\n'
+            "INSTALL = function(install_dir)\n"
+            '  io.open(install_dir .. "/payload", "w"):close() end\n'
+        )
+        manifest = self._project / "envy.lua"
+        manifest.write_text(manifest.read_text().replace(
+            "PACKAGES = {}",
+            'PACKAGES = { { spec = "local.tool@r1", source = "tool.lua" } }'))
+        env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
+        for args in (["product", "tool"], ["package", "local.tool"],
+                     ["export", "-o", str(self._temp_dir / "out")]):
+            with self.subTest(args=args):
+                result = self._run_envy(args, cwd=self._project, env=env)
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertEqual(1, len(result.stdout.splitlines()), result.stdout)
+                self.assertIn("local.tool@r1", result.stdout)
+
+
 class TestReexecErrors(_ReexecTestBase):
     """Tests for error conditions."""
 

@@ -36,6 +36,10 @@ cmd_export::cmd_export(cfg cfg, std::optional<std::filesystem::path> const &cli_
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_export::execute() {
+  cmd_print([this](std::string &out) { run(out); });
+}
+
+void cmd_export::run(std::string &out) {
   auto const [m, c]{ cmd_startup_load("export",
                                       cfg_.manifest_path,
                                       cli_cache_root_,
@@ -106,8 +110,7 @@ void cmd_export::execute() {
     if (p && p->tui_section && !failure) { tui::section_delete(p->tui_section); }
   }
   for (auto const &key : target_keys) {
-    auto const *line{ eng.get_export_result(key) };
-    if (line && !line->empty()) { tui::print_stdout("%s", line->c_str()); }
+    if (auto const *line{ eng.get_export_result(key) }) { out += *line; }
   }
   if (failure) { std::rethrow_exception(failure); }
 }

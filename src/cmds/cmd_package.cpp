@@ -32,6 +32,10 @@ cmd_package::cmd_package(cfg cfg,
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_package::execute() {
+  cmd_print([this](std::string &out) { run(out); });
+}
+
+void cmd_package::run(std::string &out) {
   auto const [m, c]{ cmd_startup_load("package",
                                       cfg_.manifest_path,
                                       cli_cache_root_,
@@ -60,7 +64,7 @@ void cmd_package::execute() {
     throw_runtime_error({ "package: package is not cache-managed" });
   }
 
-  tui::print_stdout("%s\n", p->pkg_path.string().c_str());
+  out = p->pkg_path.string() + "\n";
 }
 
 }  // namespace envy

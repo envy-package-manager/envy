@@ -112,6 +112,10 @@ class stdout_to_stderr : unmovable {
   int saved_;
 };
 
+// Prints what `run` leaves in its argument, even if it throws, and nothing else: until
+// then fd 1 is stderr, so a spec's or manifest's prints stay out of `$(envy product x)`.
+void cmd_print(function_ref<void(std::string &out)> run);
+
 class cmd : unmovable {
  public:
   using ptr_t = std::unique_ptr<cmd>;

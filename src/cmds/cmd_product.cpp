@@ -74,7 +74,7 @@ void visit_products(engine &host,
 
 // A path product is a string; a command is its argv, ready to exec without re-parsing --
 // or null off its platforms, where validation never checked what it names.
-void print_products_json(engine &eng, cache &c, manifest const &m) {
+std::string products_json(engine &eng, cache &c, manifest const &m) {
   picojson::object obj;
   visit_products(eng, c, m, [&](listed_product const &p) {
     obj[p.info.product_name] = [&] {
@@ -90,8 +90,7 @@ void print_products_json(engine &eng, cache &c, manifest const &m) {
     }();
   });
 
-  std::string const output{ picojson::value(obj).serialize(true) };
-  tui::print_stdout("%s", output.c_str());
+  return picojson::value(obj).serialize(true);
 }
 
 // A command lists as declared, placeholders and all: a table as written, a function's
@@ -155,6 +154,10 @@ void print_products_aligned(engine &eng, cache &c, manifest const &m) {
 }  // namespace
 
 void cmd_product::execute() {
+  cmd_print([this](std::string &out) { run(out); });
+}
+
+void cmd_product::run(std::string &out) {
   auto const [m, c]{ cmd_startup_load(
       "product",
       cfg_.manifest_path,
@@ -169,7 +172,7 @@ void cmd_product::execute() {
 
   if (cfg_.product_name.empty()) {
     if (cfg_.json) {
-      print_products_json(eng, *c, *m);
+      out = products_json(eng, *c, *m);
     } else {
       print_products_aligned(eng, *c, *m);
     }
@@ -187,14 +190,13 @@ void cmd_product::execute() {
                           product_run_command_hint(*m, cfg_.product_name) });
   }
   product_run_install(eng, { provider });
-  std::string const rendered_value{
-    product_util_is_command(provider, cfg_.product_name)
-        ? shell_quote_argv(
-              product_run_plan(eng, *m, provider, cfg_.product_name, "product").argv,
-              kShellPlatformDefault)
-        : product_util_run_argv(provider, cfg_.product_name, eng.project_root()).front()
-  };
-  tui::print_stdout("%s\n", rendered_value.c_str());
+  out = product_util_is_command(provider, cfg_.product_name)
+            ? shell_quote_argv(
+                  product_run_plan(eng, *m, provider, cfg_.product_name, "product").argv,
+                  kShellPlatformDefault)
+            : product_util_run_argv(provider, cfg_.product_name, eng.project_root())
+                  .front();
+  out += '\n';
 }
 
 }  // namespace envy
