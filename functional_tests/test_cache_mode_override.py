@@ -156,7 +156,8 @@ class TestModeOverrideOutsideAProject(_ModeOverrideBase):
             with self.subTest(extra=extra):
                 target = self.work / f"fresh{n}"
                 r = self.envy_as("local", "init", target, target / "tools", "--platform",
-                                 test_config.HOST_PLATFORMS, *extra)
+                                 test_config.HOST_PLATFORMS, *extra,
+                                 ENVY_NO_REEXEC="1")  # a stamped build would fetch 1.2.3
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertTrue((target / "envy.lua").is_file())
                 self.assertTrue((self.user_wide / "envy").is_dir())
