@@ -649,5 +649,88 @@ SETUP = {
         self.assertIn("local.foo@v1", result.stderr)
 
 
+class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
+    """What a weak reference resolves to never depends on which spec loaded first."""
+
+    envy_watchdog_timeout = 60
+
+    def spec(self, name: str, body: str = "", rev: str = "v1") -> None:
+        self.write_spec(
+            f"{name}-{rev}.lua",
+            f'IDENTITY = "local.{name}@{rev}"\n{body}\nUSER_MANAGED = true\n'
+            "SETUP = { main = { CHECK = function() return true end,"
+            " INSTALL = function() end } }\n",
+        )
+
+    @staticmethod
+    def entry(name: str, rev: str = "v1") -> str:
+        return f'{{ spec = "local.{name}@{rev}", source = "{name}-{rev}.lua" }}'
+
+    def manifest(self, *names: str) -> Path:
+        return self.write_manifest(
+            "PACKAGES = { " + ", ".join(self.entry(n) for n in names) + " }\n"
+        )
+
+    def test_fallback_options_do_not_depend_on_load_order(self):
+        """Consumers behind differently slow roots each get the fallback they declared."""
+        variants = "abcd"
+        self.spec("tool")
+        for v in variants:
+            fallback = self.entry("tool")[:-2] + f', options = {{ v = "{v}" }} }}'
+            self.spec(
+                f"use_{v}",
+                f'DEPENDENCIES = {{ {{ spec = "local.tool", weak = {fallback} }} }}',
+            )
+            self.spec(
+                f"root_{v}",
+                f'local t0 = os.clock()\nwhile os.getenv("SLOW") == "{v}" and'
+                " os.clock() - t0 < 0.15 do end\n"
+                f"DEPENDENCIES = {{ {self.entry('use_' + v)} }}",
+            )
+        m = self.manifest(*(f"root_{v}" for v in variants))
+        for slow in variants:
+            run = self.install(m, "--sync-only", env=dict(test_config.get_test_env(), SLOW=slow))
+            self.assertEqual(0, run.returncode, run.stderr)
+            keys = {e.raw["key"] for e in run.events("spec_registered", "local.tool@v1")}
+            want = {f'local.tool@v1{{["v"]="{v}"}}' for v in variants}
+            self.assertEqual(want, keys, f"slow={slow}")
+
+    def test_conflicting_product_fallbacks_always_collide(self):
+        """Whether one fallback registered before the next consumer looked decided it."""
+        names = []
+        for i in range(8):
+            for side in "ab":
+                self.spec(f"py_{i}{side}", f'PRODUCTS = {{ p{i} = "/bin/sh" }}')
+                names.append(f"use_{i}{side}")
+                self.spec(
+                    names[-1],
+                    f'DEPENDENCIES = {{ {{ product = "p{i}",'
+                    f" weak = {self.entry(f'py_{i}{side}')} }} }}",
+                )
+        m = self.manifest(*names)
+        for _ in range(4):
+            run = self.install(m, "--sync-only")
+            self.assertNotEqual(0, run.returncode)
+            for i in range(8):
+                self.assertIn(
+                    f"Product 'p{i}' provided by multiple specs: "
+                    f"local.py_{i}a@v1, local.py_{i}b@v1",
+                    run.stderr,
+                )
+
+    def test_a_reference_never_matches_its_own_package(self):
+        """tool@v2 bootstraps from any other revision; it used to be a self-cycle."""
+        self.spec("tool")
+        self.spec(
+            "tool",
+            f'DEPENDENCIES = {{ {{ spec = "local.tool", weak = {self.entry("tool")} }} }}',
+            rev="v2",
+        )
+        m = self.write_manifest(f"PACKAGES = {{ {self.entry('tool', 'v2')} }}\n")
+        run = self.install(m)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"local.tool@v1", "local.tool@v2"}, set(run.outcomes()))
+
+
 if __name__ == "__main__":
     unittest.main()

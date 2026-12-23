@@ -33,7 +33,7 @@ builds, and host state is in place before anyone uses the payload.
 | Kind | Written | Resolution |
 |---|---|---|
 | Strong | `spec` + `source` (or `bundle`) | wired and started as the declaring spec loads |
-| Weak | a query plus `weak = { … }` | matched against the graph; fallback spawned only if nothing matches |
+| Weak | a query plus `weak = { … }` | matched against the graph; its own fallback spawned if nothing matches |
 | Reference-only | a query, no `source`, no `weak` | must be satisfied by some other package |
 | Product | `product = "name"` (any of the above) | see `docs/products.md` |
 | Fetch prerequisite | inside `source.dependencies` | strong only; always blocks the declarer's `spec_fetch` |
@@ -62,7 +62,11 @@ Each `spec_fetch`:
 reuses. Two cfgs on one key must agree on their source (see below).
 
 Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution pass,
-repeat while it makes progress. Progress is "something resolved or a
+repeat while it makes progress. A pass matches every open reference against the graph as
+the last one left it, then spawns fallbacks—so two consumers of a missing package each get
+the fallback they declared, whichever loaded first, and two fallbacks providing one product
+collide every time. A reference never matches its own package, nor a bundle where a spec or
+its fallback answers. Progress is "something resolved or a
 fallback was spawned"; no progress with references left is an error listing them.
 Finally `validate_product_fallbacks`, `validate_product_commands` and
 `validate_setup_selections` run once, against a fully resolved graph.

@@ -324,99 +324,6 @@ void trace_product_resolution(pkg const *consumer,
              .via = via);
 }
 
-void resolve_identity_ref(pkg *p,
-                          pkg::weak_reference *wr,
-                          engine::weak_resolution_result &result,
-                          std::vector<std::string> &ambiguity_messages,
-                          engine &eng) {
-  auto matches{ eng.find_matches(wr->query) };
-
-  if (matches.size() == 1) {
-    pkg *dep{ matches[0] };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    // A match can be interned but unstarted (DEFAULT_SHELL.DEPENDS is), and an edge
-    // only ratchets a target — it never spawns the worker that would satisfy it.
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    ++result.resolved;
-    return;
-  }
-
-  if (matches.size() > 1) {
-    // find_matches walks an unordered map; sort so one graph always reports one
-    // message.
-    util_sort(matches, [](pkg const *a, pkg const *b) {
-      return a->key.canonical() < b->key.canonical();
-    });
-    std::ostringstream oss;
-    oss << "Reference '" << wr->query << "' in spec '" << p->cfg->identity
-        << "' is ambiguous: ";
-    for (size_t i = 0; i < matches.size(); ++i) {
-      if (i) { oss << ", "; }
-      oss << matches[i]->key.canonical();
-    }
-    ambiguity_messages.push_back(oss.str());
-    return;
-  }
-
-  if (wr->fallback) {
-    wr->fallback->parent = p->cfg;
-
-    pkg *dep{ eng.ensure_pkg(wr->fallback) };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    ++result.fallbacks_started;
-  }
-}
-
-// `registry_provider` is the registry's answer for wr->query, already read under
-// the engine's mutex_ by the caller — worker threads publish into that map
-// concurrently, so it must never be traversed here.
-void resolve_product_ref(pkg *p,
-                         pkg::weak_reference *wr,
-                         engine::weak_resolution_result &result,
-                         pkg *registry_provider,
-                         engine &eng) {
-  if (registry_provider) {
-    pkg *dep{ registry_provider };
-
-    if (!wr->constraint_identity.empty() &&
-        dep->cfg->identity != wr->constraint_identity) {
-      throw_runtime_error({ "Product '",
-                            wr->query,
-                            "' in spec '",
-                            p->cfg->identity,
-                            "' must come from '",
-                            wr->constraint_identity,
-                            "', but provider is '",
-                            dep->cfg->identity,
-                            "'" });
-    }
-
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    record_resolution(p, wr, dep);
-    trace_product_resolution(p, wr, dep, "registry");
-    ++result.resolved;
-    return;
-  }
-
-  if (wr->fallback) {
-    wr->fallback->parent = p->cfg;
-
-    pkg *dep{ eng.ensure_pkg(wr->fallback) };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    trace_product_resolution(p, wr, dep, "fallback");
-    ++result.fallbacks_started;
-  }
-}
-
 }  // namespace
 
 void engine::wire_dependency(pkg *parent,
@@ -1753,61 +1660,115 @@ void engine::validate_setup_selections() {
   }
 }
 
-engine::weak_resolution_result engine::resolve_weak_references() {
-  weak_resolution_result result{};
+namespace {
 
-  // One scan: anything spawned by this pass belongs to the next wave anyway, and
-  // resolve_graph only consults the counts below when this pass changed nothing.
-  auto const unresolved{ [this] {
-    std::vector<std::pair<pkg *, pkg::weak_reference *>> out;
+// Which of `matches`, the other packages `wr` names, answers it for `consumer`; null if
+// none. Two or more add a line to `ambiguities`.
+pkg *choose_match(std::vector<pkg *> matches,
+                  pkg::weak_reference const &wr,
+                  pkg const *consumer,
+                  std::string &ambiguities) {
+  // A bundle has no payload of its own: it answers only a reference nothing else can.
+  auto const is_bundle{ [](pkg const *p) { return p->cfg->is_bundle(); } };
+  if (wr.fallback || !std::ranges::all_of(matches, is_bundle)) {
+    std::erase_if(matches, is_bundle);
+  }
+  if (matches.size() < 2) { return matches.empty() ? nullptr : matches.front(); }
+
+  util_sort(matches, [](pkg const *a, pkg const *b) {
+    return a->key.canonical() < b->key.canonical();
+  });
+  ambiguities += (ambiguities.empty() ? "Reference '" : "\nReference '") + wr.query +
+                 "' in spec '" + consumer->cfg->identity + "' is ambiguous: ";
+  for (pkg const *p : matches) {
+    ambiguities += (p == matches.front() ? "" : ", ") + p->key.canonical();
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+engine::weak_resolution_result engine::resolve_weak_references() {
+  struct reference {
+    pkg *p;
+    pkg::weak_reference *wr;
+    pkg *match;
+  };
+
+  // Every reference is matched against the graph as this pass found it, before any
+  // fallback joins it: no answer may depend on which spec loaded first. The raw pointers
+  // hold: only wire_dependency_graph appends, inside a spec_fetch, and none is in flight.
+  std::string ambiguities;
+  auto const unresolved{ [&] {
+    std::vector<reference> out;
     std::lock_guard const lock(mutex_);
     for (auto &[key, package] : packages_) {
       std::lock_guard const deps_lock(package->deps_mutex);
       for (auto &wr : package->weak_references) {
-        if (!wr.resolved) { out.emplace_back(package.get(), &wr); }
+        if (!wr.resolved) { out.push_back({ package.get(), &wr, nullptr }); }
       }
+    }
+    util_sort(out, [](reference const &a, reference const &b) {
+      return std::tie(a.p->key.canonical(), a.wr->query) <
+             std::tie(b.p->key.canonical(), b.wr->query);
+    });
+    for (auto &[consumer, wr, match] : out) {
+      if (wr->is_product) {  // whatever the entry's platforms: they pick no edge
+        auto const it{ product_registry_.find(wr->query) };
+        match = it == product_registry_.end() ? nullptr : it->second.p;
+        continue;
+      }
+      std::vector<pkg *> matches;
+      for (auto const &[key, p] : packages_) {
+        if (p.get() != consumer && key.matches(wr->query)) { matches.push_back(p.get()); }
+      }
+      match = choose_match(std::move(matches), *wr, consumer, ambiguities);
     }
     return out;
   }() };
 
-  std::vector<std::string> ambiguity_messages;
-
-  for (auto [p, wr] : unresolved) {
-    if (wr->is_product) {
-      pkg *const provider{ [&]() -> pkg * {  // whatever its platforms: they pick no edge
-        std::lock_guard const lock(mutex_);
-        auto const it{ product_registry_.find(wr->query) };
-        return it == product_registry_.end() ? nullptr : it->second.p;
-      }() };
-      resolve_product_ref(p, wr, result, provider, *this);
-    } else {
-      resolve_identity_ref(p, wr, result, ambiguity_messages, *this);
-    }
-  }
-
-  // Wait for the fallbacks' spec_fetch, then re-check. The snapshot's raw pointers hold:
-  // only wire_dependency_graph appends, once per package, inside a completed spec_fetch.
-  if (result.fallbacks_started > 0) { wait_for_resolution_phase(); }
-
-  for (auto [p, wr] : unresolved) {
-    if (wr->resolved) { continue; }
-    ++result.unresolved;
-    if (wr->fallback) { continue; }
-    result.missing_without_fallback.push_back(
-        (wr->is_product ? "Product '" : "Reference '") + wr->query + "' in spec '" +
-        p->cfg->identity + "' was not found");
-  }
-
-  if (!ambiguity_messages.empty()) {
+  if (!ambiguities.empty()) {
     core_.fail_all();
-    std::ostringstream oss;
-    for (size_t i{ 0 }; i < ambiguity_messages.size(); ++i) {
-      if (i) { oss << "\n"; }
-      oss << ambiguity_messages[i];
-    }
-    throw_runtime_error({ oss.str() });
+    throw_runtime_error({ ambiguities });
   }
 
+  weak_resolution_result result{};
+  std::vector<pkg *> targets;
+  for (auto const &[p, wr, match] : unresolved) {
+    if (!match && !wr->fallback) {
+      ++result.unresolved;
+      result.missing_without_fallback.push_back(
+          (wr->is_product ? "Product '" : "Reference '") + wr->query + "' in spec '" +
+          p->cfg->identity + "' was not found");
+      continue;
+    }
+
+    if (!match) { wr->fallback->parent = p->cfg; }
+    pkg *const dep{ match ? match : ensure_pkg(wr->fallback) };
+    if (match && !wr->constraint_identity.empty() &&
+        dep->cfg->identity != wr->constraint_identity) {
+      throw_runtime_error({ "Product '",
+                            wr->query,
+                            "' in spec '",
+                            p->cfg->identity,
+                            "' must come from '",
+                            wr->constraint_identity,
+                            "', but provider is '",
+                            dep->cfg->identity,
+                            "'" });
+    }
+
+    wire_dependency(p, dep, wr->needed_by);
+    merge_setup_selection(dep, wr->setup, p->cfg);
+    record_resolution(p, wr, dep);
+    trace_product_resolution(p, wr, dep, match ? "registry" : "fallback");
+    ++(match ? result.resolved : result.fallbacks_started);
+    targets.push_back(dep);
+  }
+
+  // A match can be interned but unstarted (DEFAULT_SHELL.DEPENDS is), and an edge only
+  // ratchets a target: it never spawns the worker that would satisfy it.
+  for (pkg *dep : targets) { start_pkg_thread(dep, pkg_phase::spec_fetch); }
   return result;
 }
 

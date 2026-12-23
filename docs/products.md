@@ -171,12 +171,12 @@ snapshotted under `deps_mutex` and published under the engine `mutex_`, sequenti
 the resolution loop's `mutex_` → `deps_mutex` order is never inverted. A second provider
 for a registered name throws from that worker; the message sorts the two identities,
 because which one registered first is scheduling-dependent. Every read goes through the
-locked `find_product_provider`.
+engine lock.
 
 ## Resolution and access
 
-`resolve_product_ref` takes the registry's answer as an argument (never traversing the
-map itself), checks the identity constraint, then wires the edge through
+`resolve_weak_references` takes the registry's answer, checks the identity constraint, then
+wires the edge through
 `engine::wire_dependency` like any other — cycles refused, `needed_by` min-merged. The
 outcome is traced `product_resolved{product, provider, via}` with `via` = `registry` or
 `fallback`.
