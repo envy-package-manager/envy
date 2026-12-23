@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # envy-managed schema "@@ENVY_PRODUCT_SCRIPT_VERSION@@"
 set -Eeuo pipefail
-ENVY_SCRIPT_DIR=.
-case "${BASH_SOURCE[0]}" in */*) ENVY_SCRIPT_DIR="${BASH_SOURCE[0]%/*}" ;; esac
+# The launcher is beside this script, not beside a link to it.
+ENVY_SCRIPT="${BASH_SOURCE[0]}"
+[[ "$ENVY_SCRIPT" == */* ]] || ENVY_SCRIPT="./$ENVY_SCRIPT"
+while [[ -L "$ENVY_SCRIPT" ]]; do
+    ENVY_LINK="$(readlink "$ENVY_SCRIPT")"
+    [[ "$ENVY_LINK" == /* ]] || ENVY_LINK="${ENVY_SCRIPT%/*}/$ENVY_LINK"
+    ENVY_SCRIPT="$ENVY_LINK"
+done
 # The launcher runs in this bash and adds --project. `bin` runs the name's command, else
 # its product, installing what it needs and exec'ing in the project's activation.
-. "$ENVY_SCRIPT_DIR/envy" bin "@@PRODUCT_NAME@@" -- "$@"
+. "${ENVY_SCRIPT%/*}/envy" bin "@@PRODUCT_NAME@@" -- "$@"

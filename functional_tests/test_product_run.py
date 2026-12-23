@@ -717,6 +717,24 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
+    def test_a_symlinked_script_runs_its_own_projects_tool(self) -> None:
+        """A link in ~/bin, even beside another project's launcher."""
+        links = self.tree / "links"
+        links.mkdir()
+        script = self.wrapper(self.a)
+        (links / "abs").symlink_to(script)
+        (links / "rel").symlink_to(os.path.relpath(script, links))
+        (links / "chain").symlink_to("rel")
+        calls = (([links / "abs"], self.tree), (["./rel"], links), (["bash", "rel"], links),
+                 ([links / "chain"], self.tree))
+        b = self.simple("b", "B", "nil")
+        for launcher in (None, self.launcher(b)):
+            if launcher:
+                (links / "envy").symlink_to(launcher)
+            for argv, cwd in calls:
+                with self.subTest(argv=argv, launcher=launcher):
+                    self.assertRanA(self.call([*argv, "x"], cwd=cwd), ["x"])
+
     def test_the_launcher_hands_envy_the_callers_path(self) -> None:
         """It drops its own directory for the programs it runs, and only for those."""
         mine = str(self.a / "tools")
