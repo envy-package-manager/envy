@@ -130,13 +130,25 @@ file_lock file_lock::try_acquire(std::filesystem::path const &path) {
 std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
                                                     bool wait,
                                                     contended_cb_t const &on_contended) {
-  HANDLE const h{ ::CreateFileW(path.c_str(),
-                                GENERIC_READ | GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                nullptr,
-                                OPEN_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL,
-                                nullptr) };
+  // A holder deletes the file just after closing it, and an open landing on that deletion
+  // is refused. Over in a moment, so ask again for a second before calling it a failure.
+  HANDLE const h{ [&] {
+    for (int tries{ 100 };; ::Sleep(10)) {
+      HANDLE const opened{ ::CreateFileW(path.c_str(),
+                                         GENERIC_READ | GENERIC_WRITE,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr,
+                                         OPEN_ALWAYS,
+                                         FILE_ATTRIBUTE_NORMAL,
+                                         nullptr) };
+      if (opened != INVALID_HANDLE_VALUE || --tries == 0) { return opened; }
+      if (DWORD const err{ ::GetLastError() }; err != ERROR_SHARING_VIOLATION &&
+                                               err != ERROR_ACCESS_DENIED &&
+                                               err != ERROR_DELETE_PENDING) {
+        return opened;
+      }
+    }
+  }() };
   if (h == INVALID_HANDLE_VALUE) {
     throw_system_error(::GetLastError(),
                        std::system_category(),
