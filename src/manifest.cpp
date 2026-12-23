@@ -639,8 +639,8 @@ cache_root_request envy_meta::cache_request(
     std::filesystem::path const &manifest_dir) const {
   char const *const mode{ std::getenv(kCacheModeOverrideEnv) };  // empty is unset
   return { .cli_override = std::move(cli_override),
-           .mode_override = mode && *mode ? std::optional<std::string>{ mode }
-                                          : std::nullopt,
+           .mode_override =
+               mode && *mode ? std::optional<std::string>{ mode } : std::nullopt,
            .cache_local = cache_local,
            .declared_mode = declared_cache_mode,
            .state_dir = state_dir,

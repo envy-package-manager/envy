@@ -696,9 +696,8 @@ TEST_CASE("resolve_cache_mode: markers outrank the manifest") {
 }
 
 TEST_CASE("resolve_cache_mode: both markers is an error, never a silent pick") {
-  CHECK_THROWS_AS(
-      envy::resolve_cache_mode(true, true, std::nullopt, std::nullopt, false),
-      std::runtime_error);
+  CHECK_THROWS_AS(envy::resolve_cache_mode(true, true, std::nullopt, std::nullopt, false),
+                  std::runtime_error);
 }
 
 TEST_CASE("resolve_cache_mode: cache-mode directive decides when no marker exists") {
@@ -891,11 +890,10 @@ TEST_CASE("resolve_cache_root: an explicit root never reads the mode override") 
 }
 
 TEST_CASE("resolve_cache_root: a bad mode override throws") {
-  CHECK_THROWS_WITH_AS(
-      envy::resolve_cache_root(
-          { .mode_override = "bogus", .manifest_dir = kAbsRoot / "repo" }),
-      doctest::Contains("ENVY_CACHE_MODE_OVERRIDE must be"),
-      std::runtime_error);
+  CHECK_THROWS_WITH_AS(envy::resolve_cache_root({ .mode_override = "bogus",
+                                                  .manifest_dir = kAbsRoot / "repo" }),
+                       doctest::Contains("ENVY_CACHE_MODE_OVERRIDE must be"),
+                       std::runtime_error);
 }
 
 TEST_CASE("resolve_cache_root: with no project there is no mode to override") {

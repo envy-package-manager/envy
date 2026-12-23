@@ -100,10 +100,8 @@ std::optional<cache_mode> parse_cache_mode_override(
     std::optional<std::string> const &value) {
   if (!value) { return std::nullopt; }
   if (auto const mode{ parse_cache_mode(*value) }) { return mode; }
-  throw_runtime_error({ kCacheModeOverrideEnv,
-                        " must be \"local\" or \"shared\", got: '",
-                        *value,
-                        "'" });
+  throw_runtime_error(
+      { kCacheModeOverrideEnv, " must be \"local\" or \"shared\", got: '", *value, "'" });
 }
 
 cache_mode resolve_cache_mode(bool local_marker,
