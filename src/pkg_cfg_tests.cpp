@@ -435,6 +435,16 @@ TEST_CASE("pkg_cfg::parse errors on non-string source") {
                        std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse keeps a pinned local file's own name") {
+  sol::state lua;
+  auto const *cfg{ envy::pkg_cfg::parse(
+      lua_eval("result = { spec = 'a.b@v2', source = './100%25.lua', sha256 = 'ab' }", lua),
+      fs::path("/fake/envy.lua"),
+      envy::pkg_entry_shape::MANIFEST_PACKAGE) };
+  auto const &url{ std::get<envy::pkg_cfg::remote_source>(cfg->source).url };
+  CHECK(fs::path{ envy::uri_classify(url).canonical }.filename() == "100%25.lua");
+}
+
 TEST_CASE("pkg_cfg::parse errors on non-string sha256") {
   sol::state lua;
   auto lua_val{ lua_eval(

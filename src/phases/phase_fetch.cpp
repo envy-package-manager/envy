@@ -281,10 +281,10 @@ fetch_spec create_fetch_spec(fetch_entry entry,
     }
   }
 
-  if (basenames.contains(basename)) {
+  // Without case on every platform: where the filesystem folds it, they are one file.
+  if (!basenames.insert(util_lower_ascii(basename)).second) {
     throw_runtime_error({ "Fetch filename collision: ", basename, " in ", context });
   }
-  basenames.insert(basename);
 
   auto const info{ uri_classify(url) };
 
@@ -305,23 +305,19 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
                                           std::optional<std::filesystem::path> file_root,
                                           std::string const &key) {
   sol::type const fetch_type{ fetch_obj.get_type() };
+  std::unordered_set<std::string> basenames;
 
   switch (fetch_type) {
-    case sol::type::string: {
-      std::string const url{ fetch_obj.as<std::string>() };
-      std::string basename{ uri_extract_filename(url) };
-      if (basename.empty()) {
-        throw_runtime_error({ "Cannot extract filename from URL: ", url, " in ", key });
-      }
-      std::filesystem::path dest{ fetch_dir / basename };
-
-      return { { .request = url_to_fetch_request({ .source = url }, dest, key, file_root),
-                 .sha256 = "" } };
-    }
+    case sol::type::string:
+      return { create_fetch_spec({ .source = fetch_obj.as<std::string>() },
+                                 fetch_dir,
+                                 stage_dir,
+                                 file_root,
+                                 basenames,
+                                 key) };
 
     case sol::type::table: {
       std::vector<fetch_spec> specs;
-      std::unordered_set<std::string> basenames;
 
       sol::table tbl{ fetch_obj.as<sol::table>() };
 

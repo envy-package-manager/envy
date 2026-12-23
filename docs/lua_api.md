@@ -263,12 +263,12 @@ Download files to destination.
 - `{ { source = "..." }, { source = "..." } }` — array of specs
 
 **spec fields:**
-- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it
+- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it. A `file://` URL is percent-decoded; a plain path is taken as written, `#`, `?` and `%` included
 - `sha256` — optional hash for verification
 - `ref` — required for git URLs: full commit sha, or an advertised branch/tag name
 - `submodules` — git only: `true` for every submodule, `{ selectors }` by root-relative path (`!` excludes), or `function(sm)` returning a boolean per submodule found (`sm.name`, `.path`, `.url`, `.sha`); false prunes its subtree
 - `post_data` — optional form-urlencoded body; triggers HTTP POST (HTTP/HTTPS only)
-- `dest` — optional override for cache filename (use when URL lacks a recognizable filename)
+- `dest` — optional override for the saved filename, else the decoded last component of the URL's path. Names are compared without case on every platform: `FETCH` refuses a collision, `envy.fetch` saves the second as `name-2.ext`
 
 **opts:**
 - `dest` — required, destination directory; relative to the phase's run_dir. A git source's own directory in it must be new or empty

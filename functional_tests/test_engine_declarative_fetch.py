@@ -4,7 +4,9 @@ Tests declarative fetch syntax: FETCH = "url", FETCH = {url, sha256},
 FETCH = [{...}, ...], and basic error handling (collision, bad SHA256).
 """
 
+import io
 import os
+import tarfile
 from pathlib import Path
 import unittest
 
@@ -308,6 +310,63 @@ end
         )
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+
+    def install_spec(self, name: str, body: str):
+        """Install local.<name>@v1, a spec of `body`; returns (run, payload files)."""
+        identity = f"local.{name}@v1"
+        spec = self.write_spec(f"{name}.lua", f'IDENTITY = "{identity}"\n{body}\n')
+        run = self.install(test_config.write_spec_manifest(self.work, [(identity, spec)]))
+        payload = {
+            p.relative_to(e / "pkg").as_posix()
+            for e in self.pkg_entries(identity)
+            for p in (e / "pkg").rglob("*")
+            if p.is_file()
+        }
+        return run, payload
+
+    def test_names_that_differ_only_in_case_collide_everywhere(self):
+        """Where the filesystem folds case, one download silently replaced the other."""
+        upper = self.write_spec("a/Lib.bin", "A" * 3000)
+        lower = self.write_spec("b/lib.bin", "B" * 2000)
+        sources = f'{{ "{upper.as_posix()}", "{lower.as_posix()}" }}'
+
+        run, _ = self.install_spec("folded", f"FETCH = {sources}")
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("collision: lib.bin", run.stderr)
+
+        run, payload = self.install_spec(
+            "folded_fetch",
+            f"FETCH = function(tmp)\n  local names = envy.fetch({sources}, {{ dest = tmp }})\n"
+            "  envy.commit_fetch(names)\nend",
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"Lib.bin", "lib-2.bin"}, payload)
+
+    def test_an_encoded_slash_in_a_url_names_no_directory(self):
+        """Object stores spell a key's slashes %2F: only the last part names the file."""
+        served = self.make_temp_dir("served")
+        (served / "o" / "a").mkdir(parents=True)
+        with tarfile.open(served / "o" / "a" / "tool.tar.gz", "w:gz") as tar:
+            info = tarfile.TarInfo("tool.txt")
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"tool"))
+        url = self.serve_directory(served)
+        for name, tail in (("encoded", "a%2Ftool.tar.gz"), ("dots", "..%2Fo%2Fa%2Ftool.tar.gz")):
+            with self.subTest(tail):
+                run, payload = self.install_spec(name, f'FETCH = "{url}/o/{tail}?alt=media"')
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual({"tool.txt"}, payload)
+
+    def test_a_local_archive_keeps_its_own_name(self):
+        """'#' starts a URL's fragment, not a file name's."""
+        archive = self.work / "c#-sdk.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo("sdk.txt")
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"sdk"))
+        run, payload = self.install_spec("hash_sign", f'FETCH = "{archive.as_posix()}"')
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"sdk.txt"}, payload)
 
     def test_declarative_fetch_destination_resolves_collision(self):
         """dest field can resolve what would otherwise be a filename collision."""

@@ -147,9 +147,9 @@ pkg_cfg::source_t parse_source_string(std::string const &source_uri,
       if (info.scheme == uri_scheme::LOCAL_FILE_RELATIVE) {
         std::filesystem::path p{ info.canonical };
         p = anchor.parent_path() / p;
-        return "file://" + p.lexically_normal().string();
+        return uri_from_path(p.lexically_normal().string());
       } else if (info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
-        return "file://" + info.canonical;
+        return uri_from_path(info.canonical);
       } else {
         return info.canonical;
       }

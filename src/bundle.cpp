@@ -417,8 +417,11 @@ void bundle_fetch_payload(pkg_cfg::bundle_source const &src,
   envy::visit(
       match{
           [&](pkg_cfg::remote_source const &remote) {
-            std::filesystem::path const dest{ fetch_dir /
-                                              uri_extract_filename(remote.url) };
+            auto const name{ uri_extract_filename(remote.url) };
+            if (name.empty()) {
+              throw_runtime_error({ "Cannot extract filename from URL: ", remote.url });
+            }
+            std::filesystem::path const dest{ fetch_dir / name };
             fetch_one(fetch_request_from_url(remote.url, dest), remote.url, "bundle");
             if (!remote.sha256.empty()) { sha256_verify(remote.sha256, sha256(dest)); }
             extract(dest, install_dir);

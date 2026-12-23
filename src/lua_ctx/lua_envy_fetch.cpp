@@ -193,7 +193,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
     std::vector<std::string> sources, basenames;
     std::vector<fetch_request> requests;
 
-    // Track used basenames for deduplication
+    // Track used basenames for deduplication, lowercased: some filesystems fold case
     std::unordered_set<std::string> used_basenames;
 
     phase_context const *ctx{ lua_phase_context_get(L) };
@@ -224,7 +224,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
       // Deduplicate basenames
       std::string final_basename{ basename };
       int suffix{ 2 };
-      while (used_basenames.contains(final_basename)) {
+      while (used_basenames.contains(util_lower_ascii(final_basename))) {
         size_t const dot_pos{ basename.find_last_of('.') };
         if (dot_pos != std::string::npos) {
           final_basename = basename.substr(0, dot_pos) + "-" + std::to_string(suffix) +
@@ -234,7 +234,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
         }
         ++suffix;
       }
-      used_basenames.insert(final_basename);
+      used_basenames.insert(util_lower_ascii(final_basename));
       basenames.push_back(final_basename);
       sources.push_back(item.source);
 

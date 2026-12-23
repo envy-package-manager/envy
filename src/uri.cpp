@@ -46,13 +46,37 @@ bool iequals(std::string_view lhs, std::string_view rhs) {
   return std::ranges::equal(lhs, rhs, {}, to_lower, to_lower);
 }
 
+// Anything else is a local path (or scp-like), whose '#', '?' and '%' are its own.
+bool is_url(std::string_view value) {
+  return value.find("://") != std::string_view::npos;
+}
+
+// A malformed escape is left as written.
+std::string percent_decode(std::string_view encoded) {
+  std::string decoded;
+  decoded.reserve(encoded.size());
+  for (size_t i{ 0 }; i < encoded.size(); ++i) {
+    if (encoded[i] == '%' && i + 2 < encoded.size()) {
+      int const high{ util_hex_char_to_int(encoded[i + 1]) };
+      int const low{ util_hex_char_to_int(encoded[i + 2]) };
+      if (high >= 0 && low >= 0) {
+        decoded.push_back(static_cast<char>((high << 4) | low));
+        i += 2;
+        continue;
+      }
+    }
+    decoded.push_back(encoded[i]);
+  }
+  return decoded;
+}
+
 std::string_view strip_query_and_fragment(std::string_view uri) {
   auto const pos{ uri.find_first_of("?#") };
   return pos == std::string_view::npos ? uri : uri.substr(0, pos);
 }
 
 bool looks_like_scp_uri(std::string_view uri) {
-  if (uri.find("://") != std::string_view::npos) { return false; }
+  if (is_url(uri)) { return false; }
 
   auto const colon{ uri.find(':') };
   if (colon == std::string_view::npos || colon + 1 >= uri.size()) { return false; }
@@ -110,7 +134,8 @@ uri_info uri_classify(std::string_view value) {
   auto canonical{ std::string{ trim(value) } };
   if (canonical.empty()) { return uri_info{ uri_scheme::UNKNOWN, std::move(canonical) }; }
 
-  auto const path_segment{ strip_query_and_fragment(canonical) };
+  auto const path_segment{ is_url(canonical) ? strip_query_and_fragment(canonical)
+                                             : std::string_view{ canonical } };
 
   // Git protocol schemes (no SSL certs needed)
   if (istarts_with(canonical, "git://") || istarts_with(canonical, "git+ssh://")) {
@@ -152,9 +177,9 @@ uri_info uri_classify(std::string_view value) {
   std::string local_source{};
 
   if (istarts_with(canonical, "file://")) {
-    local_source = strip_file_scheme(canonical);
+    local_source = percent_decode(strip_file_scheme(canonical));
   } else {
-    if (canonical.find("://") != std::string_view::npos) {
+    if (is_url(canonical)) {
       return uri_info{ uri_scheme::UNKNOWN, std::move(canonical) };
     }
     local_source = canonical;
@@ -193,6 +218,15 @@ std::string uri_anchor_local(std::string_view uri, std::filesystem::path const &
                                                         : std::string{ uri };
 }
 
+std::string uri_from_path(std::string_view path) {
+  std::string url{ "file://" };
+  for (char const c : path) {
+    url += c;
+    if (c == '%') { url += "25"; }
+  }
+  return url;
+}
+
 bool uri_is_http_scheme(std::string_view url) {
   return istarts_with(url, "http://") || istarts_with(url, "https://");
 }
@@ -200,52 +234,15 @@ bool uri_is_http_scheme(std::string_view url) {
 bool uri_is_https_scheme(std::string_view url) { return istarts_with(url, "https://"); }
 
 std::string uri_extract_filename(std::string_view uri) {
-  if (uri.empty()) { return {}; }
+  std::string const path{ [&] {
+    if (istarts_with(uri, "file://")) { return percent_decode(strip_file_scheme(uri)); }
+    if (is_url(uri)) { return percent_decode(strip_query_and_fragment(uri)); }
+    return std::string{ uri };
+  }() };
 
-  // Strip query and fragment first
-  auto const clean_uri{ strip_query_and_fragment(uri) };
-  if (clean_uri.empty()) { return {}; }
-
-  // Find last slash or backslash (Windows paths)
-  auto const last_fwd_slash{ clean_uri.rfind('/') };
-  auto const last_back_slash{ clean_uri.rfind('\\') };
-
-  // Choose the rightmost slash, handling npos correctly
-  size_t last_slash{};
-  if (last_fwd_slash == std::string_view::npos &&
-      last_back_slash == std::string_view::npos) {  // No slash: filename or domain/scheme
-    return std::string{ clean_uri };
-  } else if (last_fwd_slash == std::string_view::npos) {
-    last_slash = last_back_slash;
-  } else if (last_back_slash == std::string_view::npos) {
-    last_slash = last_fwd_slash;
-  } else {
-    last_slash = std::max(last_fwd_slash, last_back_slash);
-  }
-
-  // Extract everything after last slash
-  auto const filename{ clean_uri.substr(last_slash + 1) };
-  if (filename.empty()) { return {}; }  // URI ends with slash
-
-  // URL decode: convert %XX sequences to actual characters
-  std::string decoded;
-  decoded.reserve(filename.size());
-
-  for (size_t i = 0; i < filename.size(); ++i) {
-    if (filename[i] == '%' && i + 2 < filename.size()) {
-      int const high{ util_hex_char_to_int(filename[i + 1]) };
-      int const low{ util_hex_char_to_int(filename[i + 2]) };
-
-      if (high >= 0 && low >= 0) {
-        decoded.push_back(static_cast<char>((high << 4) | low));
-        i += 2;
-        continue;
-      }
-    }
-    decoded.push_back(filename[i]);
-  }
-
-  return decoded;
+  // Split only once decoded: %2F and %5C separate too. npos + 1 is 0.
+  auto name{ path.substr(path.find_last_of("/\\") + 1) };
+  return name == "." || name == ".." ? std::string{} : name;
 }
 
 }  // namespace envy
