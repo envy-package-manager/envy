@@ -281,6 +281,7 @@ class TestFetchGitSubmodulesLocal(_SubmoduleCase):
                 self.assertEqual(0, run.returncode, run.stderr)
                 self.assertTrue((dest / "deps/lib/vendor/leaf/leaf.txt").is_file())
                 self.assertIn("deps/lib/vendor/leaf", self.git_fetch_events(run))
+                test_config.rmtree(dest)  # a fetch refuses one that holds anything
 
     def test_nested_selector_still_honors_an_excluded_ancestor(self):
         dest, run = self.fetch(str(self.repos.super), self.repos.super_sha,
