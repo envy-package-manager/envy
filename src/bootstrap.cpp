@@ -74,12 +74,16 @@ bool bootstrap_head_is_envy_managed(std::string_view head) {
     auto const nl{ rest.find('\n') };
     auto line{ rest.substr(0, nl) };
     rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
-    line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
-    bool const comment{ line.starts_with('#') || line.starts_with("::") ||
-                        util_iequals_ascii(line.substr(0, 4), "rem ") ||
-                        util_iequals_ascii(line.substr(0, 5), "@rem ") };
-    if (comment && line.find(kEnvyManagedMarker) != std::string_view::npos) {
-      return true;
+    auto const skip_blanks{ [&] {
+      line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
+    } };
+    skip_blanks();
+    for (std::string_view const token : { "#", "::", "rem ", "@rem " }) {
+      if (!util_iequals_ascii(line.substr(0, token.size()), token)) { continue; }
+      line.remove_prefix(token.size());
+      skip_blanks();
+      if (line.starts_with(kEnvyManagedMarker)) { return true; }
+      break;
     }
   }
   return false;
