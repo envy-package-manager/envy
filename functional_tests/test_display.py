@@ -225,8 +225,8 @@ class TestDisplay(EnvyTestCase):
             'OPTIONS = { packages = { type = "list", required = true } }\n'
             'DISPLAY = function(options) return table.concat(options.packages, " ") end\n'
             "SETUP = { packages = {\n"
-            "  CHECK = function(pkg_dir, options) return false end,\n"
-            '  INSTALL = "sleep 0.3; echo installing",\n'
+            '  CHECK = "test -f brewed",\n'
+            '  INSTALL = "sleep 0.3; echo installing; touch brewed",\n'
             "} }\n",
         )
         manifest = self.write_manifest(
