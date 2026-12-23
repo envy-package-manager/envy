@@ -286,6 +286,7 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   };
 
   std::string const bundle_identity{ bundle_src.bundle_identity };
+  bundle_check_spec_identity(spec_identity, bundle_identity);
 
   // The bundle itself is a package; depend on it so it materializes (and reports
   // its own row) before this spec's spec_fetch reads a spec out of it.

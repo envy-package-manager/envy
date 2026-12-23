@@ -77,6 +77,10 @@ struct bundle {
   void configure_package_path(sol::state &lua) const;
 };
 
+// Throws if a spec out of a bundle has the bundle's own identity: both would be one key,
+// and the bundle, whose payload is no spec, would answer for it.
+void bundle_check_spec_identity(std::string const &spec, std::string const &bundle);
+
 // One transfer of a bundle's payload. The caller owns progress; manifest scope has none.
 using bundle_fetcher =
     function_ref<void(fetch_request, std::string const &url, char const *what)>;

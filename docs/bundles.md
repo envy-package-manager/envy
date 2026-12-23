@@ -34,7 +34,7 @@ There is no separate "library" concept. Shared helper code (like JFrog fetchers 
 
 ### Bundle Versioning vs Spec Versioning
 
-Bundle identity (`acme.toolchain-specs@v1`) and spec identities (`acme.gcc@v2`) are **independent**. A bundle at `@v1` can contain specs at `@v2`, `@v3`, etc. Updating a spec's version (e.g., adding a new GCC version `acme.gcc@v3`) doesn't require updating the bundle version—just add the new spec to `SPECS`.
+Bundle identity (`acme.toolchain-specs@v1`) and spec identities (`acme.gcc@v2`) are **independent**, and never equal: a spec with its bundle's identity is an error. A bundle at `@v1` can contain specs at `@v2`, `@v3`, etc. Updating a spec's version (e.g., adding a new GCC version `acme.gcc@v3`) doesn't require updating the bundle version—just add the new spec to `SPECS`.
 
 Bundle version changes indicate structural changes to the bundle itself (reorganizing files, changing helper APIs, removing deprecated specs).
 

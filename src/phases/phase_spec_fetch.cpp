@@ -802,6 +802,7 @@ pkg_cfg *spec_from_bundle(sol::table const &table,
     sol_util_get_optional<std::string>(table, "needed_by", context)
   };
   auto const &src{ std::get<pkg_cfg::bundle_source>(bundle_cfg->source) };
+  bundle_check_spec_identity(identity, src.bundle_identity);
 
   pkg_cfg *cfg{ pkg_cfg::pool()->emplace(
       identity,

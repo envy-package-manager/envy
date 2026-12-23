@@ -1926,6 +1926,19 @@ TEST_CASE("manifest::load parses package with inline bundle") {
   CHECK(*m->packages[0]->bundle_identity == "inline.bundle@v1");
 }
 
+TEST_CASE("manifest::load refuses a spec with its bundle's identity") {
+  char const *script{ R"(
+    -- @envy bin "tools"
+    PACKAGES = {
+      { spec = "acme.gcc@v1", bundle = { identity = "acme.gcc@v1", source = "b" } }
+    }
+  )" };
+
+  CHECK_THROWS_WITH_AS(envy::manifest::load(script, fs::path("/fake/envy.lua")),
+                       doctest::Contains("spec 'acme.gcc@v1' has its bundle's identity"),
+                       std::runtime_error);
+}
+
 TEST_CASE("manifest::load errors on unknown bundle alias") {
   char const *script{ R"(
     -- @envy bin "tools"

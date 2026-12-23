@@ -463,6 +463,31 @@ TEST_CASE("SETUP pair name with invalid characters throws") {
   CHECK(msg.find("invalid characters") != std::string::npos);
 }
 
+TEST_CASE("a dependency with its bundle's identity is refused, naming both") {
+  cache c{ kNoCacheRoot };
+  engine eng{ c };
+
+  std::filesystem::path temp_dir{ std::filesystem::temp_directory_path() /
+                                  "envy_test_dep_bundle_identity" };
+  std::filesystem::create_directories(temp_dir);
+  temp_dir_guard guard{ temp_dir };
+
+  std::filesystem::path spec_file{ temp_dir / "spec.lua" };
+  {
+    std::ofstream ofs{ spec_file };
+    ofs << "IDENTITY = \"local.dep_bundle_identity@v1\"\n";
+    ofs << "USER_MANAGED = true\n";
+    ofs << "SETUP = { main = { CHECK = 'exit 0', INSTALL = 'echo x' } }\n";
+    ofs << "DEPENDENCIES = { { spec = 'acme.gcc@v1',\n";
+    ofs << "  bundle = { identity = 'acme.gcc@v1', source = 'b' } } }\n";
+  }
+
+  pkg *p{ eng.ensure_pkg(make_local_cfg("local.dep_bundle_identity@v1", spec_file)) };
+  CHECK_THROWS_WITH_AS(run_spec_fetch_phase(p, eng),
+                       doctest::Contains("spec 'acme.gcc@v1' has its bundle's identity"),
+                       std::runtime_error);
+}
+
 TEST_CASE("weak dependency entry with setup field carries selection onto record") {
   cache c{ kNoCacheRoot };
   engine eng{ c };

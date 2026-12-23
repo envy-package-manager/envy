@@ -351,6 +351,14 @@ pkg_cfg *bundle::ensure_pkg_cfg(pkg_cfg::bundle_source const &src,
   return cfg;
 }
 
+void bundle_check_spec_identity(std::string const &spec, std::string const &bundle) {
+  if (spec != bundle) { return; }
+  throw_runtime_error({ "spec '",
+                        spec,
+                        "' has its bundle's identity; a bundle and each of its specs need "
+                        "identities of their own" });
+}
+
 void bundle_fetch_payload(pkg_cfg::bundle_source const &src,
                           std::filesystem::path const &fetch_dir,
                           std::filesystem::path const &install_dir,
