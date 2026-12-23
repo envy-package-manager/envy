@@ -188,7 +188,8 @@ $global:_ENVY_UTF8_HINTED = $false
 if (-not (Test-Path Function:\global:_envy_original_prompt)) {
     Copy-Item Function:\prompt Function:\global:_envy_original_prompt
     function global:prompt {
-        $ok = $?; $code = $global:LASTEXITCODE  # the user's command's, for their prompt
+        $ok = $?  # the user's command's, and its exit code: for their prompt
+        $code = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction Ignore
         _envy_hook
         if ($global:_ENVY_PROMPT_ACTIVE -and $global:_ENVY_UTF8 -and $env:ENVY_SHELL_NO_ICON -ne "1") {
             Write-Host ([char]::ConvertFromUtf32(0x1F99D) + ' ') -NoNewline

@@ -2103,6 +2103,16 @@ class TestPowerShellHook(EnvyTestCase):
         self.assertEqual(["ok=False code=7", "ok=True code=0"],
                          [ln[ln.index("ok="):] for ln in result.stdout.splitlines()])
 
+    def test_the_first_prompt_under_strict_mode_prints_no_error(self) -> None:
+        """Strict, reading $LASTEXITCODE is an error until some program has run."""
+        result = self._run_pwsh_hook_test(
+            "Set-StrictMode -Version Latest\nfunction global:prompt { 'P> ' }\n"
+            f'Set-Location "{self._temp_dir}"\n. "{self._hook_path}"\nprompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("P> ", result.stdout.rstrip("\r\n"))
+        self.assertEqual("", result.stderr)
+
     def test_the_icon_is_a_raccoon(self) -> None:
         project = self._make_envy_project("ps-icon")
         result = self._run_pwsh_hook_test(
