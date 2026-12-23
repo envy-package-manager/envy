@@ -573,15 +573,28 @@ std::string util_simplify_cache_paths(std::string_view command,
 }
 
 std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_view stem) {
+  // From the right: no field there holds a '-', while a revision may.
+  auto const take_last{ [&] {
+    auto const dash{ stem.rfind('-') };
+    if (dash == std::string_view::npos) { return std::string{}; }
+    std::string field{ stem.substr(dash + 1) };
+    stem = stem.substr(0, dash);
+    return field;
+  } };
+  std::string const hash_prefix{ take_last() };
+  std::string const blake3_tag{ take_last() };
+  std::string const arch{ take_last() };
+  std::string const platform{ take_last() };
+  // A browser's "<name> (1)" must not pass for the hash of some other package.
+  bool const hash_ok{ !hash_prefix.empty() &&
+                      hash_prefix.find_first_not_of("0123456789abcdef") ==
+                          std::string::npos };
   auto const at_pos{ stem.find('@') };
-  if (at_pos == std::string_view::npos) { return std::nullopt; }
+  if (platform.empty() || arch.empty() || blake3_tag != "blake3" || !hash_ok ||
+      at_pos == std::string_view::npos) {
+    return std::nullopt;
+  }
 
-  // From '@', find the next '-' after the revision
-  auto const after_at{ stem.substr(at_pos + 1) };
-  auto const dash_pos{ after_at.find('-') };
-  if (dash_pos == std::string_view::npos) { return std::nullopt; }
-
-  auto const identity_end{ at_pos + 1 + dash_pos };
   // A DISPLAY label sits between name and '@'; '~' never occurs in an identity.
   auto const tilde_pos{ stem.substr(0, at_pos).find('~') };
   bool const labelled{ tilde_pos != std::string_view::npos };
@@ -590,30 +603,7 @@ std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_v
   if (labelled && label.empty()) { return std::nullopt; }
   std::string const identity{ std::string{
                                   stem.substr(0, labelled ? tilde_pos : at_pos) } +
-                              std::string{ stem.substr(at_pos, identity_end - at_pos) } };
-  std::string_view remaining{ stem.substr(identity_end + 1) };
-
-  // remaining = platform-arch-blake3-hash_prefix
-  auto split_next = [&]() -> std::string {
-    auto const pos{ remaining.find('-') };
-    if (pos == std::string_view::npos) {
-      std::string result{ remaining };
-      remaining = {};
-      return result;
-    }
-    std::string result{ remaining.substr(0, pos) };
-    remaining = remaining.substr(pos + 1);
-    return result;
-  };
-
-  std::string const platform{ split_next() };
-  std::string const arch{ split_next() };
-  std::string const blake3_tag{ split_next() };
-  std::string const hash_prefix{ std::string(remaining) };
-
-  if (platform.empty() || arch.empty() || blake3_tag != "blake3" || hash_prefix.empty()) {
-    return std::nullopt;
-  }
+                              std::string{ stem.substr(at_pos) } };
 
   return parsed_archive_filename{ identity, label, platform, arch, hash_prefix };
 }

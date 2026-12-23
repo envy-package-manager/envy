@@ -1263,6 +1263,21 @@ PACKAGES = {{
         self.assertEqual([archive.name], [p.name for p in self.output_dir.iterdir()])
         self.assertEqual(sha_hex, hashlib.sha256(archive.read_bytes()).hexdigest())
 
+    def test_a_package_without_inputs_round_trips(self):
+        """FETCH = function() end leaves fetch/ empty; what INSTALL made still travels."""
+        identity = "local.inputless@1.0-rc1"  # and a revision may hold a '-'
+        manifest = self._write_build_spec(identity, "echo made > made.txt")
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        _, archive = parse_export_line(export.stdout)
+
+        shutil.rmtree(self.cache_root / "packages")
+        run = self.run_envy("import", str(archive))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual("made", (Path(run.stdout.strip()) / "made.txt").read_text().strip())
+        self.assertEqual([identity], [p.name for p in (self.cache_root / "packages").iterdir()])
+
+
 class TestFetchOnlyExport(EnvyTestCase):
     """What a package without EXPORTABLE exports: its fetch/, for another machine to build
     from. The import must be able to finish the build with that and nothing else."""
