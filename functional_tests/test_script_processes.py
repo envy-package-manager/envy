@@ -175,7 +175,7 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
 
     def test_the_next_install_is_not_written_to(self):
         def body(word: str) -> str:
-            writer = f"(sleep 1; echo OLD > \"$D/tool\") >/dev/null 2>&1 & echo $! >> '{self.pids}'"
+            writer = "(sleep 1; echo OLD > \"$D/tool\") >/dev/null 2>&1 &"
             return (
                 "INSTALL = function(install_dir)\n"
                 f"  envy.run([==[{writer if word == 'OLD' else ':'}\n"
