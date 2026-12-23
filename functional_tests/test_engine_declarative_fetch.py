@@ -6,12 +6,14 @@ FETCH = [{...}, ...], and basic error handling (collision, bad SHA256).
 
 import io
 import os
+import shutil
 import tarfile
 from pathlib import Path
 import unittest
 
 from . import test_config
 from .env import EnvyTestCase
+from .git_server import GitServer
 
 # Inline test files for declarative fetch tests
 TEST_FILES = {
@@ -23,9 +25,6 @@ TEST_FILES = {
 
 class TestEngineDeclarativeFetch(EnvyTestCase):
     """Tests for declarative fetch phase (package fetching)."""
-
-    # Some cases clone real github repos; relax the watchdog for network latency.
-    envy_watchdog_timeout = 60
 
     def setUp(self):
         super().setUp()
@@ -461,13 +460,23 @@ FETCH = {{
             "3", result.stderr, f"Expected 3 files mentioned: {result.stderr}"
         )
 
+    def serve_ninja(self) -> str:
+        """The git:// url of a local ninja.git holding a README.md at tag v1.13.2."""
+        if shutil.which("git") is None:
+            self.skipTest("git binary not available")
+        repo = self.make_git_repo({"README.md": "# ninja\n"}, "ninja")
+        self.git("tag", "v1.13.2", cwd=repo)
+        server = GitServer(repo.parent)
+        self.addCleanup(server.close)
+        return f"git://127.0.0.1:{server.port}/{repo.name}"
+
     def test_declarative_fetch_git(self):
         """Spec with git fetch downloads repository."""
         spec_content = """-- Test declarative fetch with git repository
 IDENTITY = "local.fetch_git_test@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -489,7 +498,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
     g:close()
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "fetch_git_test.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
@@ -505,7 +514,7 @@ end
 IDENTITY = "local.git_location_test@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -527,7 +536,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
 
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "git_location_test.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
@@ -542,7 +551,7 @@ end
 IDENTITY = "local.git_no_cache@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -554,7 +563,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
     f:close()
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "git_no_cache.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
