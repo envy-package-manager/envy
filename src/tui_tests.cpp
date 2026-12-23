@@ -1380,6 +1380,32 @@ TEST_CASE_FIXTURE(captured_output, "a shrinking live region leaves no blank line
   CHECK(stream().find("\x1b[0J") != std::string::npos);
 }
 
+TEST_CASE_FIXTURE(captured_output, "a live region never outgrows the terminal") {
+  envy::tui::test::g_terminal_width = 120;
+  envy::tui::test::g_isatty = true;
+  envy::tui::test::g_terminal_height = 4;
+
+  std::vector<envy::tui::section_frame> rows;
+  for (int i{ 0 }; i < 6; ++i) {
+    rows.push_back({ .label = "[p" + std::to_string(i) + "]",
+                     .content = envy::tui::static_text_data{ .text = "busy" } });
+  }
+
+  CHECK(envy::tui::test::paint_live_region(rows, 0) == 4);
+  CHECK(stream().find("[p2]") != std::string::npos);
+  CHECK(stream().find("[p3]") == std::string::npos);
+  CHECK(stream().find("... 3 more") != std::string::npos);
+
+  messages.clear();
+  CHECK(envy::tui::test::paint_live_region({ rows.begin(), rows.begin() + 4 }, 4) == 4);
+  CHECK(stream().find("more") == std::string::npos);  // exactly a screenful fits
+
+  messages.clear();
+  CHECK(envy::tui::test::paint_live_region(rows, 4, true) == 6);  // nothing repaints it
+  CHECK(stream().find("[p5]") != std::string::npos);
+  envy::tui::test::g_terminal_height = 0;
+}
+
 TEST_CASE("a child's children indent one level further, at any depth") {
   envy::tui::test::g_terminal_width = 120;
   envy::tui::test::g_isatty = false;

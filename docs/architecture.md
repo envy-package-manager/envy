@@ -842,6 +842,8 @@ name its own bundle without being handed the name; `nil` where no bundle is invo
 4. For each active section: `render_section_frame(cached_frame, width, ansi, now)`
 5. ANSI: update line count for next clear. Fallback: throttle (2s), print if changed.
 
+The region never outgrows the terminal: unfinished rows first, then `... N more`. The final frame shows every row.
+
 **Critical ordering:** Clear BEFORE flush prevents logs from being erased. Logs print where old progress was; new progress renders below logs.
 
 **Section frame types:**
@@ -854,7 +856,7 @@ name its own bundle without being handed the name; `nil` where no bundle is invo
 
 **Integration:** Phases delegate TUI management to `tui_actions` helpers (`run_progress`, `fetch_progress_tracker`, `extract_progress_tracker`)—single-responsibility, consistent formatting, testable in isolation. `envy.run()` auto-creates `run_progress` when spec has `tui_section`; Lua code gets TUI integration automatically.
 
-**Test API:** `#ifdef ENVY_UNIT_TEST` exposes `g_terminal_width`, `g_isatty`, `g_now` globals and `test::render_section_frame()` for pure rendering tests without TUI thread.
+**Test API:** `#ifdef ENVY_UNIT_TEST` exposes `g_terminal_width`, `g_terminal_height`, `g_isatty`, `g_now` globals and `test::render_section_frame()` for pure rendering tests without TUI thread.
 
 ### Log Formatting
 

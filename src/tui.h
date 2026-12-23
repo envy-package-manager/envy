@@ -157,6 +157,7 @@ class interactive_mode_guard {
 #ifdef ENVY_UNIT_TEST
 namespace test {
 extern int g_terminal_width;
+extern int g_terminal_height;
 extern bool g_isatty;
 extern std::chrono::steady_clock::time_point g_now;
 
@@ -169,7 +170,9 @@ std::string render_section_frame(section_frame const &frame,
 
 // One ANSI paint of the live region over `frames`, after a region `last_line_count`
 // lines tall; bytes go to the output handler. Returns the new region's height.
-int paint_live_region(std::vector<section_frame> const &frames, int last_line_count);
+int paint_live_region(std::vector<section_frame> const &frames,
+                      int last_line_count,
+                      bool final_paint = false);
 
 // Helper functions for testing ANSI-aware line padding and truncation
 int calculate_visible_length(std::string_view str);
