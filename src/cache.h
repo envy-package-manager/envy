@@ -237,6 +237,9 @@ class cache : unmovable {
                                    bool wait,
                                    platform::file_lock::contended_cb_t on_contended = {});
 
+  // Held to compare and replace this tree's `latest`, which every envy version shares.
+  platform::file_lock lock_latest();
+
   // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.
   std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
 

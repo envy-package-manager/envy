@@ -669,6 +669,11 @@ platform::file_lock cache::lock_install(path const &manifest,
               : platform::file_lock::try_acquire(lock);
 }
 
+platform::file_lock cache::lock_latest() {
+  std::filesystem::create_directories(m->locks_dir());
+  return platform::file_lock{ m->locks_dir() / "envy.latest.lock" };
+}
+
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {
   path const envy_dir{ m->root_ / "envy" / std::string{ version } };
   path const binary_path{ envy_dir / platform::exe_name("envy") };

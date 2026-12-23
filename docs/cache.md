@@ -46,6 +46,7 @@
 │   └── hook.{bash,zsh,fish,ps1}  # User-wide only -- absent from a project-local tree
 └── locks/
     ├── {packages|spec|envy}.*.lock
+    ├── envy.latest.lock          # Held to compare and replace envy/latest
     └── install.{hash16}.lock     # One per manifest path: one install of it at a time
 ```
 
@@ -66,7 +67,7 @@ A command deploys only into the cache it resolves for its own work: its project'
 2. **Acquire lock:** `$CACHE/locks/envy.$VERSION.lock` (exclusive, blocking)
 3. **Re-check:** Another process may have completed deployment while waiting
 4. **Deploy:** Copy self to cache, extract embedded types alongside
-5. **Release lock:** Continue with requested command
+5. **Release lock:** Move `$CACHE/envy/latest` forward if older, under its own lock, then continue with requested command
 6. **Shell hooks:** written only when the root is *not* a project-local tree
 
 This uses the same locking strategy as spec and package installation (see Locking & Workspace Lifecycle below). Multiple concurrent envy instances (parallel CI, multiple terminals) safely coordinate without corruption or duplicate work. Each version is self-contained; deleting `envy/1.2.3/` removes that version completely.

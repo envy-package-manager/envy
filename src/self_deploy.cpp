@@ -24,19 +24,15 @@ namespace envy {
 
 namespace {
 
-void update_latest_if_newer(path const &envy_dir, std::string_view version) {
-  auto const latest_path{ envy_dir / "latest" };
-  try {
-    if (std::filesystem::exists(latest_path)) {
-      auto const content{ util_load_file(latest_path) };
-      std::string_view const current{ reinterpret_cast<char const *>(content.data()),
-                                      content.size() };
-      if (!version_is_newer(version, current)) { return; }
-    }
-  } catch (...) {
-    // TOCTOU race: file may vanish between exists() and load; treat as missing.
-  }
-  util_write_file(latest_path, version);
+void update_latest_if_newer(cache &c, path const &latest_path, std::string_view version) {
+  auto const newer{ [&] {  // an absent or unreadable `latest` is older than anything
+    return version_is_newer(version, util_read_file_or_empty(latest_path));
+  } };
+  if (!newer()) { return; }
+
+  // Asked again under the lock: another version may have written since.
+  auto const lock{ c.lock_latest() };
+  if (newer()) { util_write_file(latest_path, version); }
 }
 
 bool copy_binary(path const &src, path const &dst) {
@@ -91,7 +87,7 @@ bool deploy(cache &c) {
     util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
     if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
   }
-  update_latest_if_newer(result.envy_dir.parent_path(), ENVY_VERSION_STR);
+  update_latest_if_newer(c, result.envy_dir.parent_path() / "latest", ENVY_VERSION_STR);
   return true;
 }
 
