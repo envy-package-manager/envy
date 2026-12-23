@@ -124,7 +124,7 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
   - Cache entry fully purged—no persistent artifacts
   - Lock file deleted
 - Subsequent runs use the pair's CHECK verb (not cache marker) to skip work
-- Crash recovery: next locker deletes entire stale entry, starts fresh
+- Crash recovery: next locker deletes entire stale entry, starts fresh. A pair whose CHECK already passes is never locked again, so an entry left by an INSTALL killed after its work was done stays until the cache is cleared; nothing reads it
 
 ### Lock Destructor Three-Way Branch
 The `scoped_entry_lock` destructor never throws and handles three distinct completion modes:
