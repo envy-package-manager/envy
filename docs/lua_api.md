@@ -342,7 +342,8 @@ Every path envy hands a spec — phase arguments, `envy.package`, `envy.product`
 own separator throughout. envy assembles paths from a cache root, manifest text and
 Lua fragments, any of which may be spelled either way, so joining alone would
 otherwise yield `C:/cache/pkg\file`. Two APIs naming the same location always agree
-on spelling: `envy.product("jf")` equals `envy.package(provider) .. "jf"` exactly.
+on spelling: `envy.product("jf")` equals `envy.path.join(envy.package(provider), "jf")`
+exactly. Phase directory arguments end in a separator; `envy.package` does not.
 
 Archive entry paths (`envy.extract`'s `only` patterns) stay forward-slash on every
 platform, matching the archive formats themselves.
