@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -32,6 +33,12 @@ namespace {
 constexpr char kOnlyEntry[]{ "'only' entry" };
 constexpr char kArchivesEntry[]{ "'archives' entry" };
 constexpr char kOnlyUnmatched[]{ ": 'only' entries matched no archive contents:" };
+
+// libarchive can fail without a message, as on a zip cut between two entries.
+char const *error_text(archive *a) {
+  char const *const text{ archive_error_string(a) };
+  return text ? text : "unknown error";
+}
 
 struct archive_reader : unmovable {
   // A bare compressed stream reads as raw alone: its suffix already decided, and the
@@ -271,8 +278,15 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     }
   }
 
-  archive *a{ archive_write_new() };
-  if (!a) { throw_runtime_error({ "archive_write_new failed" }); }
+  std::unique_ptr<archive, int (*)(archive *)> const writer{ archive_write_new(),
+                                                             archive_write_free };
+  std::unique_ptr<archive_entry, void (*)(archive_entry *)> const owned_entry{
+    archive_entry_new(),
+    archive_entry_free
+  };
+  archive *const a{ writer.get() };
+  archive_entry *const entry{ owned_entry.get() };
+  if (!a || !entry) { throw_runtime_error({ "archive_write_new failed" }); }
 
   archive_write_set_format_pax_restricted(a);
   archive_write_add_filter_zstd(a);
@@ -280,12 +294,9 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
   ensure_directory(output_path);
 
   if (archive_write_open_filename(a, output_path.string().c_str()) != ARCHIVE_OK) {
-    std::string msg{ std::string("Failed to open output: ") + archive_error_string(a) };
-    archive_write_free(a);
-    throw_runtime_error({ msg });
+    throw_runtime_error({ "Failed to open output: ", error_text(a) });
   }
 
-  archive_entry *entry{ archive_entry_new() };
   std::uint64_t files_archived{ 0 };
   std::uint64_t bytes_processed{ 0 };
   std::vector<char> buffer(1024 * 1024);
@@ -301,7 +312,8 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
   } };
 
   for (auto const &[dir_entry, type, size] : plan) {
-    std::filesystem::path const rel{ dir_entry.path().lexically_relative(source_dir) };
+    auto const &path{ dir_entry.path() };
+    std::filesystem::path const rel{ path.lexically_relative(source_dir) };
     std::string const archived_path{ prefix + "/" + rel.generic_string() };
     bool const is_regular{ type == AE_IFREG };
 
@@ -310,60 +322,49 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     archive_entry_set_filetype(entry, type);
     archive_entry_set_size(entry, static_cast<la_int64_t>(size));
     if (type == AE_IFLNK) {
-      archive_entry_set_symlink(
-          entry,
-          std::filesystem::read_symlink(dir_entry.path()).string().c_str());
+      archive_entry_set_symlink(entry,
+                                std::filesystem::read_symlink(path).string().c_str());
     }
 
     // Preserve permissions
     std::error_code ec;
-    auto const perms{ std::filesystem::status(dir_entry.path(), ec).permissions() };
+    auto const perms{ std::filesystem::status(path, ec).permissions() };
     if (!ec) { archive_entry_set_perm(entry, static_cast<__LA_MODE_T>(perms)); }
 
     if (is_regular) { ++files_archived; }  // begun, as extract() counts
     report(rel, is_regular);
 
     if (archive_write_header(a, entry) != ARCHIVE_OK) {
-      std::string msg{ std::string("Failed to write header: ") + archive_error_string(a) };
-      archive_entry_free(entry);
-      archive_write_close(a);
-      archive_write_free(a);
-      throw_runtime_error({ msg });
+      throw_runtime_error({ "Failed to write header: ", error_text(a) });
     }
+    if (!is_regular) { continue; }
 
-    if (is_regular) {
-      std::ifstream in{ dir_entry.path(), std::ios::binary };
-      if (!in) {
-        archive_entry_free(entry);
-        archive_write_close(a);
-        archive_write_free(a);
-        throw_runtime_error({ "Failed to open file: ", dir_entry.path() });
-      }
+    std::ifstream in{ path, std::ios::binary };
+    if (!in) { throw_runtime_error({ "Failed to open file: ", path }); }
 
-      while (in) {
-        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        auto const bytes_read{ in.gcount() };
-        if (bytes_read > 0) {
-          if (archive_write_data(a, buffer.data(), static_cast<size_t>(bytes_read)) < 0) {
-            std::string msg{ std::string("Failed to write data: ") +
-                             archive_error_string(a) };
-            archive_entry_free(entry);
-            archive_write_close(a);
-            archive_write_free(a);
-            throw_runtime_error({ msg });
-          }
-          bytes_processed += static_cast<std::uint64_t>(bytes_read);
-          report(rel, true);
-        }
+    std::uint64_t copied{ 0 };
+    while (in) {
+      in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      auto const bytes_read{ in.gcount() };
+      if (bytes_read == 0) { break; }
+      if (archive_write_data(a, buffer.data(), static_cast<size_t>(bytes_read)) < 0) {
+        throw_runtime_error({ "Failed to write data: ", error_text(a) });
       }
+      copied += static_cast<std::uint64_t>(bytes_read);
+      bytes_processed += static_cast<std::uint64_t>(bytes_read);
+      report(rel, true);
+    }
+    if (copied != size) {  // libarchive would pad it to the size its header promised
+      throw_runtime_error(
+          { "Read ", copied, " of the ", size, " bytes expected from ", path });
     }
   }
 
-  archive_entry_free(entry);
-  archive_write_close(a);
-  archive_write_free(a);
+  // Closing flushes the last of the data, so a full disk may show only here.
+  if (archive_write_close(a) != ARCHIVE_OK) {
+    throw_runtime_error({ "Failed to finish archive: ", error_text(a) });
+  }
 
-  // Header sizes, not bytes read: libarchive wrote exactly what each header promised.
   if (auto const trailer{ extract_trailer_encode(totals) };
       !std::ofstream{ output_path, std::ios::binary | std::ios::app }
            .write(reinterpret_cast<char const *>(trailer.data()), trailer.size())
@@ -397,7 +398,13 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   if (archive_read_open_filename(reader.handle, archive_path.string().c_str(), 10240) !=
       ARCHIVE_OK) {
     throw_runtime_error(
-        { "Failed to open archive: ", archive_error_string(reader.handle) });
+        { "Failed to open archive ", archive_path, ": ", error_text(reader.handle) });
+  }
+
+  // Suffix promised compression, but no decompression filter matched -- the file is
+  // corrupt or has the wrong extension. Don't silently emit raw bytes.
+  if (bare_name && archive_filter_code(reader.handle, 0) == ARCHIVE_FILTER_NONE) {
+    throw_runtime_error({ "extract: not a valid compressed stream: ", archive_path });
   }
 
   archive_entry *entry{ nullptr };
@@ -430,20 +437,15 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     if (r == ARCHIVE_EOF) { break; }
 
     if (r != ARCHIVE_OK) {
-      throw_runtime_error(
-          { "Failed to read archive header: ", archive_error_string(reader.handle) });
+      throw_runtime_error({ "Failed to read an entry header in ",
+                            archive_path,
+                            ": ",
+                            error_text(reader.handle) });
     }
-
-    bool const is_raw_stream{ archive_format(reader.handle) == ARCHIVE_FORMAT_RAW };
 
     // Raw entries carry an unhelpful pathname ("data"); substitute the derived name
     // (e.g., bar.txt.gz -> bar.txt) and treat the entry as a regular file.
-    if (is_raw_stream && bare_name) {
-      // Suffix promised compression, but no decompression filter matched — the file
-      // is corrupt or has the wrong extension. Don't silently emit raw bytes.
-      if (archive_filter_code(reader.handle, 0) == ARCHIVE_FILTER_NONE) {
-        throw_runtime_error({ "extract: not a valid compressed stream: ", archive_path });
-      }
+    if (bare_name) {
       std::string const raw_pathname{ bare_name->string() };
       archive_entry_copy_pathname(entry, raw_pathname.c_str());
       archive_entry_set_filetype(entry, AE_IFREG);
@@ -543,24 +545,22 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     if (int const write_header_result{ archive_write_header(writer.handle, entry) };
         write_header_result != ARCHIVE_OK && write_header_result != ARCHIVE_WARN) {
       throw_runtime_error(
-          { "Failed to write entry header: ", archive_error_string(writer.handle) });
+          { "Failed to write entry header: ", error_text(writer.handle) });
     }
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
     // Raw-format entries report size as -1 (unknown); read regardless.
-    if (archive_entry_size(entry) > 0 || is_raw_stream) {
+    if (archive_entry_size(entry) > 0 || bare_name) {
       std::vector<char> buffer(1024 * 1024);
 
       la_ssize_t bytes_read{ 0 };
       while ((bytes_read =
                   archive_read_data(reader.handle, buffer.data(), buffer.size())) > 0) {
-        if (la_ssize_t const bytes_written{
-                archive_write_data(writer.handle,
-                                   buffer.data(),
-                                   static_cast<size_t>(bytes_read)) };
-            bytes_written < 0) {
+        if (archive_write_data(writer.handle,
+                               buffer.data(),
+                               static_cast<size_t>(bytes_read)) < 0) {
           throw_runtime_error(
-              { "Failed to write entry data: ", archive_error_string(writer.handle) });
+              { "Failed to write entry data: ", error_text(writer.handle) });
         }
 
         processed += static_cast<std::uint64_t>(bytes_read);
@@ -568,14 +568,15 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       }
 
       if (bytes_read < 0) {
-        throw_runtime_error(
-            { "Failed to read entry data: ", archive_error_string(reader.handle) });
+        throw_runtime_error({ "Failed to read entry data from ",
+                              archive_path,
+                              ": ",
+                              error_text(reader.handle) });
       }
     }
 
     if (archive_write_finish_entry(writer.handle) != ARCHIVE_OK) {
-      throw_runtime_error(
-          { "Failed to finish entry: ", archive_error_string(writer.handle) });
+      throw_runtime_error({ "Failed to finish entry: ", error_text(writer.handle) });
     }
   }
   platform::retype_symlinks(links);

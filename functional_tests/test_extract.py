@@ -106,6 +106,28 @@ def create_bare_xz(output_path: Path) -> None:
         f.write(BARE_CONTENT)
 
 
+class _Unseekable(io.RawIOBase):
+    """A pipe-like sink: zipfile then leaves each entry's size to a trailing descriptor."""
+
+    def __init__(self, sink: io.BytesIO) -> None:
+        self._sink = sink
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data) -> int:
+        return self._sink.write(data)
+
+
+def streamed_zip(files: dict[str, bytes], comment: bytes = b"") -> bytes:
+    sink = io.BytesIO()
+    with zipfile.ZipFile(_Unseekable(sink), "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+        zf.comment = comment
+    return sink.getvalue()
+
+
 class EnvyExtractTests(unittest.TestCase):
     def setUp(self) -> None:
         self._envy_binary = test_config.get_envy_executable()
@@ -382,6 +404,20 @@ class EnvyExtractTests(unittest.TestCase):
             self.assertIn("Extracted", result.stderr)
 
             self._verify_extracted_structure(Path(tmpdir))
+
+    def test_extract_names_a_zip_cut_between_entries(self) -> None:
+        """libarchive fails here without saying why; envy must still say which archive."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "cut.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                for name in ("a", "b", "c"):
+                    zf.writestr(name, name * 100)
+            data = archive.read_bytes()
+            archive.write_bytes(data[: data.rindex(b"PK\x03\x04")])
+
+            result = self._run_envy("extract", str(archive), str(Path(tmpdir) / "dest"))
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("cut.zip", result.stderr)
 
     def test_extract_to_current_directory(self) -> None:
         """Test extracting to current directory when destination is not specified."""
