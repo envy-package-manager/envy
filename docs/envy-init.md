@@ -618,12 +618,11 @@ function STAGE(fetch_dir, stage_dir, tmp_dir) end
 2. **Write bootstrap scripts** to `./tools/`
    - `envy` (bash) and/or `envy.bat` (batch), per `--platform`
    - Stamp `FALLBACK_VERSION` with running envy's version
-   - Stamp `ENVY_MIRROR` if `--mirror` provided
    - Set executable bit on `envy` (Unix)
 
 3. **Write manifest template** to `./envy.lua`
    - Stamp `-- @envy version "X.Y.Z"` with running envy's version
-   - Stamp `-- @envy platforms` from `--platform`
+   - Stamp `-- @envy platforms` from `--platform`, `-- @envy mirror` from `--mirror`
 
 4. **Extract type definitions** to `$CACHE/envy/$VERSION/`
    - Write embedded lua types
@@ -675,14 +674,4 @@ Next bootstrap run finds the cached version and skips download.
 
 ### `./tools/envy install` (version directive missing)
 
-Recovery flow when user accidentally deletes `@envy version` from manifest:
-
-1. **Bootstrap script executes**
-2. **Parse `@envy version`** → not found
-3. **Fall back to stamped version** → `FALLBACK_VERSION="1.2.3"`
-4. **Emit warning** → `WARNING: @envy version not found in envy.lua, using fallback 1.2.3`
-5. **Continue normally** → check cache, download if needed, exec
-6. **envy runs, detects missing directive** → restores `-- @envy version "1.2.3"` to manifest
-7. **Next run is clean** → no warning, reads version from manifest
-
-The fallback version is whatever envy created this bootstrap script—a reasonable default since it's the version the project was initialized with.
+The project floats: the cached `latest`, else the mirror's, else GitHub's newest release, else the version stamped in the script (see the directive table's note). Nothing writes the directive back—`envy use` refuses until you add one.
