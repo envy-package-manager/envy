@@ -160,10 +160,15 @@ class S3DownloadTest(S3Case):
         self.assertEqual(0, self.fetch("summed.bin").returncode)
         self.assertEqual(payload, self.dest.read_bytes())
 
+        self.stub.objects["summed.bin"] = os.urandom(4096)
         self.stub.checksum = "bad"
         run = self.fetch("summed.bin")
         self.assertNotEqual(0, run.returncode)
         self.assertIn("checksum", run.stderr.lower())
+        self.assertEqual(payload, self.dest.read_bytes(), "a failed fetch replaced a good file")
+
+        self.dest.unlink()
+        self.assertNotEqual(0, self.fetch("summed.bin").returncode)
         self.assertFalse(self.dest.exists(), "bytes that failed their checksum were kept")
 
     def test_throttled_request_is_retried_by_envy(self) -> None:
