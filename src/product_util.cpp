@@ -391,6 +391,7 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name) {
              "', the bin-dir name of another product's Windows file";
     }
   }
+  if (name.starts_with('-')) { return "starts with '-', which envy reads as an option"; }
   if (name.find('/') != std::string_view::npos) { return "names a path"; }
   if (name.ends_with('.')) { return "ends in '.', which Windows drops"; }
   if (util_iequals_ascii(name, "envy")) { return "is the launcher's name"; }

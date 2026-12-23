@@ -236,6 +236,8 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
   }
   for (auto const &[name, why] :
        std::initializer_list<std::pair<char const *, char const *>>{
+           { "-x", "starts with '-'" },
+           { "--", "starts with '-'" },
            { "lint:fix", "a character Windows file names forbid" },
            { "c:fix", "a character Windows file names forbid" },
            { "a|b", "a character Windows file names forbid" },
