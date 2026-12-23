@@ -57,6 +57,30 @@ class TestFilesystemErrorsReachTheUser(EnvyTestCase):
         self.assertIn(str(locked), run.stderr)
         self.assertIn("Permission denied", run.stderr)
 
+    @POSIX_ONLY
+    @unittest.skipIf(RUNNING_AS_ROOT, "root writes to read-only directories anyway")
+    def test_an_entry_that_cannot_be_completed_is_an_error_not_an_abort(self):
+        """envy marks an entry complete by creating a file in it; the disk may be full."""
+        bad = self.write_spec("bad.lua", (
+            'IDENTITY = "local.bad@v1"\nFETCH = function() end\n'
+            "INSTALL = function(install_dir)\n"
+            '  envy.run("echo x > \\"$D/tool\\"; chmod 555 \\"$D/..\\"",'
+            " { env = { D = install_dir } })\nend\n"))
+        slow = self.write_spec("slow.lua", (
+            'IDENTITY = "local.slow@v1"\nFETCH = function() end\n'
+            "INSTALL = function(install_dir)\n"
+            '  envy.run("sleep 0.5; echo x > \\"$D/tool\\"", { env = { D = install_dir } })\n'
+            "end\n"))
+        manifest = test_config.write_spec_manifest(
+            self.work, [("local.bad@v1", bad), ("local.slow@v1", slow)])
+        run = self.install(manifest)
+        entry, = self.pkg_entries("local.bad@v1")
+        self.addCleanup(entry.chmod, 0o755)
+        self.assertEqual(1, run.returncode, test_config.describe_exit(run))
+        self.assertIn("local.bad@v1", run.stderr)
+        self.assertRegex(run.stderr, r"envy-complete: Permission denied")
+        self.assertTrue(self.pkg_complete("local.slow@v1"), run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

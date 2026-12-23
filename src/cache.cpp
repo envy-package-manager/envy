@@ -465,13 +465,6 @@ cache::scoped_entry_lock::~scoped_entry_lock() {
 
   if (m->completed_) {
     disposition = "completed";
-    drop_dir(work_dir());
-    // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
-    if (!m->preserve_fetch_) { drop_dir(fetch_dir(), true); }
-    platform::touch_file(m->entry_dir_ / "envy-complete");
-    // Last: a fetch/ marked in an entry that never completed would stand in for FETCH.
-    if (m->preserve_fetch_) { mark_fetch_complete(); }
-    platform::flush_directory(m->entry_dir_);
   } else if (m->user_managed_) {
     disposition = "purged_user_managed";
     drop_dir(m->entry_dir_);
@@ -531,7 +524,17 @@ cache::scoped_entry_lock::ptr_t cache::scoped_entry_lock::make(
 
 cache::path cache::scoped_entry_lock::install_dir() const { return m->entry_dir_ / "pkg"; }
 
-void cache::scoped_entry_lock::mark_install_complete() { m->completed_ = true; }
+void cache::scoped_entry_lock::mark_install_complete() {
+  drop_dir(work_dir());
+  // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
+  if (!m->preserve_fetch_) { drop_dir(fetch_dir(), true); }
+  platform::touch_file(m->entry_dir_ / "envy-complete");
+  m->completed_ = true;  // whatever throws below, the destructor leaves pkg/ alone
+  // Last: a fetch/ marked in an entry that never completed would stand in for FETCH.
+  if (m->preserve_fetch_) { mark_fetch_complete(); }
+  platform::flush_directory(m->entry_dir_);
+}
+
 void cache::scoped_entry_lock::mark_user_managed() { m->user_managed_ = true; }
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
 
@@ -539,8 +542,6 @@ void cache::scoped_entry_lock::mark_fetch_complete() {
   std::filesystem::create_directories(fetch_dir());
   platform::touch_file(fetch_dir() / "envy-complete");
 }
-
-bool cache::scoped_entry_lock::is_install_complete() const { return m->completed_; }
 
 bool cache::scoped_entry_lock::is_fetch_complete() const {
   return std::filesystem::exists(fetch_dir() / "envy-complete");

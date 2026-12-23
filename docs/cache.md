@@ -110,10 +110,9 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 - Workspace separates `fetch/` (persists across failures) and `work/` (ephemeral, wiped each attempt).
 - Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt sets the old `fetch/` aside in `work/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again or is gone. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
 - `fetch/envy-complete` means `fetch/` alone builds the package, so `FETCH` is skipped. Only a fetch-only import writes it into an incomplete entry; a failed build never leaves one. A completed non-`EXPORTABLE` entry keeps `fetch/` and gains the marker, which is what `envy export` archives—unless `FETCH` cloned a git source into `work/stage/`: then `fetch/` is dropped and export refuses.
-- On success (INSTALL returns successfully):
-  - Envy auto-marks complete internally
-  - Lock destructor deletes `work/`, and `fetch/` unless kept for a fetch-only export
-  - Touches `entry/envy-complete`, then flushes the entry directory
+- On success (INSTALL returns successfully), `mark_install_complete()`:
+  - Deletes `work/`, and `fetch/` unless kept for a fetch-only export
+  - Touches `entry/envy-complete`, then flushes the entry directory; failing to is the package's error
 - Crash recovery: next locker deletes everything in the entry but `fetch/`—a spec or bundle entry's `fetch/` too.
 
 ### SETUP Pair Entries (Ephemeral Cache)
@@ -128,10 +127,8 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 - Crash recovery: next locker deletes entire stale entry, starts fresh
 
 ### Lock Destructor Three-Way Branch
-The `scoped_entry_lock` destructor handles three distinct completion modes:
-1. **Success (completed_):** Cache-managed package finished installation
-   - Delete `work/`, and `fetch/` unless preserved
-   - Create the `envy-complete` marker and flush the entry directory
+The `scoped_entry_lock` destructor never throws and handles three distinct completion modes:
+1. **Success (completed_):** `mark_install_complete()` already finished the entry; nothing to do
 2. **User-managed (user_managed_):** Ephemeral workspace no longer needed
    - Delete entire `entry_dir` (all subdirectories)
    - No `envy-complete` marker created

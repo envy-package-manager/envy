@@ -59,25 +59,16 @@ struct temp_cache_fixture {
   std::unique_ptr<envy::cache> cache;
 };
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "repeated mark_install_complete calls are safe") {
-  auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
+TEST_CASE_FIXTURE(temp_cache_fixture,
+                  "an entry that cannot be marked complete throws and is abandoned") {
+  auto result{ cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef") };
   REQUIRE(result.lock != nullptr);
+  std::ofstream{ result.pkg_path / "output.txt" } << "installed";
 
-  // Write something to install_dir
-  auto install_file = result.lock->install_dir() / "output.txt";
-  {
-    std::ofstream ofs{ install_file };
-    ofs << "installed";
-  }  // Ensure file is closed before calling mark_install_complete
-
-  // Call mark_install_complete once (multiple calls tested in destructor idempotency)
-  result.lock->mark_install_complete();
-
-  // Should complete successfully without error
-  CHECK(true);
-
-  // Explicitly destroy the lock before fixture destructor runs
+  std::filesystem::create_directory(result.entry_path / "envy-complete");  // in its way
+  CHECK_THROWS_AS(result.lock->mark_install_complete(), std::system_error);
   result.lock.reset();
+  CHECK_FALSE(std::filesystem::exists(result.pkg_path));
 }
 
 TEST_CASE_FIXTURE(temp_cache_fixture, "cache root path") {

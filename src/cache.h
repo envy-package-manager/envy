@@ -147,11 +147,12 @@ class cache : unmovable {
                       std::chrono::steady_clock::time_point lock_acquired_at);
     ~scoped_entry_lock();
 
+    // The last use of a finished entry: drops work/ and fetch/, then creates envy-complete.
+    // Throws if it cannot, and the destructor treats the entry as failed.
     void mark_install_complete();
     void mark_user_managed();
     void mark_fetch_complete();  // an import's: fetch/ is whole, FETCH need not run
-    void mark_preserve_fetch();  // keep fetch/, marked complete, past a completed install
-    bool is_install_complete() const;
+    void mark_preserve_fetch();  // before completing: keep fetch/, marked complete
     bool is_fetch_complete() const;
 
     path install_dir() const;
