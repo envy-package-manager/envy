@@ -146,7 +146,7 @@ Redirect it to a file to keep it — `cmd >log 2>&1 &` (bash/sh), `start /b cmd 
 All relative paths resolve against phase's run_dir. An empty path (`nil` included) is an error, `envy.exists` too—never the run_dir itself; write `"."` for that.
 
 ### envy.copy(src, dst)
-Copy file or directory recursively; creates parent directories.
+Copy file or directory recursively; creates parent directories. A directory never copies into itself.
 
 ### envy.move(src, dst)
 Move/rename file or directory.

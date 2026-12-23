@@ -64,6 +64,11 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
           throw_runtime_error({ "envy.copy: source not found: ", src });
         }
 
+        bool const tree{ std::filesystem::is_directory(src) };
+        if (tree && util_path_inside(util_canonical_path(dst), src)) {  // copies its copy
+          throw_runtime_error({ "envy.copy: cannot copy ", src, " into itself: ", dst });
+        }
+
         // If copying file to directory, append filename
         if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
           dst = dst / src.filename();
@@ -75,7 +80,7 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
           std::filesystem::create_directories(dst.parent_path());
         }
 
-        if (std::filesystem::is_directory(src)) {
+        if (tree) {
           std::filesystem::copy(src,
                                 dst,
                                 std::filesystem::copy_options::recursive |

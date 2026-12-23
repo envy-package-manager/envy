@@ -269,5 +269,30 @@ end
         self.assertIn("envy.remove: empty path", run.stderr)
 
 
+class TestCopyIntoItself(EnvyTestCase):
+    def test_it_is_refused_before_anything_is_written(self):
+        """It used to copy its own copy until the path was too long, and leave the nest."""
+        tree = self.work / "d"
+        (tree / "sub").mkdir(parents=True)
+        (tree / "sub" / "f").write_text("x", encoding="utf-8")
+        before = sorted(tree.rglob("*"))
+        d = self.lua_path(tree)
+        for src, dst in (
+            (d, f"{d}/inner"),
+            (d, f"{d}/new/deeper"),
+            (f"{d}/sub", f"{d}/sub/inner"),
+            (f"{d}/sub/../sub", f"{d}/sub"),
+        ):
+            with self.subTest(src=src, dst=dst):
+                self.assertIn(
+                    "envy.copy: cannot copy", self.lua_error(f'envy.copy("{src}", "{dst}")')
+                )
+                self.assertEqual(before, sorted(tree.rglob("*")))
+
+        sibling = self.run_lua(f'envy.copy("{d}/sub", "{d}/sub2")\n')
+        self.assertEqual(0, sibling.returncode, sibling.stderr)
+        self.assertTrue((tree / "sub2" / "f").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
