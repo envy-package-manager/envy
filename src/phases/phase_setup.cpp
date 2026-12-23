@@ -54,6 +54,7 @@ bool run_pair_check_command(pkg *p,
   cfg.on_stderr_line = cfg.on_stdout_line;
   cfg.cwd = project_root;
   cfg.shell = pkg_default_shell(p);
+  cfg.terminal = shell_terminal::SHARED;
   std::string const what{ p->cfg->identity + " " + context };
   std::string const text{ product_expand(cmd,
                                          { .p = p,

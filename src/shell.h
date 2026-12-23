@@ -67,6 +67,13 @@ inline constexpr shell_choice kShellPlatformDefault{ shell_choice::bash };
 // Resolve manifest default shell (or platform default if unset)
 resolved_shell shell_resolve_default(default_shell_cfg_t const *cfg);
 
+// How a script relates to the terminal envy runs on.
+enum class shell_terminal {
+  DETACHED,     // has none, in a session of its own: a prompt fails instead of waiting
+  SHARED,       // envy's foreground group, so `sudo` can prompt on /dev/tty; stdin closed
+  INTERACTIVE,  // SHARED with envy's stdin; without line callbacks, its output is stderr
+};
+
 struct shell_run_cfg {
   std::function<void(std::string_view)> on_output_line;
   std::function<void(std::string_view)> on_stdout_line;
@@ -75,6 +82,7 @@ struct shell_run_cfg {
   shell_env_t env;
   resolved_shell shell{ shell_resolve_default(nullptr) };
   bool check{ true };
+  shell_terminal terminal{ shell_terminal::DETACHED };
 };
 
 shell_choice shell_parse_choice(std::optional<std::string_view> value);
@@ -140,6 +148,10 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl);
 void shell_init();
 
 shell_env_t shell_getenv();
+
+// Returns when the shell exits. On POSIX a DETACHED script that fails, and any script when
+// a line callback throws, takes everything it started with it; one that succeeds may leave
+// processes behind.
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg);
 
 // `name` searched along `path_list` (PATHEXT applied on Windows), relative entries under

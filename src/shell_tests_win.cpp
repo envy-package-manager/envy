@@ -249,6 +249,38 @@ TEST_CASE("shell_run returns when child exits with descendant holding pipes") {
   CHECK(lines[0] == "hi");
 }
 
+TEST_CASE("shell_run returns when child exits with descendant still writing") {
+  envy::shell_run_cfg const inv{
+    .on_output_line = [](std::string_view) { ::Sleep(1); },  // slower than the writer
+    .env = envy::shell_getenv(),
+    .shell = envy::shell_choice::cmd,
+  };
+  auto const start{ std::chrono::steady_clock::now() };
+  auto const result{ envy::shell_run(
+      "start /b cmd /c \"for /L %%i in (1,1,200000) do @echo " + std::string(400, 'x') +
+          "\"\necho hi",
+      inv) };
+  std::chrono::duration<double> const elapsed{ std::chrono::steady_clock::now() - start };
+  CHECK(result.exit_code == 0);
+  CHECK(elapsed.count() < kExitLatencyBudgetSec);
+}
+
+TEST_CASE("shell_run: a detached script that fails takes what it started with it") {
+  std::string const marker{ "envy-test-" + std::to_string(::GetCurrentProcessId()) };
+  auto const event{ ::CreateEventA(nullptr, TRUE, FALSE, marker.c_str()) };
+  REQUIRE(event != nullptr);
+  envy::shell_run_cfg const inv{ .env = envy::shell_getenv(),
+                                 .shell = envy::shell_choice::powershell };
+  auto const result{ envy::shell_run(
+      "Start-Process powershell -NoNewWindow -ArgumentList '-NoProfile','-Command',"
+      "'Start-Sleep 1; [Threading.EventWaitHandle]::OpenExisting(''" +
+          marker + "'').Set()'\nexit 3",
+      inv) };
+  CHECK(result.exit_code == 3);
+  CHECK(::WaitForSingleObject(event, 2500) == WAIT_TIMEOUT);  // set if it lived on
+  ::CloseHandle(event);
+}
+
 TEST_CASE("shell_run delivers all pre-exit output despite lingering descendant") {
   std::vector<std::string> lines;
   double const elapsed{ run_with_lingering_descendant(

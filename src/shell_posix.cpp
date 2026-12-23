@@ -9,14 +9,11 @@
 #include "util.h"
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
-#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -27,6 +24,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -114,7 +112,8 @@ void write_all(int fd, char const *data, size_t size) {
   }
 }
 
-std::string create_temp_script(std::string_view script) {
+// The script on disk; `running` deletes it.
+std::string create_temp_script(std::string_view script, live_script &running) {
   auto tmp_dir{ std::filesystem::temp_directory_path() };
   std::string pattern{ (tmp_dir / "envy-shell-XXXXXX").string() };
 
@@ -126,6 +125,7 @@ std::string create_temp_script(std::string_view script) {
     throw_system_error(errno, std::generic_category(), { "mkstemp failed" });
   }
   fd_cleanup fd_guard{ fd };
+  running.set_file(path_buffer.data());
 
   std::string content{ script };
   if (!content.empty() && content.back() != '\n') { content.push_back('\n'); }
@@ -161,12 +161,14 @@ void dispatch_line(pipe_state const &pipe,
   if (cfg.on_output_line) { cfg.on_output_line(line); }
 }
 
-void emit_complete_lines(pipe_state &pipe, shell_run_cfg const &cfg) {
-  size_t newline{ 0 };
-  while ((newline = pipe.pending.find('\n')) != std::string::npos) {
-    dispatch_line(pipe, std::string_view{ pipe.pending }.substr(0, newline), cfg);
-    pipe.pending.erase(0, newline + 1);
+// `scanned`: how much of `pending`'s start is known to hold no newline.
+void emit_complete_lines(pipe_state &pipe, size_t scanned, shell_run_cfg const &cfg) {
+  std::string_view const text{ pipe.pending };
+  size_t line{ 0 };
+  for (size_t end; (end = text.find('\n', scanned)) != text.npos; line = scanned = end + 1) {
+    dispatch_line(pipe, text.substr(line, end - line), cfg);
   }
+  pipe.pending.erase(0, line);
 }
 
 void close_pipe(pipe_state &pipe, shell_run_cfg const &cfg) {
@@ -177,107 +179,66 @@ void close_pipe(pipe_state &pipe, shell_run_cfg const &cfg) {
   pipe.closed = true;
 }
 
-enum class read_status { progress, would_block, eof };
-
-read_status read_pipe(pipe_state &pipe, shell_run_cfg const &cfg, std::string &chunk) {
-  ssize_t const read_bytes{ ::read(pipe.read_fd.get(), chunk.data(), chunk.size()) };
-  if (read_bytes == 0) { return read_status::eof; }
-  if (read_bytes == -1) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK) { return read_status::would_block; }
-    if (errno == EINTR) { return read_status::progress; }
-    throw_system_error(errno, std::generic_category(), { "read failed" });
+// Waits for output, reads up to `limit` bytes of it and returns how many; 0 is EOF.
+size_t read_pipe(pipe_state &pipe, size_t limit, shell_run_cfg const &cfg) {
+  char chunk[kChunkSize];
+  ssize_t got{ 0 };
+  while ((got = ::read(pipe.read_fd.get(), chunk, std::min(limit, sizeof(chunk)))) == -1) {
+    if (errno != EINTR) {
+      throw_system_error(errno, std::generic_category(), { "read failed" });
+    }
   }
-  pipe.pending.append(chunk.data(), static_cast<size_t>(read_bytes));
-  emit_complete_lines(pipe, cfg);
-  return read_status::progress;
+  size_t const scanned{ pipe.pending.size() };
+  pipe.pending.append(chunk, static_cast<size_t>(got));
+  emit_complete_lines(pipe, scanned, cfg);
+  return static_cast<size_t>(got);
 }
 
-class child_process {
- public:
-  explicit child_process(pid_t pid) : pid_{ pid } {}
-  ~child_process() {
-    if (pid_ == -1) { return; }
-    ::kill(pid_, SIGKILL);
-    reap(true);
-  }
+shell_result to_result(int status) {
+  if (WIFEXITED(status)) { return { .exit_code = WEXITSTATUS(status), .signal = {} }; }
+  if (!WIFSIGNALED(status)) { return { .exit_code = status, .signal = {} }; }
+  int const sig{ WTERMSIG(status) };
+  return { .exit_code = kSignalExitBase + sig, .signal = sig };
+}
 
-  child_process(child_process const &) = delete;
-  child_process &operator=(child_process const &) = delete;
-
-  bool try_reap() { return pid_ == -1 || reap(false); }  // non-blocking exit check
-
-  shell_result wait() {
-    if (pid_ != -1 && !reap(true)) {
-      throw_system_error(errno, std::generic_category(), { "waitpid failed" });
-    }
-    return result_;
-  }
-
- private:
-  bool reap(bool block) {
-    int status{ 0 };
-    pid_t result{ 0 };
-    while ((result = ::waitpid(pid_, &status, block ? 0 : WNOHANG)) == -1 &&
-           errno == EINTR) {}
-    if (result != pid_) { return false; }
-    pid_ = -1;
-    if (WIFEXITED(status)) {
-      result_ = { .exit_code = WEXITSTATUS(status), .signal = std::nullopt };
-    } else if (WIFSIGNALED(status)) {
-      int const sig{ WTERMSIG(status) };
-      result_ = { .exit_code = kSignalExitBase + sig, .signal = sig };
-    } else {
-      result_ = { .exit_code = status, .signal = std::nullopt };
-    }
-    return true;
-  }
-
-  pid_t pid_;
-  shell_result result_{};
-};
-
-// The child is gone; flush what is already buffered instead of waiting for EOF, which a
-// surviving descendant holding an inherited write end would delay for its own lifetime.
-void drain_after_exit(std::array<pipe_state, 2> &pipes, shell_run_cfg const &cfg) {
-  std::string chunk(kChunkSize, '\0');
-  bool inherited{ false };
-
+// The child is gone; take what it left in the pipes. Neither EOF nor an empty pipe can be
+// waited for: a descendant holding the write end may outlive it, writing all the while.
+void drain_after_exit(std::vector<pipe_state> &pipes, shell_run_cfg const &cfg) {
+  bool held{ false };
   for (auto &pipe : pipes) {
     if (pipe.closed) { continue; }
-
-    int const flags{ ::fcntl(pipe.read_fd.get(), F_GETFL, 0) };
-    if (flags == -1 || ::fcntl(pipe.read_fd.get(), F_SETFL, flags | O_NONBLOCK) == -1) {
-      throw_system_error(errno, std::generic_category(), { "fcntl failed" });
+    int buffered{ 0 };
+    if (::ioctl(pipe.read_fd.get(), FIONREAD, &buffered) == -1) {
+      throw_system_error(errno, std::generic_category(), { "ioctl(FIONREAD) failed" });
     }
-
-    read_status status{ read_status::progress };
-    while (status == read_status::progress) { status = read_pipe(pipe, cfg, chunk); }
-    inherited = inherited || status == read_status::would_block;
+    for (size_t left{ static_cast<size_t>(buffered) }; left > 0;) {
+      size_t const got{ read_pipe(pipe, left, cfg) };
+      if (got == 0) { break; }
+      left -= got;
+    }
+    pollfd writer{ .fd = pipe.read_fd.get(), .events = POLLIN, .revents = 0 };
+    held = held || (::poll(&writer, 1, 0) != -1 && !(writer.revents & POLLHUP));
     close_pipe(pipe, cfg);
   }
-
-  if (inherited) {
+  if (held) {
     tui::debug(
         "shell: child exited with output pipes still held by a descendant; "
         "output written after this point is dropped");
   }
 }
 
-void stream_pipes(std::array<pipe_state, 2> &pipes,
-                  child_process &child,
-                  shell_run_cfg const &cfg) {
-  std::array<pollfd, 2> poll_fds{};
-  std::string chunk(kChunkSize, '\0');
-  size_t closed_count{ 0 };
-
-  for (size_t i{ 0 }; i < pipes.size(); ++i) {
-    poll_fds[i].fd = pipes[i].read_fd.get();
-    poll_fds[i].events = POLLIN;
-    poll_fds[i].revents = 0;
+shell_result stream_until_exit(std::vector<pipe_state> &pipes,
+                               live_script &child,
+                               shell_run_cfg const &cfg) {
+  std::vector<pollfd> poll_fds;
+  for (auto const &pipe : pipes) {
+    poll_fds.push_back({ .fd = pipe.read_fd.get(), .events = POLLIN, .revents = 0 });
   }
 
-  while (closed_count < pipes.size()) {
-    if (::poll(poll_fds.data(), poll_fds.size(), kPollIntervalMs) == -1) {
+  // Pipe EOF means every writer let go, not that the child exited - poll for exit too.
+  while (!std::ranges::all_of(pipes, &pipe_state::closed)) {
+    if (::poll(poll_fds.data(), static_cast<nfds_t>(poll_fds.size()), kPollIntervalMs) ==
+        -1) {
       if (errno == EINTR) { continue; }
       throw_system_error(errno, std::generic_category(), { "poll failed" });
     }
@@ -288,28 +249,24 @@ void stream_pipes(std::array<pipe_state, 2> &pipes,
       if (revents & (POLLERR | POLLNVAL)) {
         throw_runtime_error({ "poll failed on child pipe" });
       }
-      if (read_pipe(pipes[i], cfg, chunk) != read_status::eof) { continue; }
-
+      if (read_pipe(pipes[i], kChunkSize, cfg) > 0) { continue; }
       close_pipe(pipes[i], cfg);
-      ++closed_count;
-      poll_fds[i].fd = -1;
-      poll_fds[i].events = 0;
-      poll_fds[i].revents = 0;
+      poll_fds[i] = { .fd = -1, .events = 0, .revents = 0 };
     }
 
-    // Pipe EOF means every writer let go, not that the child exited - poll for exit too.
-    if (child.try_reap()) {
+    if (auto const status{ child.wait(false) }) {
       drain_after_exit(pipes, cfg);
-      return;
+      return to_result(*status);
     }
   }
+  return to_result(*child.wait(true));
 }
 
 // Runs in the forked child of a multithreaded parent: async-signal-safe calls only, so
 // write(2) rather than perror, whose stdio lock may have died with another thread.
-[[noreturn]] void child_fail(char const *what) {
+[[noreturn]] void child_fail(char const *what, char const *path) {
   char const *const why{ std::strerror(errno) };
-  for (char const *part : { what, ": ", why, "\n" }) {
+  for (char const *part : { what, " ", path, ": ", why, "\n" }) {
     [[maybe_unused]] auto const n{ ::write(STDERR_FILENO, part, std::strlen(part)) };
   }
   _exit(kChildErrorExit);
@@ -354,27 +311,48 @@ class inherited_fds {
 #endif
 };
 
-[[noreturn]] void exec_child_process(int stdout_fd,
-                                     int stderr_fd,
+// The child's stdio: -1 for stdin is /dev/null; the parent's own for a descriptor equal to
+// its target.
+struct child_stdio {
+  int in;
+  int out;
+  int err;
+};
+
+[[noreturn]] void exec_child_process(child_stdio stdio,
                                      inherited_fds &inherited,
                                      std::optional<std::filesystem::path> const &cwd,
                                      std::vector<char *> const &argv,
                                      std::vector<char *> const &envp) {
-  int const null_fd{ ::open("/dev/null", O_RDONLY) };
-  if (null_fd == -1) { child_fail("open /dev/null"); }
-
-  for (auto const &[src, dst] : { std::pair{ null_fd, STDIN_FILENO },
-                                  std::pair{ stdout_fd, STDOUT_FILENO },
-                                  std::pair{ stderr_fd, STDERR_FILENO } }) {
-    if (::dup2(src, dst) == -1) { child_fail("dup2"); }
+  if (stdio.in == -1 && (stdio.in = ::open("/dev/null", O_RDONLY)) == -1) {
+    child_fail("cannot open", "/dev/null");
   }
 
-  inherited.close_all();  // the three originals just duplicated go with the rest
+  for (auto const &[src, dst] : { std::pair{ stdio.in, STDIN_FILENO },
+                                  std::pair{ stdio.out, STDOUT_FILENO },
+                                  std::pair{ stdio.err, STDERR_FILENO } }) {
+    if (src != dst && ::dup2(src, dst) == -1) { child_fail("cannot redirect", "stdio"); }
+  }
 
-  if (cwd && ::chdir(cwd->c_str()) == -1) { child_fail("chdir"); }
+  inherited.close_all();  // the originals just duplicated go with the rest
+
+  if (cwd && ::chdir(cwd->c_str()) == -1) { child_fail("cannot enter", cwd->c_str()); }
 
   ::execve(argv[0], argv.data(), envp.data());
-  child_fail("execve");
+  child_fail("cannot run", argv[0]);
+}
+
+struct output_pipe {
+  fd_cleanup read_end;
+  fd_cleanup write_end;
+};
+
+output_pipe make_pipe() {
+  int fds[2];
+  if (::pipe(fds) == -1) {
+    throw_system_error(errno, std::generic_category(), { "pipe failed" });
+  }
+  return { fd_cleanup{ fds[0] }, fd_cleanup{ fds[1] } };
 }
 
 }  // namespace
@@ -423,16 +401,10 @@ shell_env_t shell_getenv() {
 }
 
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
-  // Determine if we need a script file or pass inline
-  bool const is_inline{ std::holds_alternative<custom_shell_inline>(cfg.shell) };
-
-  std::string script_path{};
-  std::unique_ptr<scoped_path_cleanup> cleanup;
-
-  if (!is_inline) {
-    script_path = create_temp_script(script);
-    cleanup = std::make_unique<scoped_path_cleanup>(std::filesystem::path{ script_path });
-  }
+  live_script child;
+  std::string const script_path{ std::holds_alternative<custom_shell_inline>(cfg.shell)
+                                     ? std::string{}
+                                     : create_temp_script(script, child) };
 
   // Build argv based on shell type
   std::vector<std::string> argv_strings{ envy::visit(
@@ -470,20 +442,14 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
     return std::pair{ std::move(strings), std::move(pointers) };
   }() };
 
-  int stdout_pipefd[2];
-  if (::pipe(stdout_pipefd) == -1) {
-    throw_system_error(errno, std::generic_category(), { "pipe failed" });
+  bool const interactive{ cfg.terminal == shell_terminal::INTERACTIVE };
+  bool const piped{ !interactive || cfg.on_output_line || cfg.on_stdout_line ||
+                    cfg.on_stderr_line };
+  std::optional<output_pipe> out, err;
+  if (piped) {
+    out.emplace(make_pipe());
+    err.emplace(make_pipe());
   }
-
-  int stderr_pipefd[2];
-  if (::pipe(stderr_pipefd) == -1) {
-    throw_system_error(errno, std::generic_category(), { "pipe failed" });
-  }
-
-  fd_cleanup stdout_read_end{ stdout_pipefd[0] };
-  fd_cleanup stdout_write_end{ stdout_pipefd[1] };
-  fd_cleanup stderr_read_end{ stderr_pipefd[0] };
-  fd_cleanup stderr_write_end{ stderr_pipefd[1] };
 
   // Built before the fork: the child may not allocate.
   std::vector<char *> argv;
@@ -492,31 +458,28 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   argv.push_back(nullptr);
   inherited_fds inherited;
 
-  pid_t const child{ ::fork() };
-  if (child == -1) {
+  pid_t const pid{ child.fork(cfg.terminal == shell_terminal::DETACHED) };
+  if (pid == -1) {
     throw_system_error(errno, std::generic_category(), { "fork failed" });
   }
-
-  if (child == 0) {  // child process exits in exec_child_process
-    exec_child_process(stdout_write_end.get(),
-                       stderr_write_end.get(),
+  if (pid == 0) {  // unpiped output is all stderr: envy's stdout is its own
+    exec_child_process({ .in = interactive ? STDIN_FILENO : -1,
+                         .out = piped ? out->write_end.get() : STDERR_FILENO,
+                         .err = piped ? err->write_end.get() : STDERR_FILENO },
                        inherited,
                        cfg.cwd,
                        argv,
                        envp);
   }
 
-  stdout_write_end.release();  // Parent: close write ends and stream output
-  stderr_write_end.release();
-
-  child_process child_proc{ child };  // kills and reaps if streaming throws
-  std::array<pipe_state, 2> pipes{
-    pipe_state{ std::move(stdout_read_end), shell_stream::std_out, {}, false },
-    pipe_state{ std::move(stderr_read_end), shell_stream::std_err, {}, false },
-  };
-
-  stream_pipes(pipes, child_proc, cfg);
-  return child_proc.wait();
+  std::vector<pipe_state> pipes;
+  if (piped) {
+    out->write_end.release();  // the child holds the only ones left
+    err->write_end.release();
+    pipes.push_back({ std::move(out->read_end), shell_stream::std_out, {}, false });
+    pipes.push_back({ std::move(err->read_end), shell_stream::std_err, {}, false });
+  }
+  return stream_until_exit(pipes, child, cfg);
 }
 
 }  // namespace envy

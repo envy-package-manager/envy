@@ -357,7 +357,8 @@ def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int
             proc.kill()
             proc.wait()
             return None, b"".join(chunks)
-        return proc.returncode, b"".join(chunks)
+        # Not returncode: the end of the output can beat the exit poll() reports.
+        return proc.wait(), b"".join(chunks)
     finally:
         os.close(secondary)
         os.close(primary)

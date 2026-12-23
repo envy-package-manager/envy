@@ -880,7 +880,10 @@ void product_run_phase_script(pkg *p,
                                       shell,
                                       section,
                                       cache_root,
-                                      std::move(env));
+                                      std::move(env),
+                                      phase == pkg_phase::pkg_setup
+                                          ? shell_terminal::SHARED
+                                          : shell_terminal::DETACHED);
 }
 
 }  // namespace envy

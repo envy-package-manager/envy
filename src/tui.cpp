@@ -1389,6 +1389,20 @@ bool section_has_content(section_handle h) {
   return it != s_progress.sections.end() && it->has_content;
 }
 
+void show_cursor_from_signal() noexcept {
+  if (!s_progress.cursor_hidden.exchange(false)) { return; }
+  constexpr char kRestore[]{ "\x1b[?7h\x1b[?25h" };  // kAnsiEnableWrap, kAnsiShowCursor
+#ifdef _WIN32
+  ::WriteFile(::GetStdHandle(STD_ERROR_HANDLE),
+              kRestore,
+              sizeof(kRestore) - 1,
+              nullptr,
+              nullptr);
+#else
+  [[maybe_unused]] auto const n{ ::write(STDERR_FILENO, kRestore, sizeof(kRestore) - 1) };
+#endif
+}
+
 void acquire_interactive_mode() {
   s_progress.interactive_mutex.lock();  // a frame in flight finishes; none starts after
   pause_rendering();

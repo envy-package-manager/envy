@@ -94,7 +94,9 @@ Execute shell script in phase context.
   - `quiet` — suppress output (default: false)
   - `capture` — capture stdout/stderr (default: false)
   - `check` — throw on non-zero exit (default: true)
-  - `interactive` — enable TTY passthrough (default: false)
+  - `interactive` — the script gets envy's stdin, and its output reaches stderr as written,
+    so prompts work (default: false); one runs at a time. With `capture`, a prompt shows
+    only once its line ends
 
 **Returns:** `{ exit_code, stdout, stderr }`
 
@@ -141,6 +143,15 @@ if res.exit_code ~= 0 then error("foo not installed") end
 descendants do; output a backgrounded grandchild writes after that point is dropped.
 Redirect it to a file to keep it — `cmd >log 2>&1 &` (bash/sh), `start /b cmd >log 2>&1`
 (cmd), `Start-Process -RedirectStandardOutput log` (powershell).
+
+**What a script leaves behind:** a phase script that fails takes everything it backgrounded
+with it; one that succeeds leaves it running. When a signal ends envy (Ctrl-C, SIGTERM,
+SIGHUP, SIGQUIT), phase scripts are killed outright; SETUP and `interactive` scripts get the
+signal and 2 s to clean up. `kill -9` of envy runs no cleanup: Linux still kills the shell
+itself, macOS nothing.
+
+**Terminal:** phase scripts have none — reading `/dev/tty` fails instead of waiting. SETUP
+scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interactive`.
 
 ---
 

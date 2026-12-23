@@ -12,8 +12,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <signal.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -117,8 +119,12 @@ TEST_CASE("shell_run handles invalid working directory") {
                            .cwd = "/nonexistent/directory/path",
                            .env = envy::shell_getenv(),
                            .shell = envy::shell_choice::bash };
+  std::vector<std::string> said;
+  inv.on_stderr_line = [&](std::string_view line) { said.emplace_back(line); };
   auto const result{ envy::shell_run("echo hi", inv) };
   CHECK(result.exit_code == 127);
+  CHECK(said == std::vector<std::string>{ "cannot enter /nonexistent/directory/path: No "
+                                          "such file or directory" });
 }
 
 TEST_CASE("shell_run delivers split stdout/stderr callbacks") {
@@ -270,6 +276,69 @@ TEST_CASE("shell_run delivers all pre-exit output despite lingering descendant")
   CHECK(lines[0].size() == 100);
   CHECK(lines[499].size() == 100);
   CHECK(lines[500] == "tail-no-newline");
+}
+
+TEST_CASE("shell_run returns when child exits with descendant still writing") {
+  auto const script{ "yes $(printf %04000d 0) & w=$!; (sleep " +
+                     std::to_string(kDescendantLifetimeSec) +
+                     "; kill $w) >/dev/null 2>&1 & sleep 0.2" };
+  envy::shell_run_cfg const inv{ .on_output_line =
+                                     [](std::string_view) {  // slower than `yes`
+                                       std::this_thread::sleep_for(
+                                           std::chrono::milliseconds{ 1 });
+                                     },
+                                 .env = envy::shell_getenv(),
+                                 .shell = envy::shell_choice::bash };
+  auto const start{ std::chrono::steady_clock::now() };
+  CHECK(envy::shell_run(script, inv).exit_code == 0);
+  std::chrono::duration<double> const elapsed{ std::chrono::steady_clock::now() - start };
+  CHECK(elapsed.count() < kExitLatencyBudgetSec);
+}
+
+// A backgrounded `sleep`, whose pid the script's first line of output is.
+static bool outlives(std::string_view after,
+                     bool throwing,
+                     envy::shell_terminal terminal,
+                     int polls = 100) {
+  std::string pid;
+  envy::shell_run_cfg const inv{ .on_stdout_line =
+                                     [&](std::string_view line) {
+                                       pid = line;
+                                       if (throwing) { throw std::runtime_error("stop"); }
+                                     },
+                                 .env = envy::shell_getenv(),
+                                 .shell = envy::shell_choice::bash,
+                                 .terminal = terminal };
+  std::string script{ "sleep " + std::to_string(kDescendantLifetimeSec) +
+                      " >/dev/null 2>&1 & echo $!\n" };
+  try {
+    envy::shell_run(script.append(after), inv);
+  } catch (std::runtime_error const &) {}
+  pid_t const child{ static_cast<pid_t>(std::stoi(pid)) };
+  // Dead, it is a zombie until init reaps it.
+  for (int i{ 0 }; i < polls && ::kill(child, 0) == 0; ++i) { ::usleep(10000); }
+  bool const alive{ ::kill(child, 0) == 0 };
+  if (alive) { ::kill(child, SIGKILL); }
+  return alive;
+}
+
+TEST_CASE("shell_run: a script that fails or is abandoned leaves nothing running") {
+  using enum envy::shell_terminal;
+  CHECK(!outlives("exit 3", false, DETACHED));
+  CHECK(!outlives("kill -9 $$", false, DETACHED));
+  CHECK(!outlives("wait", true, DETACHED));
+  CHECK(!outlives("wait", true, SHARED));
+  CHECK(outlives("exit 0", false, DETACHED, 5));  // docs/lua_api.md allows a daemon
+}
+
+TEST_CASE("shell_run delivers a line longer than any read intact") {
+  std::vector<std::string> const lines{ run_collect(
+      "head -c 3000000 /dev/zero | tr '\\0' x; echo; head -c 4095 /dev/zero | tr '\\0' "
+      "y; echo; printf tail") };
+  REQUIRE(lines.size() == 3);
+  CHECK(lines[0] == std::string(3000000, 'x'));
+  CHECK(lines[1] == std::string(4095, 'y'));
+  CHECK(lines[2] == "tail");
 }
 
 TEST_CASE("shell_run child inherits no descriptor beyond stdio") {

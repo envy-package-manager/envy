@@ -144,6 +144,10 @@ void sections_clear();
 // Write every queued line now, on the caller's thread: an exec next would drop them.
 void flush();
 
+// Give the terminal back its cursor if a live region hid it. Callable from a signal handler;
+// a region still painting hides it again.
+void show_cursor_from_signal() noexcept;
+
 // Interactive mode API
 void acquire_interactive_mode();
 void release_interactive_mode();
