@@ -118,32 +118,42 @@ void check_commands(manifest const &m, std::vector<product_info> const &products
 
 }  // namespace
 
+install_lock_scope::install_lock_scope(char const *cmd,
+                                       cache &c,
+                                       manifest const &m,
+                                       bool required)
+    : key_{ run_chain_key(m.manifest_path) },
+      above_{ [] {
+        auto const *const v{ env_get(env_pristine(), kEnvInstalling) };
+        return v ? *v : std::string{};
+      }() },
+      lock_{ c.lock_install(m.manifest_path, !run_chain_installing(above_, key_), [&] {
+        tui::info("%s: waiting for another envy installing %s",
+                  cmd,
+                  m.manifest_path.string().c_str());
+      }) } {
+  if (lock_) {
+    installing_.emplace(run_chain_with_installing(above_, key_));
+  } else if (required) {
+    throw_runtime_error({ cmd,
+                          ": ",
+                          m.manifest_path,
+                          " is installing above this call, which would wait on it" });
+  }
+}
+
 bool install_project(cmd_install::cfg const &cfg,
                      manifest const &m,
                      cache &c,
                      bool for_run) {
-  // An install of this manifest above this call -- a SETUP pair's command is its child --
-  // holds the lock for good: never wait on it. Any other holder finishes first.
-  std::string const key{ run_chain_key(m.manifest_path) };
-  std::string const *const above{ env_get(env_pristine(), kEnvInstalling) };
-  std::string_view const chain{ above ? std::string_view{ *above } : std::string_view{} };
-  auto const lock{ c.lock_install(m.manifest_path, !run_chain_installing(chain, key), [&] {
-    tui::info("install: waiting for another envy installing %s",
-              m.manifest_path.string().c_str());
-  }) };
+  install_lock_scope const lock{ "install", c, m, !for_run };
   if (!lock) {
-    if (!for_run) {
-      throw_runtime_error({ "install: ",
-                            m.manifest_path,
-                            " is installing above this call, which would wait on it" });
-    }
     tui::debug(
         "install: an install above this run holds %s; the run installs its "
         "closure only",
         m.manifest_path.string().c_str());
     return false;
   }
-  env_installing_scope const installing{ run_chain_with_installing(chain, key) };
   // A run's packages bump the generation themselves when they do work (phase_completion).
   std::optional<activation_refresh_guard> refresh;
   if (!for_run) { refresh.emplace(c.root(), m.manifest_path); }

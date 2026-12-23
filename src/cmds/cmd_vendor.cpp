@@ -1,5 +1,6 @@
 #include "cmd_vendor.h"
 
+#include "cmd_install.h"
 #include "engine.h"
 #include "manifest.h"
 #include "pkg.h"
@@ -112,6 +113,8 @@ void cmd_vendor::execute() {
   plan.command_reports = true;
   plan.threads = static_cast<unsigned>(cfg_.threads);
 
+  // Vendoring wipes and copies the trees an install of this manifest does.
+  install_lock_scope const lock{ "vendor", *c, *m, true };
   engine eng{ *c, m.get() };
   eng.set_vendor_plan(std::move(plan));
   eng.run_full(targets);  // Throws on any failure

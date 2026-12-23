@@ -1,6 +1,9 @@
 #pragma once
 
 #include "cmd.h"
+#include "env_ops.h"
+#include "platform.h"
+#include "util.h"
 
 #include <filesystem>
 #include <optional>
@@ -32,6 +35,21 @@ class cmd_install : public cmd {
  private:
   cfg cfg_;
   std::optional<std::filesystem::path> cli_cache_root_;
+};
+
+// A manifest's install lock: one envy at a time installs or vendors its packages. Held for
+// the scope and named to the children started meanwhile (ENVY_INSTALLING). Any other
+// holder is waited for, except one above this call -- a SETUP pair's command is its child,
+// so that wait would never end: then this is empty, or throws if `required`.
+class install_lock_scope : unmovable {
+ public:
+  install_lock_scope(char const *cmd, cache &c, manifest const &m, bool required);
+  explicit operator bool() const { return static_cast<bool>(lock_); }
+
+ private:
+  std::string key_, above_;  // this manifest; the installs above this call
+  platform::file_lock lock_;
+  std::optional<env_installing_scope> installing_;  // ends before the lock does
 };
 
 // `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command

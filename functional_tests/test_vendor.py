@@ -7,14 +7,16 @@ without matching prose.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
 
-from . import test_config
+from . import test_config, test_setup
 from .env import EnvyTestCase
 
 
@@ -1119,6 +1121,97 @@ INSTALL = function(install_dir) end
         run = self.install(manifest)
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("vendor", run.stderr)
+
+
+class TestVendorTakesTheInstallLock(VendorTestCase):
+    """`envy vendor` wipes and copies the trees an install does, so one of them runs at a
+    time: it waits for an install of its manifest, and an install waits for it."""
+
+    envy_watchdog_timeout = 60
+    await_condition = test_setup.TestSetupPairs.await_condition
+
+    def host_spec(self, install_body: str) -> Path:
+        """A user-managed package whose pair always runs `install_body`."""
+        return self.write_spec(
+            "host.lua",
+            'IDENTITY = "local.host@r1"\nUSER_MANAGED = true\nSETUP = { main = {\n'
+            "  CHECK = function() return false end,\n"
+            f"  INSTALL = function() {install_body} end }} }}\n",
+            directory=self.project)
+
+    def start(self, *args) -> tuple[subprocess.Popen, Path]:
+        """envy running `args`, its stderr going to a file to poll."""
+        err_path = self.work / f"{args[0]}.err"
+        with open(err_path, "w", encoding="utf-8") as err:
+            proc = test_config.popen(
+                [str(self.envy), "--cache-root", str(self.cache_root), *map(str, args)],
+                stdout=subprocess.DEVNULL, stderr=err)
+        return proc, err_path
+
+    def test_it_waits_for_an_install_under_way(self):
+        started, release = self.work / "started", self.work / "release"
+        wait = test_setup.TestSetupPairs.wait_for_file_cmd(release)
+        host = self.host_spec(
+            f'io.open("{self.lua_path(started)}", "w"):close() '
+            f"envy.run([[{wait}]], {{ quiet = true }})")
+        manifest = self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3")) + "\n"
+            + self.entry("local.host@r1", host, vendor=None, setup='{ "main" }'))
+
+        install, _ = self.start("install", "--manifest", manifest)
+        vendor = None
+        try:
+            self.await_condition(started.exists, install, "the install never parked")
+            vendor, err = self.start("vendor", "--all", "--manifest", manifest)
+            said = lambda: err.read_text(encoding="utf-8", errors="replace")
+            self.await_condition(
+                lambda: "waiting for another envy installing" in said(), vendor,
+                "vendor never waited for the install")
+        finally:
+            release.write_text("go", encoding="utf-8")
+            install.wait(timeout=60)
+            if vendor:
+                vendor.wait(timeout=60)
+        self.assertEqual(0, install.returncode)
+        self.assertEqual(0, vendor.returncode, said())
+
+    def test_a_command_its_setup_pair_runs_does_not_wait_on_it(self):
+        """The pair's `install = true` command is a child of the vendor run holding the lock
+        and the pair: an install pass there would wait on its own ancestor for good."""
+        out = self.work / "hello.json"
+        run_hello = [self.envy, "--cache-root", self.cache_root, "bin", "--manifest",
+                     self.project / "envy.lua", "hello"]
+        record = self.write_spec("record.py", (
+            "import json, subprocess, sys\n"
+            "try:\n"
+            "    r = subprocess.run(sys.argv[2:], capture_output=True, text=True, timeout=20)\n"
+            "    rec = [r.returncode, r.stdout.strip(), r.stderr]\n"
+            "except subprocess.TimeoutExpired:\n"
+            "    rec = [None, '', 'timed out']\n"
+            "json.dump(rec, open(sys.argv[1], 'w'))\n"))
+        argv = " ".join(f'"{self.lua_path(Path(a)) if isinstance(a, Path) else a}"'
+                        for a in (Path(sys.executable), record, out, *run_hello))
+        call = "& " if sys.platform == "win32" else ""
+        host = self.host_spec(f"envy.run([[{call}{argv}]], {{ quiet = true }})")
+        consumer = self.write_spec(
+            "consumer.lua",
+            f'''IDENTITY = "local.consumer@r1"
+FETCH = {{ source = "file://{self.lua_path(self.seed)}" }}
+DEPENDENCIES = {{
+  {{ spec = "local.host@r1", source = "{self.lua_path(host)}", setup = {{ "main" }} }},
+}}
+INSTALL = function(install_dir) envy.copy("{self.lua_path(self.payload)}", install_dir) end
+''',
+            directory=self.project)
+        manifest = self.manifest(self.entry("local.consumer@r1", consumer))
+        with open(manifest, "a", encoding="utf-8") as f:
+            f.write(f'COMMANDS = {{ hello = {{ install = true, run = {{ '
+                    f'"{self.lua_path(Path(sys.executable))}", "-c", "print(42)" }} }} }}\n')
+
+        run = self.run_envy("vendor", "--all", "--manifest", manifest, timeout=50)
+        self.assertVendored(run, "local.consumer@r1", "copied", "absent")
+        self.assertEqual([0, "42"], json.loads(out.read_text(encoding="utf-8"))[:2],
+                         out.read_text(encoding="utf-8"))
 
 
 class TestVendorCommand(VendorTestCase):
