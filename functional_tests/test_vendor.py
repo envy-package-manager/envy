@@ -284,6 +284,38 @@ class TestVendorCollisions(VendorTestCase):
         self.assertIn("outside the project", run.stderr)
         self.assertTrue((outside / "keepme.txt").exists())
 
+    def test_a_destination_that_would_erase_envys_own_files_is_refused(self):
+        """The bin dir, its parent, the manifest and `.git` are wiped by nobody; a
+        destination inside the bin dir harms nothing."""
+        spec = self.spec("local.one@r1")
+        (self.project / ".git").mkdir()
+        (self.project / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+
+        def write(bin_dir: str, vendor: str) -> Path:
+            manifest = self.manifest(self.entry("local.one@r1", spec, vendor=f'"{vendor}"'))
+            text = manifest.read_text(encoding="utf-8")
+            manifest.write_text(text.replace('@envy bin "envy-bin"', f'@envy bin "{bin_dir}"'),
+                                encoding="utf-8")
+            return manifest
+
+        launcher = "envy.bat" if sys.platform == "win32" else "envy"
+        for bin_dir, vendor in (("tools", "tools"), ("tools/bin", "tools"),
+                                ("tools", "Tools"), ("tools", "envy.lua"), ("tools", ".git"),
+                                (".", "envy.lua")):
+            with self.subTest(bin=bin_dir, vendor=vendor):
+                manifest = write(bin_dir, vendor)
+                before = manifest.read_text(encoding="utf-8")
+                self.assertRefused(manifest, "local.one@r1", "would erase")
+                self.assertEqual(before, manifest.read_text(encoding="utf-8"))
+                self.assertTrue((self.project / ".git" / "HEAD").is_file())
+                self.assertFalse((self.project / "tools" / "LICENSE").exists())
+
+        for bin_dir, vendor in (("tools", "tools/one"), (".", "deps/one")):
+            with self.subTest(bin=bin_dir, vendor=vendor):
+                run = self.install(write(bin_dir, vendor))
+                self.assertVendored(run, "local.one@r1", "copied", "absent")
+                self.assertTrue((self.project / bin_dir / launcher).is_file())
+
     def test_derived_name_needs_a_vendor_root(self):
         manifest = self.manifest(
             self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3")),

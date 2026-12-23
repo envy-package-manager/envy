@@ -147,6 +147,14 @@ bool util_iequals_ascii(std::string_view a, std::string_view b) {
   });
 }
 
+std::string util_lower_ascii(std::string_view s) {
+  std::string out{ s };
+  std::ranges::transform(out, out.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return out;
+}
+
 std::string util_read_file_or_empty(std::filesystem::path const &path) {
   std::ifstream in{ path, std::ios::binary };
   if (!in) { return {}; }

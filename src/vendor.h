@@ -57,10 +57,12 @@ struct vendor_plan {
 // namespace.name@revision, then an options hash. Overrides are fixed and win.
 //
 // Throws naming the packages on a missing VENDOR_ROOT, a path outside the project, or
-// destinations that are equal or nested. Touches no filesystem.
+// destinations that are equal or nested, or that hold a `reserved` project path: the wipe
+// would erase it. Paths differing by ASCII case alone are one. Touches no filesystem.
 vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                            std::optional<std::string> const &vendor_root,
-                           std::filesystem::path const &project_root);
+                           std::filesystem::path const &project_root,
+                           std::vector<std::filesystem::path> const &reserved = {});
 
 // vendor_resolve checks the path as written; this checks where it resolves to, since a
 // symlinked component would put the wipe-and-recopy outside the project.

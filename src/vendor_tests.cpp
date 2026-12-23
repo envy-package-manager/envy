@@ -171,6 +171,43 @@ TEST_CASE("vendor_resolve allows sibling directories sharing a name prefix") {
   CHECK(dest_of(plan, "b.two@r1") == "deps/lib-extra");
 }
 
+TEST_CASE("vendor_resolve treats destinations differing only by case as one directory") {
+  // They are one on macOS and Windows, so a manifest that worked on Linux alone would wipe
+  // one package with the other elsewhere.
+  CHECK_THROWS_WITH(
+      resolve({ overridden("a.one@r1", "tp/Lib"), overridden("b.two@r1", "tp/lib") }),
+      doctest::Contains("collision"));
+  CHECK_THROWS_WITH(
+      resolve({ overridden("a.one@r1", "Tp"), overridden("b.two@r1", "tp/x") }),
+      doctest::Contains("nested"));
+
+  auto const plan{ resolve({ derived("a.Foo@v1"), derived("b.foo@v1") }) };
+  CHECK(dest_of(plan, "a.Foo@v1") == "vendor/a.Foo");  // escalated, spelled as written
+  CHECK(dest_of(plan, "b.foo@v1") == "vendor/b.foo");
+}
+
+TEST_CASE("vendor_resolve refuses a destination whose wipe would take a reserved path") {
+  auto const resolve_one{ [](char const *path, std::vector<fs::path> const &reserved) {
+    return envy::vendor_resolve({ overridden("a.one@r1", path) },
+                                std::nullopt,
+                                kRoot,
+                                reserved);
+  } };
+  std::vector<fs::path> const kept{ kRoot / "envy.lua", kRoot / ".git", kRoot / "t/bin" };
+  for (auto const *bad : { "envy.lua", "Envy.Lua", ".git", "t/bin", "t", "T" }) {
+    CAPTURE(bad);
+    CHECK_THROWS_WITH(resolve_one(bad, kept), doctest::Contains("would erase"));
+  }
+  // Inside one is harmless, and all there is under '@envy bin "."'.
+  CHECK(dest_of(resolve_one("t/bin/v", kept), "a.one@r1") == "t/bin/v");
+  CHECK(dest_of(resolve_one("t/binary", kept), "a.one@r1") == "t/binary");
+  CHECK(dest_of(resolve_one("v", { (kRoot / ".").lexically_normal() }), "a.one@r1") == "v");
+
+  CHECK_THROWS_WITH(
+      envy::vendor_resolve({ derived("a.bin@r1") }, std::string{ "t" }, kRoot, kept),
+      doctest::Contains("would erase t/bin"));
+}
+
 TEST_CASE("vendor_resolve rejects paths that escape or are not project-relative") {
   for (auto const *bad : { "../outside", "/abs/path", "", "a/../../b", "~/home" }) {
     CHECK_THROWS_AS(resolve({ overridden("a.one@r1", bad) }), std::runtime_error);

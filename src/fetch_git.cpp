@@ -60,19 +60,11 @@ using index_ptr = std::unique_ptr<git_index, decltype(&git_index_free)>;
                     what.append(message));
 }
 
-std::string lowercase(std::string_view s) {
-  std::string out{ s };
-  std::ranges::transform(out, out.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-  return out;
-}
-
 // What a gitdir name or a checkout path must be to stay inside the tree it names.
 bool safe_tree_path(std::string const &p) {
   if (!glob_is_safe_relative_path(p.c_str())) { return false; }
   return std::ranges::none_of(std::filesystem::path{ p }, [](auto const &part) {
-    return lowercase(part.generic_string()) == ".git";
+    return util_lower_ascii(part.generic_string()) == ".git";
   });
 }
 
@@ -694,7 +686,7 @@ std::optional<std::pair<std::string, std::string>> git_submodule_name_clash(
     std::vector<std::string> const &names) {
   // Compared as Windows and macOS see a path: either separator, any case.
   std::vector<std::string> keys;
-  for (auto const &n : names) { keys.push_back(lowercase(glob_canonical_path(n))); }
+  for (auto const &n : names) { keys.push_back(util_lower_ascii(glob_canonical_path(n))); }
   for (std::size_t i{ 0 }; i < keys.size(); ++i) {
     for (std::size_t j{ 0 }; j < keys.size(); ++j) {
       if (i != j && (keys[i] == keys[j] ? i < j : keys[j].starts_with(keys[i] + "/"))) {
@@ -768,7 +760,7 @@ std::vector<git_fetch_plan> git_fetch_plans(std::string_view sha,
 
 std::string git_fetch_target(std::string_view ref,
                              std::vector<git_ref_entry> const &refs) {
-  if (git_ref_is_full_sha(ref)) { return lowercase(ref); }
+  if (git_ref_is_full_sha(ref)) { return util_lower_ascii(ref); }
   try {
     return git_resolve_ref(refs, ref);
   } catch (std::exception const &e) {

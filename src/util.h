@@ -224,6 +224,7 @@ std::string util_read_file_or_empty(std::filesystem::path const &path);
 
 // ASCII case-insensitive equality: Windows file names, and macOS's by default.
 bool util_iequals_ascii(std::string_view a, std::string_view b);
+std::string util_lower_ascii(std::string_view s);
 
 // Names util_write_file's temp files, which sit beside the target until renamed over it.
 inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };

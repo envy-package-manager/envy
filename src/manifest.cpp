@@ -1153,7 +1153,11 @@ vendor_plan manifest::resolve_vendor_plan() const {
   }
   if (requests.empty()) { return {}; }
 
-  return vendor_resolve(requests, vendor_root, manifest_path.parent_path());
+  // What a destination's wipe must never take with it: envy's own files, and git's.
+  std::filesystem::path const root{ manifest_path.parent_path() };
+  std::vector<std::filesystem::path> reserved{ manifest_path, root / ".git" };
+  if (meta.bin) { reserved.push_back((root / *meta.bin).lexically_normal()); }
+  return vendor_resolve(requests, vendor_root, root, reserved);
 }
 
 default_shell_decl manifest::get_default_shell() const {

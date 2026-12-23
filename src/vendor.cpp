@@ -51,6 +51,10 @@ fs::path anchored(fs::path const &project_root, std::string_view relative) {
   return (project_root / fs::path{ relative }).lexically_normal();
 }
 
+// macOS and Windows give two names differing by case alone one directory, so every host
+// compares destinations folded: what a manifest vendors where never turns on the host.
+fs::path folded(fs::path const &p) { return util_lower_ascii(p.generic_string()); }
+
 // Componentwise, so "third_party/lib" is not a parent of "third_party/lib-extra".
 bool contains_path(fs::path const &outer, fs::path const &inner) {
   auto const rel{ inner.lexically_relative(outer) };
@@ -61,7 +65,8 @@ bool contains_path(fs::path const &outer, fs::path const &inner) {
 
 vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                            std::optional<std::string> const &vendor_root,
-                           fs::path const &project_root) {
+                           fs::path const &project_root,
+                           std::vector<fs::path> const &reserved) {
   if (requests.empty()) { return {}; }
 
   // Canonical order: two runs of one manifest escalate the same names and name the same
@@ -79,6 +84,7 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
 
   std::vector<int> level(sorted.size(), 0);
   std::vector<fs::path> dest(sorted.size());
+  std::vector<fs::path> key(sorted.size());  // dest, folded: what is compared
 
   for (size_t i{ 0 }; i < sorted.size(); ++i) {
     auto const &req{ sorted[i] };
@@ -104,11 +110,12 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
     bumped = false;
     for (size_t i{ 0 }; i < sorted.size(); ++i) {
       if (level[i] >= 0) { dest[i] = *root_dir / derive_leaf(sorted[i].key, level[i]); }
+      key[i] = folded(dest[i]);
     }
 
     std::unordered_map<std::string, std::vector<size_t>> groups;
     for (size_t i{ 0 }; i < sorted.size(); ++i) {
-      groups[dest[i].generic_string()].push_back(i);
+      groups[key[i].generic_string()].push_back(i);
     }
     for (auto const &[_, members] : groups) {
       if (members.size() < 2) { continue; }
@@ -130,10 +137,20 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
   // What survived escalation must be unique and non-nested. Two colliding overrides land
   // here, since overrides never escalate.
   for (size_t i{ 0 }; i < sorted.size(); ++i) {
+    for (auto const &kept : reserved) {
+      if (contains_path(key[i], folded(kept))) {  // inside one is fine: '@envy bin "."'
+        throw_runtime_error({ "vendor: '",
+                              sorted[i].key.identity(),
+                              "' vendors to ",
+                              shown(dest[i]),
+                              ", which would erase ",
+                              shown(kept) });
+      }
+    }
     for (size_t j{ i + 1 }; j < sorted.size(); ++j) {
       auto const &a{ sorted[i].key };
       auto const &b{ sorted[j].key };
-      if (dest[i] == dest[j]) {
+      if (key[i] == key[j]) {
         throw_runtime_error({ "vendor destination collision: '",
                               a.identity(),
                               "' and '",
@@ -142,7 +159,7 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                               shown(dest[i]) });
       }
       // Vendoring wipes before copying, so an outer package would delete an inner one.
-      if (contains_path(dest[i], dest[j]) || contains_path(dest[j], dest[i])) {
+      if (contains_path(key[i], key[j]) || contains_path(key[j], key[i])) {
         throw_runtime_error({ "nested vendor destinations: '",
                               a.identity(),
                               "' vendors to ",
