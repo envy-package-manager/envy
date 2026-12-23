@@ -3546,6 +3546,12 @@ TEST_CASE("cli_parse: every mutually exclusive pair rejects both orders") {
     rejects({ "envy", "import" });
   }
 
+  SUBCASE("a depot manifest carries its own hashes, so --checksums cannot apply") {
+    CHECK(parse_argv({ "envy", "import", kFile, "--checksums", kOtherFile })
+              .cmd_cfg.has_value());
+    rejects({ "envy", "import", kOtherFile, "--checksums", kOtherFile });
+  }
+
   SUBCASE("vendor takes queries or --all, never both and never neither") {
     rejects({ "envy", "vendor", "--all", "cobs" });
     rejects({ "envy", "vendor", "cobs", "--all" });

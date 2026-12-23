@@ -14,6 +14,13 @@ struct depot_entry {
   std::optional<std::string> sha256;  // lowercase 64-char hex, or nullopt
 };
 
+using archive_checksums = std::unordered_map<std::string, std::string>;  // name → sha256
+
+// The hash listed for an archive's file name. Throws when none is: a user who names a
+// checksums file means it to vouch for everything imported.
+std::string const &archive_checksum(archive_checksums const &checksums,
+                                    std::string const &filename);
+
 // Index of pre-built package archives available from remote depots.
 // All depot sources merge into one flat map: package-option-hash uniqueness
 // means a cache key denotes the same artifact in any depot, so source order is
@@ -41,12 +48,10 @@ class package_depot_index {
 
   // Build index from a local directory of .tar.zst archives.
   // Scans dir for .tar.zst files, maps their depot keys → absolute file paths.
-  static package_depot_index build_from_directory(std::filesystem::path const &dir);
-
-  // Build from directory with accompanying checksums (filename → sha256 hex).
+  // Given checksums, throws on an archive they do not list.
   static package_depot_index build_from_directory(
       std::filesystem::path const &dir,
-      std::unordered_map<std::string, std::string> const &checksums);
+      archive_checksums const *checksums = nullptr);
 
   // Merge another index into this one. Duplicate keys keep this index's entry;
   // a differing SHA256 is warned.

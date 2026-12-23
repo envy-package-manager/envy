@@ -1508,6 +1508,43 @@ class TestImportManifest(EnvyTestCase):
 
         pkg_dir = self.cache_root / "packages" / "local.depot_a@v1"
         self.assertTrue(pkg_dir.exists(), "Should fall back to source build")
+    def test_import_one_archive_checks_its_checksum(self):
+        """--checksums holds for a single archive as it does for --dir: a listed hash must
+        match, and an archive the file does not list was never vouched for."""
+        archive = self._install_and_export()[0]
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        checksums = self.test_dir / "checksums.txt"
+        for line, error in (
+            (f"{'0' * 64}  {archive.name}\n", "SHA256 mismatch"),
+            (f"{digest}  other.tar.zst\n", "lists no SHA256"),
+            (f"{digest.upper()}  https://cdn.example/x/{archive.name}\n", None),
+        ):
+            with self.subTest(line=line):
+                checksums.write_text(line, encoding="utf-8")
+                r = self._run("import", str(archive), "--checksums", str(checksums))
+                imported = (self.cache_root / "packages").exists()
+                if error:
+                    self.assertEqual(1, r.returncode, r.stderr)
+                    self.assertIn(error, r.stderr)
+                    self.assertIn(archive.name, r.stderr)
+                    self.assertFalse(imported)
+                else:
+                    self.assertEqual(0, r.returncode, r.stderr)
+                    self.assertTrue(imported)
+
+    def test_import_dir_refuses_an_archive_its_checksums_omit(self):
+        archive = self._install_and_export()[0]
+        checksums = self.test_dir / "checksums.txt"
+        checksums.write_text(f"{'0' * 64}  other.tar.zst\n", encoding="utf-8")
+        r = self._run(
+            "import", "--dir", str(self.output_dir), "--checksums", str(checksums),
+            "--manifest", str(self._make_manifest()),
+        )
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertIn("lists no SHA256", r.stderr)
+        self.assertIn(archive.name, r.stderr)
+
+
 def _make_tracking_handler(request_log, directory):
     """Create a handler class with its own isolated request log."""
 

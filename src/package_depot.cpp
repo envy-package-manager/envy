@@ -243,14 +243,18 @@ package_depot_index package_depot_index::build_from_entries(
   return index;
 }
 
-package_depot_index package_depot_index::build_from_directory(
-    std::filesystem::path const &dir) {
-  return build_from_directory(dir, {});
+std::string const &archive_checksum(archive_checksums const &checksums,
+                                    std::string const &filename) {
+  auto const it{ checksums.find(filename) };
+  if (it == checksums.end()) {
+    throw_runtime_error({ "import: --checksums lists no SHA256 for ", filename });
+  }
+  return it->second;
 }
 
 package_depot_index package_depot_index::build_from_directory(
     std::filesystem::path const &dir,
-    std::unordered_map<std::string, std::string> const &checksums) {
+    archive_checksums const *checksums) {
   namespace fs = std::filesystem;
 
   package_depot_index index;
@@ -267,10 +271,10 @@ package_depot_index package_depot_index::build_from_directory(
       continue;
     }
 
-    std::string const filename{ p.filename().string() };
-    auto const it{ checksums.find(filename) };
     std::optional<std::string> sha256_hash;
-    if (it != checksums.end()) { sha256_hash = it->second; }
+    if (checksums) {
+      sha256_hash = archive_checksum(*checksums, p.filename().string());
+    }
 
     index.entries_.try_emplace(
         std::move(*key),

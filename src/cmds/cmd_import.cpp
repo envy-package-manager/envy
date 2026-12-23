@@ -23,7 +23,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace envy {
@@ -155,11 +154,10 @@ std::vector<depot_entry> parse_checksums_file(std::filesystem::path const &path)
   return entries;
 }
 
-// Parse a checksums file into a filename → sha256 map (for --dir --checksums).
-std::unordered_map<std::string, std::string> parse_checksums_map(
-    std::filesystem::path const &path) {
+// Parse a checksums file into a filename → sha256 map.
+archive_checksums parse_checksums_map(std::filesystem::path const &path) {
   auto const entries{ parse_checksums_file(path) };
-  std::unordered_map<std::string, std::string> result;
+  archive_checksums result;
   for (auto const &e : entries) {
     // Extract filename from URL/path
     std::string_view sv{ e.url };
@@ -169,6 +167,25 @@ std::unordered_map<std::string, std::string> parse_checksums_map(
     if (e.sha256) { result.try_emplace(std::string(filename), *e.sha256); }
   }
   return result;
+}
+
+void verify_archive(std::filesystem::path const &archive,
+                    std::filesystem::path const &checksums_path,
+                    tui::section_handle section) {
+  auto const filename{ archive.filename().string() };
+  auto const checksums{ parse_checksums_map(checksums_path) };
+  auto const &expected{ archive_checksum(checksums, filename) };
+  auto const hash{ tui_actions::sha256_tracked(archive, section, "import", "verifying") };
+  if (auto const actual{ util_bytes_to_hex(hash.data(), hash.size()) };
+      actual != expected) {
+    throw_runtime_error({ "import: SHA256 mismatch for ",
+                          filename,
+                          " (expected ",
+                          expected,
+                          ", got ",
+                          actual,
+                          ")" });
+  }
 }
 
 }  // namespace
@@ -186,6 +203,9 @@ cli_cmd &cmd_import::register_cli(cli_cmd &app, cfg &c) {
         if (has_archive && sel.dir) { return "Cannot specify both archive and --dir"; }
         if (!has_archive && !sel.dir) {
           return "Must specify either archive/manifest or --dir";
+        }
+        if (sel.checksums_path && sel.archive_path.extension() == ".txt") {
+          return "--checksums does not apply to a depot manifest: each line has its own";
         }
         return nullptr;
       },
@@ -227,10 +247,13 @@ void cmd_import::execute() {
     }
 
     if (ext == ".zst") {  // one archive: no manifest to load, but the project's cache
+      auto const section{ tui::section_create() };
+      if (cfg_.checksums_path) {
+        verify_archive(cfg_.archive_path, *cfg_.checksums_path, section);
+      }
       auto const resolved{ resolve_cache_root(
           cmd_cache_request(cli_cache_root_, cfg_.project_dir, cfg_.manifest_path)) };
       auto const c{ self_deploy::ensure(resolved.root, resolved.mode) };
-      auto const section{ tui::section_create() };
       auto result{ import_one_archive(*c, cfg_.archive_path, section) };
       tui::section_commit(section);  // the outcome row belongs above the path it produced
       if (result.is_fetch_only) {
@@ -255,13 +278,12 @@ void cmd_import::execute() {
                                       cfg_.project_dir,
                                       cmd_load::MUTATE) };
 
-  package_depot_index depot;
-  if (cfg_.checksums_path) {
-    auto checksums{ parse_checksums_map(*cfg_.checksums_path) };
-    depot = package_depot_index::build_from_directory(*cfg_.dir, checksums);
-  } else {
-    depot = package_depot_index::build_from_directory(*cfg_.dir);
-  }
+  auto const checksums{ cfg_.checksums_path
+                            ? std::optional{ parse_checksums_map(*cfg_.checksums_path) }
+                            : std::nullopt };
+  auto depot{ package_depot_index::build_from_directory(
+      *cfg_.dir,
+      checksums ? &*checksums : nullptr) };
 
   if (depot.empty()) {
     tui::warn("import: no .tar.zst files found in %s", cfg_.dir->string().c_str());
