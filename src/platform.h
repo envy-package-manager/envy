@@ -64,6 +64,8 @@ class file_lock : uncopyable {
   std::unique_ptr<impl> impl_;
 };
 
+// Files or whole directories. On Windows any open file under `from` blocks a rename, so a
+// scanner's brief hold on a fresh one is waited out.
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to);
 void touch_file(std::filesystem::path const &path);
 std::filesystem::path create_unique_temp_file(std::string_view prefix);

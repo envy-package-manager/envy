@@ -7,6 +7,7 @@ stage functions (ctx.extract, ctx.extract_all).
 import hashlib
 import io
 import os
+import shutil
 import subprocess
 import tarfile
 import zipfile
@@ -545,7 +546,7 @@ FETCH = {{
 
 if envy.PLATFORM == "windows" then
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     "stage script executed" | Out-File -Encoding UTF8 STAGE_MARKER.txt
     Get-ChildItem -Force | Format-List > DIR_LIST.txt
     if (-not (Test-Path STAGE_MARKER.txt)) {{ exit 1 }}
@@ -553,7 +554,7 @@ if envy.PLATFORM == "windows" then
   ]]
 else
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     echo "stage script executed" > STAGE_MARKER.txt
     ls -la
   ]]
@@ -624,7 +625,7 @@ FETCH = {{
 
 if envy.PLATFORM == "windows" then
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     New-Item -ItemType Directory -Force -Path custom/bin | Out-Null
     New-Item -ItemType Directory -Force -Path custom/lib | Out-Null
     New-Item -ItemType Directory -Force -Path custom/share | Out-Null
@@ -645,7 +646,7 @@ if envy.PLATFORM == "windows" then
   ]]
 else
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     mkdir -p custom/bin custom/lib custom/share
     mv file1.txt custom/bin/
     mv file2.txt custom/lib/
@@ -695,7 +696,7 @@ FETCH = {{
 
 if envy.PLATFORM == "windows" then
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     $pathStatus = if ($env:Path) {{ 'yes' }} else {{ '' }}
     $homeStatus = if ($env:UserProfile) {{ 'yes' }} else {{ '' }}
     $userStatus = if ($env:USERNAME) {{ 'yes' }} else {{ '' }}
@@ -712,7 +713,7 @@ if envy.PLATFORM == "windows" then
   ]]
 else
   STAGE = [[
-    tar -xzf ../fetch/test.tar.gz --strip-components=1
+    tar -xzf ../../fetch/test.tar.gz --strip-components=1
     cat > env_info.txt << EOF
 PATH is available: ${{PATH:+yes}}
 HOME is available: ${{HOME:+yes}}
@@ -736,6 +737,127 @@ end
 
         env_content = env_info_path.read_text()
         self.assertIn("PATH is available: yes", env_content)
+
+
+class TestStageOfAnyFetch(EnvyTestCase):
+    """STAGE runs whatever FETCH produced, in work/stage/, beside any git checkout."""
+
+    def fetch_archive(self) -> str:
+        archive = self.work / "arc.tar.gz"
+        return f'{{ source = "{self.lua_path(archive)}", sha256 = "{create_test_archive(archive)}" }}'
+
+    def fetch_git(self) -> str:
+        if shutil.which("git") is None:
+            self.skipTest("git binary not available")
+        repo = self.make_git_repo({"hello.txt": "hello\n"}, label="src")
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        return f'{{ source = "{self.lua_path(repo)}", ref = "{sha}" }}'
+
+    def install_spec(self, body: str):
+        test_config.rmtree(self.cache_root / "packages")  # verbs aren't part of the key
+        spec = self.write_spec("s.lua", f'IDENTITY = "local.s@v1"\n{body}\n')
+        return self.install(test_config.write_spec_manifest(self.work, [("local.s@v1", spec)]))
+
+    def payload(self, body: str) -> set[str]:
+        """The files `body` installs, bar git's own."""
+        run = self.install_spec(body)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(self.pkg_complete("local.s@v1"), run.stderr)
+        pkg = self.pkg_entries("local.s@v1")[0] / "pkg"
+        return {
+            rel.as_posix()
+            for rel in (p.relative_to(pkg) for p in pkg.rglob("*") if p.is_file())
+            if ".git" not in rel.parts
+        }
+
+    def failure(self, body: str) -> str:
+        run = self.install_spec(body)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertFalse(self.pkg_complete("local.s@v1"))
+        self.assertNotIn("installed", run.stderr)
+        return run.stderr
+
+    def test_string_stage_runs_beside_a_git_checkout(self):
+        self.assertEqual(
+            {"src.git/hello.txt", "mark.txt"},
+            self.payload(f'FETCH = {self.fetch_git()}\nSTAGE = "echo staged > mark.txt"'),
+        )
+
+    def test_function_stage_runs_beside_a_git_checkout(self):
+        self.assertEqual(
+            {"src.git/hello.txt", "mark.txt"},
+            self.payload(
+                f"FETCH = {self.fetch_git()}\n"
+                'STAGE = function(_, stage_dir) envy.write(stage_dir .. "mark.txt", "x") end'
+            ),
+        )
+
+    def test_failing_stage_of_a_git_checkout_fails_the_package(self):
+        self.assertIn(
+            "exit code 7", self.failure(f'FETCH = {self.fetch_git()}\nSTAGE = "exit 7"')
+        )
+
+    def test_failing_stage_of_a_fetched_directory_fails_the_package(self):
+        tree = self.make_temp_dir("tree")
+        (tree / "f.txt").write_text("f\n", encoding="utf-8")
+        self.assertIn(
+            "exit code 7",
+            self.failure(f'FETCH = {{ source = "{self.lua_path(tree)}" }}\nSTAGE = "exit 7"'),
+        )
+
+    def test_stage_function_generates_a_payload_nothing_was_fetched_for(self):
+        self.assertEqual(
+            {"gen.txt"},
+            self.payload(
+                "FETCH = function() end\n"
+                'STAGE = function(_, stage_dir) envy.write(stage_dir .. "gen.txt", "x") end'
+            ),
+        )
+
+    def test_an_archive_and_a_git_checkout_both_reach_the_payload(self):
+        """`strip` is the archive's; the checkout keeps its own directory."""
+        fetch = f"FETCH = {{ {self.fetch_archive()}, {self.fetch_git()} }}\n"
+        stripped = {n.removeprefix("root/") for n in TEST_ARCHIVE_FILES}
+        self.assertEqual({*TEST_ARCHIVE_FILES, "src.git/hello.txt"}, self.payload(fetch))
+        self.assertEqual(
+            {*stripped, "src.git/hello.txt"}, self.payload(fetch + "STAGE = { strip = 1 }")
+        )
+
+    def test_selectors_that_miss_a_git_checkout_fail(self):
+        """A checkout is staged whole, so a table STAGE meant to prune one is an error."""
+        for fetch, stage, names in (
+            (self.fetch_git(), 'only = { "nope/**" }', "'only'"),
+            (f"{{ {self.fetch_archive()}, {self.fetch_git()} }}", 'only = { "root" }', "'only'"),
+            (self.fetch_git(), "strip = 1", "'strip'"),
+        ):
+            with self.subTest(stage=stage):
+                err = self.failure(f"FETCH = {fetch}\nSTAGE = {{ {stage} }}")
+                self.assertIn("local.s@v1", err)
+                self.assertIn(names, err)
+                self.assertIn("src.git", err)
+
+    def test_only_with_nothing_fetched_is_unmatched(self):
+        self.assertIn(
+            '"nope"',
+            self.failure('FETCH = function() end\nSTAGE = { only = { "nope" } }'),
+        )
+
+    def test_script_a_stage_function_returns_runs(self):
+        fetch = f"FETCH = {self.fetch_archive()}\n"
+        self.assertEqual(
+            {"mark.txt"},
+            self.payload(f'{fetch}STAGE = function() return "echo staged > mark.txt" end'),
+        )
+        self.assertIn(
+            "Stage shell script failed",
+            self.failure(f'{fetch}STAGE = function() return "exit 3" end'),
+        )
+
+    def test_stage_function_returning_no_script_fails(self):
+        self.assertIn(
+            "STAGE function for local.s@v1 must return nil or string, got number",
+            self.failure(f"FETCH = {self.fetch_archive()}\nSTAGE = function() return 7 end"),
+        )
 
 
 if __name__ == "__main__":

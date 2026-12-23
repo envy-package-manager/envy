@@ -254,8 +254,8 @@ class TestInstallTrustsOnlyItsOwnPkg(EnvyTestCase):
         )
 
     def test_a_stage_function_writes_work_stage_so_a_filled_pkg_is_not_its_own(self):
-        """With no BUILD or INSTALL, a nil, table or string STAGE writes pkg/ in place, but a
-        function stages into work/stage/. A pkg/ FETCH filled must give way to that tree."""
+        """STAGE stages into work/stage/, never pkg/. With no BUILD or INSTALL, a pkg/ FETCH
+        filled must give way to that tree."""
         payload = self.work / "payload.txt"
         payload.write_text("fetched\n", encoding="utf-8")
         digest = hashlib.sha256(payload.read_bytes()).hexdigest()

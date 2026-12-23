@@ -2,25 +2,20 @@
 
 #include "cache.h"
 #include "engine.h"
-#include "lua_ctx/lua_phase_context.h"
-#include "lua_envy.h"
-#include "lua_error_formatter.h"
+#include "phase_verb.h"
 #include "pkg.h"
-#include "pkg_cfg.h"
-#include "pkg_env.h"
-#include "product_expand.h"
+#include "platform.h"
 #include "product_util.h"
-#include "shell.h"
 #include "trace.h"
 #include "tree_hash.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "util.h"
 
+#include "sol/sol.hpp"
+
+#include <chrono>
 #include <filesystem>
-#include <sstream>
-#include <stdexcept>
-#include <string_view>
 
 namespace envy {
 namespace {
@@ -38,71 +33,6 @@ bool directory_has_entries(std::filesystem::path const &dir) {
   for (; it != end_iter; ++it) { return true; }
 
   return false;
-}
-
-// `L`: the package's Lua state, locked by the caller.
-void run_shell_install(std::string_view script,
-                       std::filesystem::path const &cwd,
-                       std::filesystem::path const &tmp_dir,
-                       pkg *p,
-                       std::filesystem::path const &cache_root,
-                       lua_State *L) {
-  tui::debug("install: shell script");
-  product_run_phase_script(p,
-                           pkg_phase::pkg_install,
-                           "INSTALL",
-                           "Install",
-                           script,
-                           cwd,
-                           tmp_dir,
-                           L,
-                           p->tui_section,
-                           cache_root);
-}
-
-void run_programmatic_install(sol::protected_function install_func,
-                              std::filesystem::path const &fetch_dir,
-                              std::filesystem::path const &stage_dir,
-                              std::filesystem::path const &install_dir,
-                              std::filesystem::path const &tmp_dir,
-                              std::string const &identity,
-                              engine &eng,
-                              pkg *p) {
-  tui::debug("install: install function");
-
-  // Set up Lua registry context for envy.* functions
-  phase_context_guard ctx_guard{ &eng,      p,       install_func.lua_state(),
-                                 stage_dir, nullptr, tmp_dir };
-
-  sol::state_view lua{ install_func.lua_state() };
-  sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
-
-  sol::object result_obj{ call_lua_function_with_enriched_errors(p, "INSTALL", [&]() {
-    return install_func(util_path_with_separator(install_dir),
-                        util_path_with_separator(stage_dir),
-                        util_path_with_separator(fetch_dir),
-                        util_path_with_separator(tmp_dir),
-                        opts);
-  }) };
-
-  // Validate return type: must be nil or string
-  sol::type const result_type{ result_obj.get_type() };
-  if (result_type != sol::type::none && result_type != sol::type::lua_nil) {
-    if (!result_obj.is<std::string>()) {
-      throw_runtime_error({ "install function for ",
-                            identity,
-                            " must return nil or string, got ",
-                            sol::type_name(lua.lua_state(), result_type) });
-    }
-
-    // Returned string: spawn fresh shell with manifest defaults
-    run_shell_install(result_obj.as<std::string>(),
-                      stage_dir,
-                      tmp_dir,
-                      p,
-                      eng.cache_root(),
-                      lua.lua_state());
-  }
 }
 
 // Whether pkg/ now holds a payload. A populated pkg/ is it only if `pkg_written` (this
@@ -123,8 +53,7 @@ bool promote_stage_to_install(cache::scoped_entry_lock *lock, bool pkg_written) 
     if (auto const ec{ tree_remove_insisting(install_dir) }) {
       throw std::filesystem::filesystem_error("install: cannot clear", install_dir, ec);
     }
-    std::filesystem::create_directories(install_dir.parent_path());
-    std::filesystem::rename(stage_dir, install_dir);
+    platform::atomic_rename(stage_dir, install_dir);
     return true;
   }
 
@@ -149,39 +78,25 @@ void run_install_phase(pkg *p, engine &eng) {
 
   auto const lua_acc{ p->lua.lock() };
   sol::state_view lua_view{ *lua_acc };
-  sol::object install_obj{ lua_view["INSTALL"] };
 
   bool const produced{ [&] {
-    if (!install_obj.valid()) {  // pkg/'s writers: STAGE in place, or BUILD's install_dir
-      return promote_stage_to_install(
-          lock.get(),
-          p->staged_in_place || sol::object{ lua_view["BUILD"] }.valid());
+    sol::object const install{ lua_view["INSTALL"] };
+    if (!install.valid()) {  // BUILD, which is handed install_dir, may have written pkg/
+      return promote_stage_to_install(lock.get(), sol::object{ lua_view["BUILD"] }.valid());
     }
-    if (install_obj.is<std::string>()) {
-      run_shell_install(install_obj.as<std::string>(),
-                        lock->stage_dir(),
-                        lock->tmp_dir(),
-                        p,
-                        eng.cache_root(),
-                        lua_view.lua_state());
+    if (phase_verb_run(
+            { pkg_phase::pkg_install, "INSTALL", "Install" },
+            install,
+            { final_pkg_path, lock->stage_dir(), lock->fetch_dir(), lock->tmp_dir() },
+            *lock,
+            eng,
+            p)) {
       // A script that left pkg/ empty (`chmod +x`) promotes stage; one that wrote it, not.
       promote_stage_to_install(lock.get(), true);
-    } else if (install_obj.is<sol::protected_function>()) {
-      run_programmatic_install(install_obj.as<sol::protected_function>(),
-                               lock->fetch_dir(),
-                               lock->stage_dir(),
-                               lock->install_dir(),
-                               lock->tmp_dir(),
-                               p->cfg->identity,
-                               eng,
-                               p);
-    } else {
-      throw_runtime_error(
-          { "INSTALL field must be nil, string, or function for ", p->cfg->identity });
     }
     return true;
   }() };
-  // Ahead of the no-payload return: a package that produced nothing fails every path.
+  // First, as it names each product a package that produced nothing lacks.
   product_util_check_payload(p,
                              final_pkg_path,
                              produced,

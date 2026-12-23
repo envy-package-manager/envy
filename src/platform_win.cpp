@@ -15,6 +15,23 @@
 #include <restartmanager.h>
 
 namespace envy::platform {
+namespace {
+
+// Antivirus and the indexer hold fresh files for a moment, so what they block is tried
+// again: after 50, 100, ... 1000 ms, ~3.5 s in all. Returns the last try's error.
+DWORD retry_while_held(function_ref<DWORD()> attempt) {
+  constexpr int kMaxTries{ 8 };
+  for (int tries{ 1 };; ++tries) {
+    DWORD const err{ attempt() };
+    bool const held{ err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION ||
+                     err == ERROR_ACCESS_DENIED };
+    if (!held || tries == kMaxTries) { return err; }
+    DWORD const delay_ms{ DWORD{ 25 } << tries };
+    ::Sleep(delay_ms < 1000 ? delay_ms : 1000);
+  }
+}
+
+}  // namespace
 
 struct file_lock::impl {
   HANDLE handle;
@@ -157,10 +174,14 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {
-  if (!::MoveFileExW(from.c_str(),
-                     to.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    throw_system_error(::GetLastError(),
+  if (DWORD const err{ retry_while_held([&]() -> DWORD {
+        return ::MoveFileExW(from.c_str(),
+                             to.c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                   ? DWORD{ ERROR_SUCCESS }
+                   : ::GetLastError();
+      }) }) {
+    throw_system_error(err,
                        std::system_category(),
                        { "Failed to rename ", from, " to ", to });
   }
@@ -209,7 +230,7 @@ symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   DWORD const err{ ::CreateSymbolicLinkW(link.c_str(),
                                          L"target",
                                          SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
-                       ? ERROR_SUCCESS
+                       ? DWORD{ ERROR_SUCCESS }
                        : ::GetLastError() };
   if (err == ERROR_SUCCESS) { ::DeleteFileW(link.c_str()); }
   ::RemoveDirectoryW(dir_scan_root(std::filesystem::absolute(probe)).c_str());
@@ -459,33 +480,11 @@ std::string_view arch_name() {
 }
 
 std::error_code remove_all_with_retry(std::filesystem::path const &target) {
-  // Windows antivirus (Defender) and Search indexer often hold file handles
-  // briefly after files are created/downloaded. Retry with exponential backoff.
-  constexpr int kMaxRetries{ 8 };
-  constexpr int kInitialDelayMs{ 50 };
-  constexpr int kMaxDelayMs{ 1000 };
-
   std::error_code ec;
-  for (int attempt{ 0 }; attempt < kMaxRetries; ++attempt) {
+  retry_while_held([&]() -> DWORD {
     std::filesystem::remove_all(target, ec);
-    if (!ec) { return ec; }
-
-    // ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33) are the
-    // typical errors when another process has the file/directory open.
-    // Also handle ERROR_ACCESS_DENIED (5) which can occur during AV scans.
-    DWORD const win_err{ static_cast<DWORD>(ec.value()) };
-    bool const retryable{ win_err == ERROR_SHARING_VIOLATION ||
-                          win_err == ERROR_LOCK_VIOLATION ||
-                          win_err == ERROR_ACCESS_DENIED };
-    if (!retryable) { break; }
-
-    if (attempt + 1 < kMaxRetries) {
-      // Exponential backoff: 50, 100, 200, 400, 800, 1000, 1000ms (~3.5s total)
-      int delay_ms{ kInitialDelayMs << attempt };
-      if (delay_ms > kMaxDelayMs) { delay_ms = kMaxDelayMs; }
-      ::Sleep(static_cast<DWORD>(delay_ms));
-    }
-  }
+    return static_cast<DWORD>(ec.value());
+  });
 
   // remove_all is progressive — each retry removes more entries.  The last
   // call may error on the directory itself (Defender holding a dir handle)

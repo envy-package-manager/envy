@@ -152,10 +152,6 @@ struct pkg {
   std::string canonical_identity_hash;
   std::string display;
 
-  // This run's STAGE wrote straight into pkg/. With BUILD and INSTALL absent it is the
-  // only writer install trusts for a pkg/ it finds populated.
-  bool staged_in_place{ false };
-
   // This run's FETCH cloned a git source into work/stage/, so fetch/ alone cannot rebuild
   // the package and is not kept for a fetch-only export.
   bool fetch_cloned{ false };

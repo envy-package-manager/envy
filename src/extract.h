@@ -76,9 +76,10 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::string const &prefix,
                                      extract_progress_cb_t const &progress = {});
 
-// Extract archives in fetch_dir to dest_dir; loose files are copied. Selectors span the
-// set as a union, progress/selector_matched ignored, kInvalidSection = silent.
-void extract_all_archives(std::filesystem::path const &fetch_dir,
+// Extract archives in fetch_dir to dest_dir, returning how many; loose files are copied.
+// Selectors span the set as a union, progress/selector_matched ignored, kInvalidSection =
+// silent.
+std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
                           std::filesystem::path const &dest_dir,
                           extract_options const &options,
                           std::string const &pkg_identity,

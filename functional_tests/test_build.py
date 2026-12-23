@@ -1324,6 +1324,37 @@ class TestStringVerbsSeeStagedTree(EnvyTestCase):
         pkg = self.install_spec("local.str_fill@r0", f"INSTALL = [[{fill}]]")
         self.assertEqual(["out.txt"], sorted(p.name for p in pkg.iterdir()))
 
+    def test_script_an_install_function_returns_promotes_the_stage_too(self):
+        pkg = self.install_spec(
+            "local.ret_inst@r0", f"INSTALL = function() return [[{_SEES_STAGED_TREE}]] end"
+        )
+        self.assertTrue((pkg / "root" / "file1.txt").is_file())
+        self.assertTrue((pkg / "marker.txt").is_file())
+
+
+class TestVerbReturnTypes(EnvyTestCase):
+    """A BUILD function returns nil or a script; anything else would be dropped unseen."""
+
+    def test_build_returning_neither_nil_nor_a_script_fails(self):
+        for value, got in (("7", "number"), ('{ "make", "make install" }', "table")):
+            with self.subTest(value=value):
+                test_config.rmtree(self.cache_root / "packages")  # verbs aren't in the key
+                spec = self.write_spec(
+                    "s.lua",
+                    'IDENTITY = "local.s@r0"\nFETCH = function() end\n'
+                    f"BUILD = function(install_dir)\n"
+                    '  envy.write(install_dir .. "out.txt", "x")\n'
+                    f"  return {value}\nend\n",
+                )
+                run = self.install(
+                    test_config.write_spec_manifest(self.work, [("local.s@r0", spec)])
+                )
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertIn(
+                    f"BUILD function for local.s@r0 must return nil or string, got {got}",
+                    run.stderr,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

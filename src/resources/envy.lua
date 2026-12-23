@@ -436,16 +436,16 @@ FETCH = {}
 
 ---@alias envy.stage_opts envy.extract_all_opts
 
----STAGE phase: declarative options or function
----@type envy.stage_opts|fun(fetch_dir: string, stage_dir: string, tmp_dir: string, options: table)
+---STAGE phase: declarative options, shell script string or function; a returned string runs as shell
+---@type envy.stage_opts|string|fun(fetch_dir: string, stage_dir: string, tmp_dir: string, options: table): string?
 STAGE = {}
 
----BUILD phase: shell script string or function
----@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table)
+---BUILD phase: shell script string or function; a returned string runs as shell
+---@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table): string?
 BUILD = nil
 
----INSTALL phase (cache-managed only): shell script string or function
----@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table)
+---INSTALL phase (cache-managed only): shell script string or function; a returned string runs as shell
+---@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table): string?
 INSTALL = nil
 
 ---@class envy.setup_pair

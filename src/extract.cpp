@@ -704,16 +704,15 @@ std::optional<extract_totals> extract_probe_totals(
   }
 }
 
-void extract_all_archives(std::filesystem::path const &fetch_dir,
+std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
                           std::filesystem::path const &dest_dir,
                           extract_options const &options,
                           std::string const &pkg_identity,
                           tui::section_handle section) {
-  if (!std::filesystem::exists(fetch_dir)) { return; }
+  if (!std::filesystem::exists(fetch_dir)) { return 0; }
 
   std::vector<extract_item> const items{ collect_extract_items(fetch_dir,
                                                                options.archives) };
-  if (items.empty()) { return; }
 
   // 'only' holds for the set, not each item: every archive and loose file flags the same
   // includes. Loose files are copied whole, so selectors match their filename.
@@ -721,7 +720,7 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
   glob_match_flags selector_matched(selectors.include.size(), 0);
 
   std::optional<tui_actions::extract_progress_tracker> tracker;
-  if (section != tui::kInvalidSection) {
+  if (section != tui::kInvalidSection && !items.empty()) {
     std::vector<std::string> names;
     std::uint64_t input_total{ 0 };
     for (auto const &item : items) {
@@ -799,6 +798,7 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
   tui::debug("stage: extracted %llu file(s) from archives, copied %llu",
              static_cast<unsigned long long>(total_files_extracted),
              static_cast<unsigned long long>(total_files_copied));
+  return static_cast<std::size_t>(std::ranges::count(items, true, &extract_item::archive));
 }
 
 }  // namespace envy

@@ -183,7 +183,7 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. A `fetch/` the import replaces loses its `envy-complete` first, so one it half-cleared is refilled; a held `envy-complete` stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead.
 
-7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—STAGE in place, a BUILD (handed `install_dir`), a string INSTALL. Otherwise the staged tree replaces it, or the entry stays incomplete.
+7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—a BUILD (handed `install_dir`) or INSTALL. Otherwise the staged tree replaces it, or the entry stays incomplete.
 
 ### SETUP Pair Install
 

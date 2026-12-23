@@ -422,6 +422,7 @@ set(ENVY_BASE_SOURCES
     src/phases/phase_spec_fetch.cpp
     src/phases/phase_stage.cpp
     src/phases/phase_vendor.cpp
+    src/phases/phase_verb.cpp
     src/luarc.cpp
     src/extract.cpp
     src/glob.cpp
