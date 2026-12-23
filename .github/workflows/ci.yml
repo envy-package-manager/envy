@@ -512,8 +512,12 @@ jobs:
         continue-on-error: true
         uses: mozilla-actions/sccache-action@v0.0.11
 
+      # build.bat runs the unit tests. The first to start PowerShell pays for its cold start,
+      # which has passed their 30s watchdog here; the run lists slow tests, so it still shows.
       - name: Build
         id: build
+        env:
+          ENVY_TEST_TIMEOUT: 120
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -property installationPath
