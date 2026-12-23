@@ -13,7 +13,8 @@
 namespace envy {
 
 // Extern declarations for testing internal functions (not in public API)
-extern std::optional<int> extract_line_number(std::string const &error_msg);
+extern std::optional<int> extract_line_number(std::string_view error_msg,
+                                              std::filesystem::path const &spec_path);
 extern std::vector<pkg_cfg const *> build_provenance_chain(pkg_cfg const *cfg);
 
 namespace {
@@ -67,39 +68,39 @@ struct formatter_test_fixture {
 
 TEST_CASE("extract_line_number extracts line from standard Lua error") {
   std::string error_msg = "/path/to/spec.lua:42: assertion failed";
-  auto line_num = extract_line_number(error_msg);
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   REQUIRE(line_num.has_value());
   CHECK(*line_num == 42);
 }
 
 TEST_CASE("extract_line_number handles multi-digit line numbers") {
-  std::string error_msg = "spec.lua:1234: some error";
-  auto line_num = extract_line_number(error_msg);
+  std::string error_msg = "/path/to/spec.lua:1234: some error";
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   REQUIRE(line_num.has_value());
   CHECK(*line_num == 1234);
 }
 
-TEST_CASE("extract_line_number returns nullopt when no .lua: pattern") {
+TEST_CASE("extract_line_number returns nullopt when the message names no line") {
   std::string error_msg = "generic error message";
-  auto line_num = extract_line_number(error_msg);
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   CHECK_FALSE(line_num.has_value());
 }
 
 TEST_CASE("extract_line_number returns nullopt when no colon after line number") {
-  std::string error_msg = "spec.lua:42";
-  auto line_num = extract_line_number(error_msg);
+  std::string error_msg = "/path/to/spec.lua:42";
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   CHECK_FALSE(line_num.has_value());
 }
 
 TEST_CASE("extract_line_number returns nullopt for non-numeric line number") {
-  std::string error_msg = "spec.lua:abc: error";
-  auto line_num = extract_line_number(error_msg);
+  std::string error_msg = "/path/to/spec.lua:abc: error";
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   CHECK_FALSE(line_num.has_value());
 }
 
 TEST_CASE("extract_line_number handles line number 1") {
-  std::string error_msg = "spec.lua:1: error at top of file";
-  auto line_num = extract_line_number(error_msg);
+  std::string error_msg = "/path/to/spec.lua:1: error at top of file";
+  auto line_num = extract_line_number(error_msg, "/path/to/spec.lua");
   REQUIRE(line_num.has_value());
   CHECK(*line_num == 1);
 }
@@ -239,12 +240,36 @@ TEST_CASE("format_lua_error includes line number when extractable") {
   formatter_test_fixture f;
   f.p->spec_file_path = std::filesystem::path("/path/to/spec.lua");
 
-  lua_error_context ctx{ .lua_error_message = "spec.lua:42: assertion failed",
+  lua_error_context ctx{ .lua_error_message = "/path/to/spec.lua:42: assertion failed",
                          .r = f.p.get(),
                          .phase = "" };
 
   std::string result = format_lua_error(ctx);
   CHECK(result.find("Spec file: /path/to/spec.lua:42") != std::string::npos);
+}
+
+TEST_CASE("format_lua_error gives the spec's own line when a helper raised the error") {
+  formatter_test_fixture f;
+  auto const spec_line{ [&](std::filesystem::path spec, char const *message) {
+    f.p->spec_file_path = std::move(spec);
+    std::string const text{ format_lua_error(
+        { .lua_error_message = message, .r = f.p.get(), .phase = "" }) };
+    auto const at{ text.find("Spec file: ") };
+    return text.substr(at, text.find('\n', at) - at);
+  } };
+
+  CHECK(spec_line("/specs/x.lua",
+                  "/specs/lib/x.lua:3: boom\nstack traceback:\n"
+                  "\t/specs/lib/x.lua:3: in field 'go'\n"
+                  "\t/specs/x.lua:9: in function </specs/x.lua:8>\n") ==
+        "Spec file: /specs/x.lua:9");
+  CHECK(spec_line("/specs/x.lua", "/specs/lib/helper.lua:3: boom") ==
+        "Spec file: /specs/x.lua");
+
+  // Past 59 characters Lua shows "..." and the path's last 56.
+  std::string const deep{ "/" + std::string(80, 'd') + "/x.lua" };
+  std::string const shown{ "..." + deep.substr(deep.size() - 56) };
+  CHECK(spec_line(deep, (shown + ":12: boom").c_str()) == "Spec file: " + deep + ":12");
 }
 
 TEST_CASE("format_lua_error omits spec_file_path when not present") {
@@ -349,7 +374,8 @@ TEST_CASE("format_lua_error full example with all context") {
   child.p->spec_file_path = std::filesystem::path("/home/user/.envy/specs/ninja.lua");
 
   lua_error_context ctx{ .lua_error_message =
-                             "ninja.lua:42: assertion failed: version mismatch",
+                             "/home/user/.envy/specs/ninja.lua:42: assertion failed: "
+                             "version mismatch",
                          .r = child.p.get(),
                          .phase = "build" };
 

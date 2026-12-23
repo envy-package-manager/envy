@@ -2,26 +2,40 @@
 
 #include "pkg_cfg.h"
 
+#include "sol/sol.hpp"
+
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string_view>
 
 namespace envy {
 
-// Extract line number from Lua error message (for unit testing)
-// Example: "spec.lua:42: assertion failed" -> 42
-std::optional<int> extract_line_number(std::string const &error_msg) {
-  // Look for pattern ":line_number:"
-  size_t pos{ error_msg.find(".lua:") };
-  if (pos == std::string::npos) { return std::nullopt; }
+// The innermost line of the spec itself in a Lua error, whichever file raised it; nullopt
+// when no frame is the spec's (exposed for unit testing).
+std::optional<int> extract_line_number(std::string_view error_msg,
+                                       std::filesystem::path const &spec_path) {
+  // The spec as Lua prints it (luaO_chunkid): past the limit, "..." and the path's end.
+  std::string const where{ [&] {
+    std::string const path{ spec_path.string() };
+    if (path.size() < LUA_IDSIZE) { return path + ":"; }
+    return "..." + path.substr(path.size() - (LUA_IDSIZE - 4)) + ":";
+  }() };
 
-  pos += 5;  // Skip ".lua:"
-  size_t const end_pos{ error_msg.find(':', pos) };
-  if (end_pos == std::string::npos) { return std::nullopt; }
-
-  try {
-    return std::stoi(error_msg.substr(pos, end_pos - pos));
-  } catch (...) { return std::nullopt; }
+  for (size_t at{ error_msg.find(where) }; at != std::string_view::npos;
+       at = error_msg.find(where, at + 1)) {
+    if (at && !std::isspace(static_cast<unsigned char>(error_msg[at - 1]))) { continue; }
+    std::string_view const rest{ error_msg.substr(at + where.size()) };
+    int line{};
+    auto const [end, ec]{ std::from_chars(rest.data(), rest.data() + rest.size(), line) };
+    if (ec == std::errc{} && end != rest.data() + rest.size() && *end == ':') {
+      return line;
+    }
+  }
+  return std::nullopt;
 }
 
 // Build provenance chain by walking parent pointers (for unit testing)
@@ -148,8 +162,9 @@ std::string format_lua_error(lua_error_context const &ctx) {
   // Spec file path with line number
   if (ctx.r->spec_file_path) {
     oss << "Spec file: " << ctx.r->spec_file_path->string();
-    if (auto line_num = extract_line_number(ctx.lua_error_message)) {
-      oss << ":" << *line_num;
+    if (auto const line{
+            extract_line_number(ctx.lua_error_message, *ctx.r->spec_file_path) }) {
+      oss << ":" << *line;
     }
     oss << "\n";
   }

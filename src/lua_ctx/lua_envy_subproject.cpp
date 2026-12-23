@@ -130,7 +130,7 @@ void lua_envy_subproject_install(sol::state &lua,
                                     std::string const &arg) -> sol::table {
         sol::state_view lua_view{ L };
         // Canonical: the cycle test compares resolved paths, not spellings.
-        fs::path const parent{ lua_module_caller_file(L, kFn, caller_path::CANONICAL_) };
+        fs::path const parent{ util_canonical_path(lua_module_caller_of(L, kFn).file) };
 
         // A project is a directory holding envy.lua, as discovery has it; never a file.
         fs::path const resolved{ [&] {

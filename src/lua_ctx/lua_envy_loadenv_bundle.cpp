@@ -37,14 +37,12 @@ void lua_envy_loadenv_bundle_install(sol::state &lua_state,
       [c, root = std::move(root_path), project_root = std::move(project_root)](
           std::string const &alias,
           std::string const &module_path,
-          sol::this_environment te,
           sol::this_state L) -> sol::table {
     std::string const scope{ "bundle '" + alias + "'" };
     std::string const subpath{ lua_module_subpath(module_path, kFn, scope) };
 
     sol::state_view lua{ L };
-    sol::table const own{ lua_module_caller_scope(te, lua) };
-    std::filesystem::path const caller{ lua_module_caller_file(L, kFn) };
+    auto const [caller, own]{ lua_module_caller_of(L, kFn) };
 
     // Order and anchoring mirror manifest_parse_ctx::find_alias: own BUNDLES, then the
     // root's, each against its writer. Raw, or a sandbox adopts the root's as its own.

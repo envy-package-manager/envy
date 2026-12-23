@@ -30,10 +30,6 @@ struct lua_module_bundle {
   std::filesystem::path root;
 };
 
-// The globals the calling file writes to: a subproject assigns into its own
-// sandbox, not _G, and every sandbox chains to _G anyway.
-sol::table lua_module_caller_scope(sol::this_environment const &te, sol::state_view lua);
-
 // Execute `full_path` in a sandbox and hand back what it returned: its table, or the
 // globals it assigned when it returned nothing -- the rule `require` already teaches.
 // `caller_scope` is what the sandbox falls through to, so a module reads the globals of
@@ -45,12 +41,16 @@ sol::table lua_module_load(sol::state_view lua,
                            sol::table const &caller_scope,
                            lua_module_bundle const *from = nullptr);
 
-enum class caller_path { ABSOLUTE_, CANONICAL_ };  // wingdi defines ABSOLUTE
+// The Lua code that called us: the nearest Lua frame, not the C one between that
+// pcall(envy.loadenv, ...) puts there.
+struct lua_module_caller {
+  std::filesystem::path file;  // absolute: a chunk name can be a lone filename
 
-// The Lua file that called us. Never bare: a chunk name can be a lone filename.
-std::filesystem::path lua_module_caller_file(lua_State *L,
-                                             std::string_view fn,
-                                             caller_path how = caller_path::ABSOLUTE_);
+  // The globals that file writes to: a subproject assigns into its own sandbox, not _G,
+  // and every sandbox chains to _G anyway.
+  sol::table scope;
+};
+lua_module_caller lua_module_caller_of(lua_State *L, std::string_view fn);
 
 // envy.loadenv(module): a module path resolved against the calling file's directory.
 void lua_envy_loadenv_install(sol::table &envy_table);

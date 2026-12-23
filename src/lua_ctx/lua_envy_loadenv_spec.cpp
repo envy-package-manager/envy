@@ -26,7 +26,6 @@ void lua_envy_loadenv_spec_install(sol::table &envy_table) {
   // module_path uses Lua dot syntax (e.g., "lib.helpers" -> "lib/helpers.lua")
   envy_table["loadenv_spec"] = [](std::string const &identity,
                                   std::string const &module_path,
-                                  sol::this_environment te,
                                   sol::this_state L) -> sol::table {
     std::string const scope{ "dependency '" + identity + "'" };
     std::string const subpath{ lua_module_subpath(module_path, kFn, scope) };
@@ -110,7 +109,7 @@ void lua_envy_loadenv_spec_install(sol::table &envy_table) {
                                              full_path,
                                              kFn,
                                              module_path,
-                                             lua_module_caller_scope(te, lua),
+                                             lua_module_caller_of(L, kFn).scope,
                                              bundle_id.empty() ? nullptr : &from) };
     emit_access(true, first_needed_by, full_path.string());
     return module;

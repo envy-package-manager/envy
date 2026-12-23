@@ -368,6 +368,29 @@ class TestSubproject(EnvyTestCase):
         self.assertPathContains(run.stderr, "one/envy.lua")
         self.assertPathContains(run.stderr, "two/envy.lua")
 
+    def test_a_protected_loadenv_stays_in_the_subproject(self):
+        """Its directory and its globals, not the root's, though pcall hides the caller."""
+        self.write_sub()
+        for directory, name in ((self.tree, "root"), (self.sub, "sub")):
+            (directory / "m.lua").write_text(
+                f'return {{ said = "{name}:" .. tostring(WHO) }}\n', encoding="utf-8"
+            )
+        manifest = self.sub / "envy.lua"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + 'WHO = "sub"\nlocal ok, m = pcall(envy.loadenv, "m")\n'
+            "print(ok and m.said or m)\n",
+            encoding="utf-8",
+        )
+        top = self.write_super()
+        top.write_text(
+            top.read_text(encoding="utf-8").replace("local sub =", 'WHO = "root"\nlocal sub ='),
+            encoding="utf-8",
+        )
+        run = self.install(top, cwd=self.tree)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("sub:sub", run.stderr)
+
     def test_a_missing_subproject_names_the_argument_and_the_resolved_path(self):
         manifest = self.tree / "envy.lua"
         manifest.write_text(
