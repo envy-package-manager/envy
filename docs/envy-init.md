@@ -166,10 +166,11 @@ An empty or relative `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` counts as unset�
 
 1. `--cache-root` / `ENVY_CACHE_ROOT` — one tier; **must be absolute, with no `..`**
 2. Mode, first match wins:
-   1. `<state-dir>/.envy-cache-local` or `.envy-cache-shared` — the user's own choice
-   2. `@envy cache-mode`
-   3. `@envy cache-local` present ⇒ local
-   4. otherwise ⇒ shared
+   1. `<state-dir>/.envy-cache-local` or `.envy-cache-shared` — the user's choice for this project
+   2. `ENVY_CACHE_MODE_OVERRIDE` — the user's choice for every other project
+   3. `@envy cache-mode`
+   4. `@envy cache-local` present ⇒ local
+   5. otherwise ⇒ shared
 3. local ⇒ `<manifest dir>/<cache-local>` (default `.envy/cache`); shared ⇒ platform default
 
 **A local tree reads the user-wide one; it never writes to it.** The only thing it reads is an
@@ -185,7 +186,9 @@ Every tier resolves to an absolute, normalized path. `cache-local` and `state-di
 
 **No variable expansion anywhere.** `cache-local` and `state-dir` accept one or more non-empty path components, none of them `.` or `..`, with no drive letter, leading separator, `~`, `$`, or `%`. Anything else is an error naming `ENVY_CACHE_ROOT` as the alternative. This is what lets the two bootstrap launchers and both binary paths implement one rule identically; three different expansion grammars across four readers is what this replaced. A relative override is rejected, not absolutized—envy would anchor it to its cwd while the launchers took it verbatim; a `..` is rejected, not collapsed—envy collapses text, the OS walks missing and symlinked directories. Either fails any command that resolves a cache, before it writes.
 
-**Overriding per project.** `envy cache --local` / `--shared` records the choice as a zero-byte marker under the state dir. Existence is the whole signal—no contents to read, so `[[ -f ]]`, `if exist` and `fs::exists` cannot disagree over CRLF, trailing whitespace or an empty file. A marker exists only when the effective mode *differs* from what the manifest declares, so `--local` on a project that already defaults local removes both markers instead of writing a redundant one. Both markers present is an error: envy never writes that state.
+**Overriding every project.** `ENVY_CACHE_MODE_OVERRIDE=shared` in a shell profile keeps clones whose manifests ask for a local cache on the user-wide one; `local` does the reverse, into `cache-local` or `.envy/cache`. It overrides *manifests*: a recorded `envy cache --local`/`--shared` still wins, and a leftover local tree is ignored, not deleted. Exactly `local` or `shared`; empty is unset, and anything else fails envy and both launchers alike, marker or not. Unread under an explicit root and outside a project, where there is no mode to override. An envy that predates it follows the manifest—one user's variable never trips the version guard below.
+
+**Overriding per project.** `envy cache --local` / `--shared` records the choice as a zero-byte marker under the state dir. Existence is the whole signal—no contents to read, so `[[ -f ]]`, `if exist` and `fs::exists` cannot disagree over CRLF, trailing whitespace or an empty file. A marker exists only when the request *differs* from what the manifest declares or `ENVY_CACHE_MODE_OVERRIDE` says, so `--local` on a project that already defaults local removes both markers instead of writing a redundant one—unless the variable says `shared`. Both markers present is an error: envy never writes that state.
 
 `state-dir` defaults to the manifest's directory rather than `.envy`, because the default local tree is `.envy/cache`—a `.envy` state dir would put a "use the shared cache" marker *inside* the tree the user just opted out of, and `rm -rf .envy` would silently revert them and refetch everything. Pointing `state-dir` and `cache-local` at the same directory is how a project asks for teardown to erase cache and settings together; nesting them is rejected.
 
@@ -475,7 +478,8 @@ For CI with shared cache or custom paths:
 
 Or via environment:
 ```bash
-export ENVY_CACHE_ROOT=/opt/envy-cache
+export ENVY_CACHE_ROOT=/opt/envy-cache          # one tree, whatever the project says
+export ENVY_CACHE_MODE_OVERRIDE=shared          # or: the user-wide tree, unless `envy cache --local`
 ./tools/envy install
 ```
 

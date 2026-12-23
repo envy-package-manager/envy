@@ -710,6 +710,8 @@ class TestWrapperReachesEnvy(_ProductRunBase):
             ("sums pin without a version", self.env,
              pinned.replace(pin, f'-- @envy sha256sums "{"0" * 64}"\n'), (),
              "'@envy sha256sums' requires '@envy version'"),
+            ("bad ENVY_CACHE_MODE_OVERRIDE", dict(home, ENVY_CACHE_MODE_OVERRIDE="Shared"),
+             pinned, (), 'ENVY_CACHE_MODE_OVERRIDE must be "local" or "shared"'),
             ("both cache markers", home, pinned,
              (".envy-cache-local", ".envy-cache-shared"), "envy never writes both"),
         )
@@ -751,6 +753,21 @@ class TestWrapperReachesEnvy(_ProductRunBase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["x"], json.loads(r.stdout)["argv"])
         self.assertNotIn("Downloading", r.stderr)
+
+    def test_a_shared_mode_override_serves_a_local_projects_call(self) -> None:
+        """The hot path: wrapper, launcher and envy all land in the user-wide cache."""
+        a = self.simple("a", "A", _env_a())
+        manifest = a / "envy.lua"
+        manifest.write_text('-- @envy cache-local "out/.envy"\n'
+                            + manifest.read_text(encoding="utf-8"), encoding="utf-8")
+        env = test_config.sandbox_home_env(self.tree / "home", self.env)
+        env["ENVY_CACHE_MODE_OVERRIDE"] = "shared"
+        test_config.seed_cached_envy(test_config.sandbox_user_wide_root(env), PINNED_VERSION)
+        r = self.call([self.wrapper(a), "x"], env=env)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["x"], json.loads(r.stdout)["argv"])
+        self.assertNotIn("Downloading", r.stderr)
+        self.assertFalse((a / "out").exists(), "a local cache was created anyway")
 
     def test_a_project_path_with_spaces_and_parens(self) -> None:
         proj = self.project("my tools (v2)",

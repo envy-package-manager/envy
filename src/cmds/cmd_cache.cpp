@@ -97,6 +97,8 @@ void cmd_cache::set_mode(envy_meta const &meta,
   auto const ovr{ cli_cache_root_ ? std::optional{ resolve_cache_root(
                                         { .cli_override = cli_cache_root_ }) }
                                   : std::nullopt };  // a bad one fails before the write
+  auto const mode_override{ parse_cache_mode_override(
+      meta.cache_request(std::nullopt, manifest_dir).mode_override) };  // so does this
 
   auto const state{ resolve_state_dir(meta.state_dir, manifest_dir) };
 
@@ -111,9 +113,10 @@ void cmd_cache::set_mode(envy_meta const &meta,
   }() };
 
   // What the project itself asks for, markers ignored. Matching it means the user is
-  // clearing an override rather than setting one.
+  // clearing a marker rather than setting one, unless ENVY_CACHE_MODE_OVERRIDE disagrees.
   auto const declared{ resolve_cache_mode(false,
                                           false,
+                                          std::nullopt,
                                           meta.declared_cache_mode,
                                           meta.cache_local.has_value()) };
 
@@ -128,7 +131,7 @@ void cmd_cache::set_mode(envy_meta const &meta,
   std::filesystem::remove(local_marker);
   std::filesystem::remove(shared_marker);
 
-  if (requested != declared) {
+  if (requested != declared || requested != mode_override.value_or(requested)) {
     util_write_file(requested == cache_mode::LOCAL ? local_marker : shared_marker, "");
   }
 

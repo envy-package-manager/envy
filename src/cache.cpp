@@ -90,8 +90,25 @@ std::optional<std::string> validate_project_relative_path(std::string_view value
   return std::nullopt;
 }
 
+std::optional<cache_mode> parse_cache_mode(std::string_view value) {
+  if (value == "local") { return cache_mode::LOCAL; }
+  if (value == "shared") { return cache_mode::SHARED; }
+  return std::nullopt;
+}
+
+std::optional<cache_mode> parse_cache_mode_override(
+    std::optional<std::string> const &value) {
+  if (!value) { return std::nullopt; }
+  if (auto const mode{ parse_cache_mode(*value) }) { return mode; }
+  throw_runtime_error({ kCacheModeOverrideEnv,
+                        " must be \"local\" or \"shared\", got: '",
+                        *value,
+                        "'" });
+}
+
 cache_mode resolve_cache_mode(bool local_marker,
                               bool shared_marker,
+                              std::optional<cache_mode> mode_override,
                               std::optional<cache_mode> declared,
                               bool has_cache_local) {
   if (local_marker && shared_marker) {
@@ -103,6 +120,7 @@ cache_mode resolve_cache_mode(bool local_marker,
   }
   if (local_marker) { return cache_mode::LOCAL; }
   if (shared_marker) { return cache_mode::SHARED; }
+  if (mode_override) { return *mode_override; }
   if (declared) { return *declared; }
   // Naming a local tree is the declaration: a cache-local that took a second directive to
   // activate would sit in a manifest doing nothing, which is the worse trap.
@@ -126,6 +144,7 @@ char const *cache_root_tier_name(cache_root_tier tier) {
   switch (tier) {
     case cache_root_tier::CLI_OVERRIDE: return "--cache-root/ENVY_CACHE_ROOT";
     case cache_root_tier::MARKER: return "recorded by 'envy cache'";
+    case cache_root_tier::MODE_OVERRIDE: return kCacheModeOverrideEnv;
     case cache_root_tier::DIRECTIVE: return "@envy cache-mode";
     case cache_root_tier::IMPLIED_LOCAL: return "@envy cache-local";
     case cache_root_tier::DEFAULT: return "default";
@@ -242,6 +261,10 @@ void cache_validate_project_dirs(cache_root_request const &req) {
 cache_root_resolution resolve_cache_root(cache_root_request const &req) {
   if (auto ovr{ override_resolution(req) }) { return std::move(*ovr); }
 
+  // Without a project there is nothing to override, and no directory to anchor LOCAL to.
+  auto const mode_override{ req.manifest_dir.empty()
+                                ? std::nullopt
+                                : parse_cache_mode_override(req.mode_override) };
   auto const trees{ resolve_project_trees(req) };
 
   bool local_marker{ false }, shared_marker{ false };
@@ -252,11 +275,13 @@ cache_root_resolution resolve_cache_root(cache_root_request const &req) {
 
   auto const mode{ resolve_cache_mode(local_marker,
                                       shared_marker,
+                                      mode_override,
                                       req.declared_mode,
                                       req.cache_local.has_value()) };
 
   auto const tier{ [&] {
     if (local_marker || shared_marker) { return cache_root_tier::MARKER; }
+    if (mode_override) { return cache_root_tier::MODE_OVERRIDE; }
     if (req.declared_mode) { return cache_root_tier::DIRECTIVE; }
     if (req.cache_local) { return cache_root_tier::IMPLIED_LOCAL; }
     return cache_root_tier::DEFAULT;

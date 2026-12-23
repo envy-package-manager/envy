@@ -37,8 +37,8 @@ struct envy_meta {
   std::vector<std::string> unknown;       // keys this envy doesn't know, in header order
   std::filesystem::path source;           // the file parsed, for messages; empty if none
 
-  // Gathers the cache-root tiers this manifest contributes, so callers resolve once
-  // instead of picking fields apart at each site.
+  // Gathers the cache-root tiers this manifest contributes, and the user's
+  // ENVY_CACHE_MODE_OVERRIDE, so callers resolve once instead of at each site.
   cache_root_request cache_request(std::optional<std::filesystem::path> cli_override,
                                    std::filesystem::path const &manifest_dir) const;
 

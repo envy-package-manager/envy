@@ -1,5 +1,6 @@
 #include "manifest.h"
 
+#include "test_env_scope.h"
 #include "util.h"
 
 #include "sol/sol.hpp"
@@ -1067,6 +1068,40 @@ PACKAGES = {}
   CHECK(*directives.state_dir == "out/state");
   REQUIRE(directives.mirror.has_value());
   CHECK(*directives.mirror == "https://internal.corp/releases");
+}
+
+TEST_CASE("parse_envy_meta reads cache-mode as one of two modes") {
+  auto const mode{ [](std::string const &value) {
+    return envy::parse_envy_meta("-- @envy cache-mode \"" + value + "\"\n")
+        .declared_cache_mode;
+  } };
+  CHECK(mode("local") == envy::cache_mode::LOCAL);
+  CHECK(mode("shared") == envy::cache_mode::SHARED);
+  CHECK_THROWS_WITH_AS(
+      mode("Shared"),
+      doctest::Contains("'@envy cache-mode' must be \"local\" or \"shared\", got: "
+                        "'Shared'"),
+      std::runtime_error);
+}
+
+TEST_CASE("envy_meta::cache_request carries ENVY_CACHE_MODE_OVERRIDE, unparsed") {
+  auto const meta{ envy::parse_envy_meta("-- @envy cache-local \"out/.envy\"\n") };
+  auto const carried{ [&](char const *value) {
+    envy::test_env_scope const env{ envy::kCacheModeOverrideEnv, value };
+    return meta.cache_request(std::nullopt, "/repo").mode_override;
+  } };
+
+  CHECK(carried("shared") == "shared");
+  CHECK(carried("local") == "local");
+  CHECK(carried("bogus") == "bogus");  // refused only where resolution would use it
+  CHECK_FALSE(carried(nullptr).has_value());
+  CHECK_FALSE(carried("").has_value());  // as the launchers read it
+
+  envy::test_env_scope const env{ envy::kCacheModeOverrideEnv, "shared" };
+  auto const req{ meta.cache_request("/explicit", "/repo") };
+  CHECK(req.cli_override == std::filesystem::path{ "/explicit" });
+  CHECK(req.cache_local == "out/.envy");
+  CHECK(req.manifest_dir == std::filesystem::path{ "/repo" });
 }
 
 TEST_CASE("parse_envy_meta returns empty for missing directives") {

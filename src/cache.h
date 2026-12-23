@@ -28,13 +28,24 @@ inline constexpr char kCacheSharedMarker[]{ ".envy-cache-shared" };
 // lists for a local checkout, so it lives here rather than in one .cpp.
 inline constexpr char kDefaultCacheLocal[]{ ".envy/cache" };
 
+// One user's mode for every project they haven't run `envy cache --local/--shared` in.
+inline constexpr char kCacheModeOverrideEnv[]{ "ENVY_CACHE_MODE_OVERRIDE" };
+
+// "local" or "shared", exactly; nullopt for anything else.
+std::optional<cache_mode> parse_cache_mode(std::string_view value);
+
+// kCacheModeOverrideEnv's value as a mode; throws, naming the variable, on a bad one.
+std::optional<cache_mode> parse_cache_mode_override(
+    std::optional<std::string> const &value);
+
 // The mode tier, kept pure so it is exhaustively unit-testable without touching the
-// filesystem: callers stat the two markers and pass what they found. `declared` is
-// '@envy cache-mode', `has_cache_local` whether '@envy cache-local' is present -- naming a
-// local tree implies wanting it, or the directive would be inert. Throws when both markers
-// exist, a state envy never writes.
+// filesystem: callers stat the two markers and pass what they found. `mode_override` is
+// the user's ENVY_CACHE_MODE_OVERRIDE, `declared` '@envy cache-mode', `has_cache_local`
+// whether '@envy cache-local' is present -- naming a local tree implies wanting it, or the
+// directive would be inert. Throws when both markers exist, a state envy never writes.
 cache_mode resolve_cache_mode(bool local_marker,
                               bool shared_marker,
+                              std::optional<cache_mode> mode_override,
                               std::optional<cache_mode> declared,
                               bool has_cache_local);
 
@@ -56,6 +67,7 @@ std::optional<std::string> validate_project_relative_path(std::string_view value
 // binary in one tree while it installed packages into another.
 struct cache_root_request {
   std::optional<std::filesystem::path> cli_override;  // --cache-root / ENVY_CACHE_ROOT
+  std::optional<std::string> mode_override;           // ENVY_CACHE_MODE_OVERRIDE
   std::optional<std::string> cache_local;             // @envy cache-local
   std::optional<cache_mode> declared_mode;            // @envy cache-mode
   std::optional<std::string> state_dir;               // @envy state-dir
@@ -63,7 +75,14 @@ struct cache_root_request {
 };
 
 // Names the tier that decided, for `envy cache` and the first-run notice.
-enum class cache_root_tier { CLI_OVERRIDE, MARKER, DIRECTIVE, IMPLIED_LOCAL, DEFAULT };
+enum class cache_root_tier {
+  CLI_OVERRIDE,
+  MARKER,
+  MODE_OVERRIDE,
+  DIRECTIVE,
+  IMPLIED_LOCAL,
+  DEFAULT
+};
 
 struct cache_root_resolution {
   std::filesystem::path root;
