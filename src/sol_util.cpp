@@ -33,6 +33,17 @@ sol::object sol_util_deserialize_options(sol::state_view lua,
   return result.get<sol::object>();
 }
 
+namespace {
+
+// What a protected call reports for an error nothing caught. sol's own handler reads only
+// strings, and says "unknown error" for a table or userdata that can describe itself.
+int describe_uncaught_error(lua_State *L) noexcept {
+  luaL_traceback(L, L, luaL_tolstring(L, 1, nullptr), 1);
+  return 1;
+}
+
+}  // namespace
+
 sol_state_ptr sol_util_make_lua_state() {
   auto lua{ std::make_unique<sol::state>() };
   lua->open_libraries(sol::lib::base,
@@ -52,6 +63,8 @@ sol_state_ptr sol_util_make_lua_state() {
       !r.valid()) {
     throw_runtime_error({ "Lua prelude: ", r.get<sol::error>().what() });
   }
+  sol::protected_function::set_default_handler(
+      sol::object{ *lua, sol::in_place, &describe_uncaught_error });
 
   return lua;
 }

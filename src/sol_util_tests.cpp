@@ -459,3 +459,31 @@ TEST_CASE("sol_util_get_string_list refuses a list with a hole, not a trailing n
   CHECK(envy::sol_util_get_string_list(t, "tail", "ctx").size() == 2);
 }
 
+TEST_CASE("error and assert hand a non-string value to the catcher as thrown") {
+  auto lua{ envy::sol_util_make_lua_state() };
+  CHECK(lua->script("local _, e = pcall(error, { code = 2 }); return e.code").get<int>() ==
+        2);
+  CHECK(lua->script("local _, e = pcall(assert, false, { code = 3 }); return e.code")
+            .get<int>() == 3);
+}
+
+TEST_CASE("a failing assert does not blame envy's prelude") {
+  auto lua{ envy::sol_util_make_lua_state() };
+  std::string const e{
+    lua->script("local _, e = pcall(function() assert(false, 'why') end); return e")
+        .get<std::string>()
+  };
+  CHECK(e.starts_with("why\nstack traceback:"));
+}
+
+TEST_CASE("an uncaught non-string error is described by its __tostring") {
+  auto lua{ envy::sol_util_make_lua_state() };
+  auto const what{ [&](char const *script) {
+    auto const r{ lua->safe_script(script, sol::script_pass_on_error) };
+    REQUIRE_FALSE(r.valid());
+    return std::string{ r.get<sol::error>().what() };
+  } };
+  CHECK(what("error(setmetatable({}, { __tostring = function() return 'named' end }))")
+            .find("named") != std::string::npos);
+  CHECK(what("error({ code = 2 })").find("table: ") != std::string::npos);
+}
