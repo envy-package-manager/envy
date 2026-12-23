@@ -1263,6 +1263,33 @@ PACKAGES = {{
         self.assertEqual([archive.name], [p.name for p in self.output_dir.iterdir()])
         self.assertEqual(sha_hex, hashlib.sha256(archive.read_bytes()).hexdigest())
 
+    def test_a_package_without_a_payload_is_named_not_exported(self):
+        """It has no directory to archive, so the caller's own fetch/ must not stand in."""
+        identity = "local.nopayload@v1"
+        for exportable in ("true", "false"):
+            with self.subTest(EXPORTABLE=exportable):
+                spec = self.test_dir / "nopayload.lua"
+                spec.write_text(
+                    f'IDENTITY = "{identity}"\nEXPORTABLE = {exportable}\n'
+                    "FETCH = function() end\n",
+                    encoding="utf-8",
+                )
+                manifest = test_config.write_spec_manifest(self.test_dir, [(identity, spec)])
+                cwd = self.make_temp_dir("cwd")
+                for name in ("fetch", "pkg"):
+                    (cwd / name).mkdir()
+                    (cwd / name / "private.key").write_text("secret", encoding="utf-8")
+                run = self.run_envy(
+                    "export", "-o", str(self.output_dir), "--manifest", str(manifest), cwd=cwd
+                )
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn(identity, run.stderr)
+                self.assertEqual([], list(self.output_dir.iterdir()))
+
+                run = self.run_envy("package", identity, "--manifest", str(manifest))
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn(identity, run.stderr)
+
     def test_a_package_without_inputs_round_trips(self):
         """FETCH = function() end leaves fetch/ empty; what INSTALL made still travels."""
         identity = "local.inputless@1.0-rc1"  # and a revision may hold a '-'
