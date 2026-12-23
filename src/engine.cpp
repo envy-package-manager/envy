@@ -709,7 +709,9 @@ pkg *engine::find_exact(pkg_key const &key) const {
 pkg *engine::find_product_provider(std::string const &product_name) const {
   std::lock_guard const lock(mutex_);
   auto const it{ product_registry_.find(product_name) };
-  return it == product_registry_.end() ? nullptr : it->second.p;
+  if (it == product_registry_.end()) { return nullptr; }
+  pkg *const p{ it->second.p };
+  return product_util_offers(p, product_name) ? p : nullptr;
 }
 
 std::vector<product_info> engine::collect_all_products() const {
@@ -1640,7 +1642,7 @@ void engine::validate_product_fallbacks() {
   std::vector<std::string> errors;
 
   for (auto const &[p, wr] : to_validate) {
-    if (!product_util_closure_provider(wr->resolved, wr->query)) {
+    if (!product_util_closure_provider(wr->resolved, wr->query, true)) {
       errors.push_back("Fallback for product '" + wr->query + "' in spec '" +
                        p->cfg->identity + "' resolved to '" + wr->resolved->cfg->identity +
                        "', which does not provide product transitively");
@@ -1772,7 +1774,12 @@ engine::weak_resolution_result engine::resolve_weak_references() {
 
   for (auto [p, wr] : unresolved) {
     if (wr->is_product) {
-      resolve_product_ref(p, wr, result, find_product_provider(wr->query), *this);
+      pkg *const provider{ [&]() -> pkg * {  // whatever its platforms: they pick no edge
+        std::lock_guard const lock(mutex_);
+        auto const it{ product_registry_.find(wr->query) };
+        return it == product_registry_.end() ? nullptr : it->second.p;
+      }() };
+      resolve_product_ref(p, wr, result, provider, *this);
     } else {
       resolve_identity_ref(p, wr, result, ambiguity_messages, *this);
     }

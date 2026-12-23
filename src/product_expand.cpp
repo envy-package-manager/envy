@@ -764,11 +764,16 @@ product_grant product_authorize(pkg *consumer,
   }
 
   // The declaring package: the edge's, or a weak fallback's closure member.
-  try {
-    if (pkg *const owner{ product_util_owner(consumer, name) }) {
-      a.grant.provider = owner;
-    }
-  } catch (std::exception const &e) { throw a.refuse(e.what()); }
+  pkg *const owner{ [&] {
+    try {
+      return product_util_owner(consumer, name);
+    } catch (std::exception const &e) { throw a.refuse(e.what()); }
+  }() };
+  if (!owner) {
+    throw a.refuse("'" + dep.provider->cfg->identity + "' does not provide product '" +
+                   name + "' on this platform");
+  }
+  a.grant.provider = owner;
   return a.grant;
 }
 

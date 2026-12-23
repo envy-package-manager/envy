@@ -471,7 +471,23 @@ std::vector<product_placeholder> product_util_placeholders(std::string_view text
   return out;
 }
 
-pkg *product_util_closure_provider(pkg *root, std::string const &name) {
+namespace {
+
+// product_util_offers under `p`'s lock.
+bool offers(pkg const &p, std::string const &name) {
+  auto const it{ p.products.find(name) };
+  return it != p.products.end() &&
+         it->second.admits(platform::host(), p.resolved_platforms);
+}
+
+}  // namespace
+
+bool product_util_offers(pkg *p, std::string const &name) {
+  std::lock_guard const deps_lock(p->deps_mutex);
+  return offers(*p, name);
+}
+
+pkg *product_util_closure_provider(pkg *root, std::string const &name, bool any_platform) {
   std::vector<pkg *> work{ root };
   std::unordered_set<pkg const *> visited{ root };
 
@@ -480,7 +496,7 @@ pkg *product_util_closure_provider(pkg *root, std::string const &name) {
     work.pop_back();
 
     std::lock_guard const deps_lock(p->deps_mutex);
-    if (p->products.contains(name)) { return p; }
+    if (any_platform ? p->products.contains(name) : offers(*p, name)) { return p; }
     for (auto const &[_, dep_info] : p->dependencies) {
       if (visited.insert(dep_info.p).second) { work.push_back(dep_info.p); }
     }
@@ -503,7 +519,8 @@ pkg *product_util_owner(pkg *consumer, std::string const &name) {
   }() };
   if (!pinned) { return product_util_closure_provider(consumer, name); }
   if (via_fallback) { return product_util_closure_provider(pinned, name); }
-  if (entry_declared(pinned, name)) { return pinned; }
+  if (product_util_offers(pinned, name)) { return pinned; }
+  if (entry_declared(pinned, name)) { return nullptr; }
   throw_runtime_error(  // as entry_of words it: the pin names the provider
       { "Product '", name, "' not found in provider '", pinned->cfg->identity, "'" });
 }

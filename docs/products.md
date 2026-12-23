@@ -26,7 +26,9 @@ constraint is its intersection with the spec's resolved platforms (spec `PLATFOR
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
 script. A name has one provider per platform: a darwin-only and a windows-only package may
-both provide `python`. `script = false`
+both provide `python`. Off its platforms a product is refused here—by `envy product`,
+`envy bin`, `{{name}}` and phases—though a `{ product = … }` dependency still wires its
+package. `script = false`
 suppresses the bin-dir wrapper: no bare name in a shell or a phase (see `docs/commands.md`
 for `install`).
 

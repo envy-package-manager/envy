@@ -411,6 +411,34 @@ class TestProductCommand(EnvyTestCase):
                 self.assertEqual("", r.stdout)
                 self.assertFalse(ran.exists())
 
+    def off_host_tool(self, more: str = "") -> Path:
+        """local.tool@v1 whose product `off` is another OS's alone."""
+        other = "linux" if WINDOWS else "windows"
+        return self.tool_spec(
+            '{ ["tool.py"] = "lib/tool.py", off = { value = "lib/off",'
+            f' platforms = {{ "{other}" }} }}{more} }}')
+
+    def test_a_product_of_another_os_is_neither_printed_nor_run(self):
+        """The product's own `platforms` leave this host out; its package installs."""
+        m = self.manifest(("local.py@v1", self.py_spec),
+                          ("local.tool@v1", self.off_host_tool()))
+        for argv, why in ((("product", "off"), "no package on this host provides 'off'"),
+                          (("bin", "--product", "off"), "no package on this host provides 'off'"),
+                          (("bin", "off"), "'off' is neither a command nor a product")):
+            with self.subTest(argv=argv):
+                r = self.run_envy(*argv, "--manifest", m)
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn(why, r.stderr)
+                self.assertEqual("", r.stdout)
+        self.assertIn("off", json.loads(self.ok("product", "--json", "--manifest", m)))
+
+    def test_a_host_command_cannot_name_a_product_of_another_os(self):
+        m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.off_host_tool(
+            ', bad = { command = { "{{off}}", "--fixed" } }')))
+        self.fails(m, "nothing in its dependency closure provides 'off'")
+
+    # -- stdout -------------------------------------------------------------
+
     def test_json_lists_a_command_as_its_predicted_argv(self):
         m = self.standard()
         data = json.loads(self.ok("product", "--manifest", m, "--json"))
@@ -540,7 +568,7 @@ class TestProductCommand(EnvyTestCase):
         self.assertIn("PRODUCTS['tool'].command", err)
 
     def test_command_function_off_its_platforms_is_not_validated_or_listed(self):
-        """As a table command off its platforms: only a splice or a direct use calls it."""
+        """As a table command off its platforms: nothing here runs it."""
         other = "linux" if WINDOWS else "windows"
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.fn_tool(
             '  error("called")', f', platforms = {{ "{other}" }}')))
