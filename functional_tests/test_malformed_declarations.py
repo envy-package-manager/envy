@@ -158,6 +158,16 @@ class TestProductEntries(DeclarationCase):
                     why,
                 )
 
+    def test_options_are_validated_before_products_reads_them(self):
+        self.refuses(
+            self.host(
+                "local.o@v1",
+                "OPTIONS = { version = { required = true } }\n"
+                'PRODUCTS = function(o) return { tool = "bin-" .. o.version } end',
+            ),
+            "option 'version' is required for local.o@v1",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,8 +52,8 @@ that never needs a shell never builds the interpreter), then starts each root to
 Each `spec_fetch`:
 1. fetches the spec (declarative source, custom fetch, or a spec out of a bundle);
 2. loads the Lua and checks `IDENTITY` against what was requested;
-3. reads `PRODUCTS` (published to the registry immediately), `SETUP`, `PLATFORMS`,
-   `OPTIONS`, `USER_MANAGED`;
+3. reads `USER_MANAGED` and `SETUP`, validates `OPTIONS`, then reads `PRODUCTS`
+   (published to the registry immediately; a function sees valid options) and `PLATFORMS`;
 4. parses `DEPENDENCIES` — one error context per entry (`spec '<id>': DEPENDENCIES[i]`);
 5. wires each strong entry with `engine::wire_dependency` and starts it toward
    `spec_fetch`; records weak and reference-only entries for the resolution pass.

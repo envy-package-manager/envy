@@ -1549,6 +1549,13 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
     }
   }
 
+  try {  // Store options in Lua registry
+    lua->registry()[ENVY_OPTIONS_RIDX] =
+        sol_util_deserialize_options(*lua, cfg.serialized_options);
+  } catch (std::runtime_error const &e) {
+    throw_runtime_error({ e.what(), " for ", cfg.identity });
+  }
+
   {  // deps_mutex-guarded: engine::register_products reads this from the barrier side
     auto parsed{ parse_products_table(cfg, *lua, p) };
     std::lock_guard const deps_lock(p->deps_mutex);
@@ -1566,15 +1573,6 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
   p->owned_dependency_cfgs = parse_dependencies_table(*lua, spec_path, cfg);
 
   for (auto *dep_cfg : p->owned_dependency_cfgs) { dep_cfg->parent = p->cfg; }
-
-  try {  // Store options in Lua registry
-    lua->registry()[ENVY_OPTIONS_RIDX] =
-        sol_util_deserialize_options(*lua, cfg.serialized_options);
-  } catch (std::runtime_error const &e) {
-    throw_runtime_error({ e.what(), " for ", cfg.identity });
-  }
-
-  run_options(p, *lua);
 
   p->display = resolve_display(p, *lua);
   tui::section_set_display(p->tui_section, p->display);
