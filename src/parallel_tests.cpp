@@ -56,7 +56,8 @@ TEST_CASE("parallel_for runs at most `workers` at once") {
   std::atomic<int> now{ 0 }, most{ 0 };
   envy::parallel_for(64, 3, [&](std::size_t) {
     int const running{ ++now };
-    for (int seen{ most }; running > seen && !most.compare_exchange_weak(seen, running);) {}
+    int seen{ most };
+    while (running > seen && !most.compare_exchange_weak(seen, running)) {}
     std::this_thread::yield();
     --now;
   });

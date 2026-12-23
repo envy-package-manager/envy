@@ -41,7 +41,7 @@ extern "C" char **environ;
 
 namespace {
 
-mode_t const s_umask{ [] {  // reading it sets it, for every thread: done before there are any
+mode_t const s_umask{ [] {  // reading it sets it, for every thread: before there are any
   mode_t const inherited{ ::umask(0) };
   ::umask(inherited);
   return inherited;
@@ -59,7 +59,7 @@ extern "C" mode_t envy_umask(mode_t) { return s_umask; }
 namespace envy::platform {
 
 void raise_open_file_limit() {
-  constexpr rlim_t kWanted{ 10240 };  // the most macOS accepts from an unlimited hard limit
+  constexpr rlim_t kWanted{ 10240 };  // OPEN_MAX, the most macOS accepts
   if (::getrlimit(RLIMIT_NOFILE, &s_inherited_files) == -1) { return; }
   rlimit raised{ s_inherited_files };
   raised.rlim_cur = std::min(raised.rlim_max, kWanted);

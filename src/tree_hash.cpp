@@ -394,7 +394,7 @@ bool tree_remove_listed(std::filesystem::path const &root,
     for (std::size_t i{ slice * kSlice }, last{ std::min(i + kSlice, files.size()) };
          i < last && ok.load();
          ++i) {
-      if (!platform::remove_file(root / fs::path{ files[i]->relpath })) { ok.store(false); }
+      if (!platform::remove_file(root / fs::path{ files[i]->relpath })) { ok = false; }
     }
   });
   if (!ok.load()) { return false; }

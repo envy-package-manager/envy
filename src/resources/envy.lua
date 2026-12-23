@@ -202,7 +202,7 @@ function envy.is_dir(path) end
 ---@field quiet? boolean Suppress output (default: false)
 ---@field capture? boolean Capture stdout/stderr in result (default: false)
 ---@field check? boolean Throw on non-zero exit code (default: true)
----@field interactive? boolean Enable interactive mode for user input (default: false)
+---@field interactive? boolean Give the script envy's stdin and unbuffered output, for prompts (default: false)
 
 ---@class envy.run_result
 ---@field exit_code integer Process exit code

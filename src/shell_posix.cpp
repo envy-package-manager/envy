@@ -166,8 +166,10 @@ void dispatch_line(pipe_state const &pipe,
 void emit_complete_lines(pipe_state &pipe, size_t scanned, shell_run_cfg const &cfg) {
   std::string_view const text{ pipe.pending };
   size_t line{ 0 };
-  for (size_t end; (end = text.find('\n', scanned)) != text.npos; line = scanned = end + 1) {
+  size_t end{ 0 };
+  while ((end = text.find('\n', scanned)) != text.npos) {
     dispatch_line(pipe, text.substr(line, end - line), cfg);
+    line = scanned = end + 1;
   }
   pipe.pending.erase(0, line);
 }
