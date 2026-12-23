@@ -2106,5 +2106,30 @@ class TestDepotDependencies(EnvyTestCase):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertFalse(self.pkg_complete("local.d@v1"))
 
+    @unittest.skipIf(os.name == "nt", "exec keeps the pid only on POSIX")
+    def test_the_scratch_dir_is_never_one_that_exists(self):
+        """A link at $TMPDIR/envy-depot-<pid> sent the depot's manifests where it led."""
+        self.cached("z")
+        planted, tmp = self.make_temp_dir("planted"), self.make_temp_dir("tmp")
+        m = self.write_manifest(
+            "PACKAGE_DEPOTS = { { FETCH = function(ctx)\n"
+            '  io.open(ctx.tmp_dir .. "/m.txt", "w"):close()\n'
+            f'  local d = io.open("{planted.as_posix()}/m.txt")\n'
+            '  if d then d:close(); error("wrote through the planted link") end\n'
+            "  return {} end } }\n"
+            f"PACKAGES = {{ {self.entry('z')} }}\n"
+        )
+        r = test_config.run(
+            ["/bin/sh", "-c",
+             'ln -s "$1" "$TMPDIR/envy-depot-$$"; shift; exec "$@"', "sh", str(planted),
+             str(self.envy), "--cache-root", str(self.cache_root),
+             "install", "--manifest", str(m)],
+            env=dict(test_config.get_test_env(), TMPDIR=str(tmp)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual([], [p.name for p in tmp.iterdir() if not p.is_symlink()])
+
+
 if __name__ == "__main__":
     unittest.main()

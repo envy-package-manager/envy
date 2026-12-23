@@ -950,63 +950,56 @@ void engine::intern_depot_deps() {
 void engine::run_depot_step() {
   namespace fs = std::filesystem;
 
-  auto const depot_tmp{ fs::temp_directory_path() /
-                        ("envy-depot-" + std::to_string(platform::get_process_id())) };
+  scoped_path_cleanup const scratch{ platform::create_unique_temp_dir("envy-depot") };
+  fs::path const &depot_tmp{ scratch.path() };
   std::error_code ec;
-  fs::create_directories(depot_tmp, ec);
 
-  try {
-    package_depot_index merged;
+  package_depot_index merged;
 
-    std::vector<std::string> urls;
-    for (auto const &src : manifest_->package_depots) {
-      if (auto const *uri{ std::get_if<manifest::depot_uri>(&src) }) {
-        urls.push_back(uri_anchor_local(uri->url, project_root()));
-      }
+  std::vector<std::string> urls;
+  for (auto const &src : manifest_->package_depots) {
+    if (auto const *uri{ std::get_if<manifest::depot_uri>(&src) }) {
+      urls.push_back(uri_anchor_local(uri->url, project_root()));
     }
-    merged.merge(package_depot_index::build(urls, depot_tmp));
-
-    for (auto const &[lua_index, deps] : depot_fn_deps_) {
-      std::vector<std::pair<std::string, std::string>> dep_paths;
-      dep_paths.reserve(deps.size());
-      for (pkg *dep : deps) {
-        dep_paths.emplace_back(dep->cfg->identity, dep->pkg_path.string());
-      }
-
-      phase_context ctx{ .eng = this,
-                         .p = nullptr,
-                         .run_dir = depot_tmp,
-                         .lock = nullptr,
-                         .builtin_shell = true };
-      auto const result{
-        manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths)
-      };
-
-      if (auto const *text{ std::get_if<std::string>(&result) }) {
-        // A newline-free string naming an existing file, from the tmp_dir FETCH ran in,
-        // is a path to depot manifest text; anything else is the text itself. FETCH
-        // output is author-trusted, so SHA256 is not required (local paths importable).
-        std::string content{ *text };
-        if (fs::path const file{ depot_tmp / *text };
-            text->find('\n') == std::string::npos && fs::is_regular_file(file, ec)) {
-          auto const data{ util_load_file(file) };
-          content.assign(reinterpret_cast<char const *>(data.data()), data.size());
-        }
-        merged.merge(package_depot_index::build_from_text(content, false));
-      } else {
-        merged.merge(package_depot_index::build_from_entries(
-            std::get<std::vector<depot_entry>>(result)));
-      }
-    }
-
-    merged.anchor(project_root());
-    depot_index_ = std::move(merged);
-    depot_state_ = task_state::READY;
-  } catch (...) {
-    tree_remove_best_effort(depot_tmp);
-    throw;
   }
-  tree_remove_best_effort(depot_tmp);
+  merged.merge(package_depot_index::build(urls, depot_tmp));
+
+  for (auto const &[lua_index, deps] : depot_fn_deps_) {
+    std::vector<std::pair<std::string, std::string>> dep_paths;
+    dep_paths.reserve(deps.size());
+    for (pkg *dep : deps) {
+      dep_paths.emplace_back(dep->cfg->identity, dep->pkg_path.string());
+    }
+
+    phase_context ctx{ .eng = this,
+                       .p = nullptr,
+                       .run_dir = depot_tmp,
+                       .lock = nullptr,
+                       .builtin_shell = true };
+    auto const result{
+      manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths)
+    };
+
+    if (auto const *text{ std::get_if<std::string>(&result) }) {
+      // A newline-free string naming an existing file, from the tmp_dir FETCH ran in,
+      // is a path to depot manifest text; anything else is the text itself. FETCH
+      // output is author-trusted, so SHA256 is not required (local paths importable).
+      std::string content{ *text };
+      if (fs::path const file{ depot_tmp / *text };
+          text->find('\n') == std::string::npos && fs::is_regular_file(file, ec)) {
+        auto const data{ util_load_file(file) };
+        content.assign(reinterpret_cast<char const *>(data.data()), data.size());
+      }
+      merged.merge(package_depot_index::build_from_text(content, false));
+    } else {
+      merged.merge(package_depot_index::build_from_entries(
+          std::get<std::vector<depot_entry>>(result)));
+    }
+  }
+
+  merged.anchor(project_root());
+  depot_index_ = std::move(merged);
+  depot_state_ = task_state::READY;
 }
 
 void engine::mark_closure(pkg *p, pkg_closure kind, std::string reason) {
