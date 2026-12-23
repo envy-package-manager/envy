@@ -95,6 +95,9 @@ std::optional<directive_line> parse_directive_line(std::string_view line) {
 // so a rewriter cannot edit a line the parser does not read.
 template <typename fn>
 void scan_envy_header(std::string_view content, fn const &on_directive) {
+  if (content.starts_with("\xEF\xBB\xBF")) {  // the launchers read no header behind one
+    throw_runtime_error({ "starts with a UTF-8 byte order mark; save it without one" });
+  }
   std::vector<std::string_view> seen;  // a repeat would need a rule every reader shares
   for (size_t line_start{ 0 }; line_start < content.size();) {
     size_t const nl{ content.find('\n', line_start) };

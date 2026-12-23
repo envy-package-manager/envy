@@ -3624,3 +3624,9 @@ PACKAGES = { { spec = "acme.x@v1", bundle = "b", options = "debug" } }
                        std::runtime_error);
 }
 
+TEST_CASE("parse_envy_meta names a byte order mark instead of a missing directive") {
+  CHECK_THROWS_WITH_AS(
+      envy::parse_envy_meta("\xEF\xBB\xBF-- @envy bin \"tools\"\n", fs::path("envy.lua")),
+      doctest::Contains("byte order mark"),
+      std::runtime_error);
+}
