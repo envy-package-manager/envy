@@ -1393,10 +1393,11 @@ void show_cursor_from_signal() noexcept {
   if (!s_progress.cursor_hidden.exchange(false)) { return; }
   constexpr char kRestore[]{ "\x1b[?7h\x1b[?25h" };  // kAnsiEnableWrap, kAnsiShowCursor
 #ifdef _WIN32
+  DWORD written{ 0 };  // required of a synchronous write
   ::WriteFile(::GetStdHandle(STD_ERROR_HANDLE),
               kRestore,
               sizeof(kRestore) - 1,
-              nullptr,
+              &written,
               nullptr);
 #else
   [[maybe_unused]] auto const n{ ::write(STDERR_FILENO, kRestore, sizeof(kRestore) - 1) };
