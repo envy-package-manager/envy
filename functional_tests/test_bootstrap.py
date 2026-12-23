@@ -840,6 +840,42 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertTrue(any(p.endswith("SHA256SUMS") for p in self._server.request_paths))
         self._assert_only_curl_asked()
 
+    @unittest.skipIf(sys.platform == "win32", "the bash launcher's tools")
+    def test_products_named_like_the_bash_launchers_tools_never_run_for_it(self) -> None:
+        """An activated shell puts the bin dir first on PATH, where a product named curl or
+        tar is this very launcher: running one would start the launch over, without end.
+        Attested or unpinned, a cold launch runs the host's, and envy gets PATH back."""
+        names = ("uname", "mktemp", "curl", "tar", "sed", "cut", "head", "tr", "rm", "chmod",
+                 "sha256sum", "shasum", "openssl", "xattr", "aws")
+        script = (self._project_root / "src/resources/product_script").read_text("utf-8")
+        self._server.latest_body = b"1.2.3"
+        ran = self._temp_dir / "ran"
+        note = (f'echo "${{0##*/}}" >> "{ran}"\n'  # ends a launch that does start over
+                f'if [ "$(/usr/bin/wc -l < "{ran}")" -gt 20 ]; then exit 1; fi\n')
+        for header in (f'-- @envy version "1.2.3"\n-- @envy sha256sums "{self._server.sums_pin}"\n',
+                       ""):
+            with self.subTest(header=header):
+                bootstrap = self._stamp_bootstrap(
+                    self._write_project_with_header(header + '-- @envy bin "tools"'))
+                for name in names:
+                    text = script.replace("@@PRODUCT_NAME@@", name)
+                    self._write_verbatim(bootstrap.parent / name,
+                                         text.replace("set -Eeuo pipefail\n", note, 1))
+                    (bootstrap.parent / name).chmod(0o755)
+                path = os.pathsep.join((str(bootstrap.parent), os.environ["PATH"]))
+                self._server.request_paths.clear()
+                result = self._run_bootstrap(
+                    bootstrap,
+                    ["run", sys.executable, "-c", "import os; print(os.environ['PATH'])"],
+                    env_overrides={"PATH": path},
+                    cache_dir=self.make_temp_dir("cache"),
+                )
+                self.assertFalse(ran.exists(), "a product ran for the launcher")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(result.stdout.strip().endswith(":" + path), result.stdout)
+                archives = [p for p in self._server.request_paths if p.endswith(_EXT)]
+                self.assertEqual(1, len(archives), self._server.request_paths)
+
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's PowerShell fallback")
     def test_the_powershell_fallbacks_run_system32s(self) -> None:
         """curl failing, envy.bat falls back to PowerShell -- System32's, never a namesake

@@ -717,6 +717,19 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
+    def test_the_launcher_hands_envy_the_callers_path(self) -> None:
+        """It drops its own directory for the programs it runs, and only for those."""
+        mine = str(self.a / "tools")
+        for path in (f"/x:{mine}:/usr/bin:/bin", f"{mine}/:/usr/bin::/bin:"):
+            with self.subTest(path=path):
+                r = self.call([self.launcher(self.a), "run", sys.executable, "-c",
+                               "import os; print(os.environ['PATH'])"],
+                              env=dict(self.env, PATH=path))
+                self.assertEqual(0, r.returncode, r.stderr)
+                first, _, rest = r.stdout.strip().partition(":")
+                self.assertSamePath(mine, first)
+                self.assertEqual(path, rest)
+
 
 class TestWrapperReachesEnvy(_ProductRunBase):
     """The launcher hop itself, on both launchers."""

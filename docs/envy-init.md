@@ -250,7 +250,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 
 Location: `src/resources/envy`
 
-Bash script optimized for minimal subprocess overhead: pure bash `read` and regex, no subprocess until a download. Downloads via `curl`.
+Bash script optimized for minimal subprocess overhead: pure bash `read` and regex, no subprocess until a download. Downloads via `curl`—the host's: until it execs envy, `PATH` is without the bin dir, where a product named `curl` would start the script again. An `aws` that only the project supplies can't fetch envy.
 
 ### Windows Script (`envy.bat`)
 

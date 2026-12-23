@@ -28,6 +28,19 @@ resolve_script_dir() {
     dir_of "$src"; ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$REPLY" && pwd -P)"
 }
 
+# The caller's PATH may hold this bin dir, whose `curl` or `tar` would start this launcher
+# again: until envy runs, PATH is without it. Nothing is started here either.
+leave_bin_dir() {
+    local rest="$PATH:" entry kept=""
+    while [[ -n "$rest" ]]; do
+        entry="${rest%%:*}" rest="${rest#*:}"
+        [[ "${entry:-.}" -ef "$ENVY_SCRIPT_DIR" ]] || kept+="$entry:"
+    done
+    ENVY_CALLER_PATH="$PATH" PATH="${kept%:}"
+}
+
+run_envy() { PATH="$ENVY_CALLER_PATH"; exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"; }
+
 is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }  # MAJOR.MINOR.PATCH, as envy
 
 # Calls `$2 key value` per `-- @envy key "value"` in $1's header, value verbatim. Exits,
@@ -86,6 +99,7 @@ find_manifest() {
 
 resolve_script_dir
 find_manifest || { echo "ERROR: envy.lua not found" >&2; exit 1; }
+leave_bin_dir
 ENVY_PINNED_VERSION="$ENVY_VERSION"  # a pin is meaningless against a resolved version
 
 # envy would refuse it, so fetching it would only fail later; `1.2.3/../x` leaves envy/.
@@ -287,9 +301,7 @@ if ! usable_envy "$ENVY_BIN" &&
     ENVY_BIN="$ENVY_SHARED_CACHE/envy/$ENVY_VERSION/envy"
 fi
 
-if usable_envy "$ENVY_BIN"; then
-    exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"
-fi
+if usable_envy "$ENVY_BIN"; then run_envy "$@"; fi
 
 # Platform and arch only pick the archive to download; checked after the cached-envy exec.
 case "$(uname -s)" in
@@ -348,7 +360,8 @@ for ENVY_ARG in "$@"; do
     case "$ENVY_ARG" in
         --) break ;;
         --local|--local=*|--shared|--shared=*|--cache-root|--cache-root=*|--project|--project=*)
-            exec "$ENVY_TMP_DIR/envy" "${ENVY_ARGS[@]}" "$@" ;;
+            ENVY_BIN="$ENVY_TMP_DIR/envy"
+            run_envy "$@" ;;
     esac
 done
 
@@ -364,4 +377,4 @@ if [[ -n "$ENVY_DEPLOYED" ]] && ! usable_envy "$ENVY_BIN"; then  # landed, but n
 fi
 if usable_envy "$ENVY_BIN"; then rm -rf "$ENVY_TMP_DIR" || true
 else ENVY_BIN="$ENVY_TMP_DIR/envy"; fi
-exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"
+run_envy "$@"
