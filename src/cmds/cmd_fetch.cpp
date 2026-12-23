@@ -3,6 +3,7 @@
 #include "fetch.h"
 #include "glob.h"
 #include "phases/phase_fetch.h"
+#include "platform.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "uri.h"
@@ -14,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace envy {
 
@@ -44,11 +46,23 @@ void cmd_fetch::execute() {
   }
 
   auto const scheme{ uri_classify(cfg_.source).scheme };
-  if ((scheme == uri_scheme::GIT || scheme == uri_scheme::GIT_HTTPS) &&
-      (!cfg_.ref.has_value() || cfg_.ref->empty())) {
+  bool const git{ scheme == uri_scheme::GIT || scheme == uri_scheme::GIT_HTTPS };
+  if (git && (!cfg_.ref.has_value() || cfg_.ref->empty())) {
     throw_runtime_error({ "fetch: git sources require --ref <sha|branch|tag>" });
   }
 
+  // A file is replaced only by a whole download, never by a failed one. A directory is
+  // filled in place, and a pipe or a device written to.
+  std::error_code ec;
+  auto const existing{ std::filesystem::status(cfg_.destination, ec) };
+  bool const replaces{ std::filesystem::is_regular_file(existing) };
+  auto const dest{ replaces ? std::filesystem::canonical(cfg_.destination)
+                            : cfg_.destination };
+  scoped_path_cleanup temp{ replaces && !git ? util_temp_sibling(dest)
+                                             : std::filesystem::path{} };
+
+  bool const local{ scheme == uri_scheme::LOCAL_FILE_ABSOLUTE ||
+                    scheme == uri_scheme::LOCAL_FILE_RELATIVE };
   auto req{ url_to_fetch_request(
       { .source = cfg_.source,
         .ref = cfg_.ref,
@@ -57,7 +71,7 @@ void cmd_fetch::execute() {
                                                              "fetch",
                                                              "--submodule-filter") }
                           : std::nullopt },
-      cfg_.destination,
+      temp.path().empty() ? dest : temp.path(),
       "fetch",
       cfg_.manifest_root) };
 
@@ -71,10 +85,13 @@ void cmd_fetch::execute() {
     throw_runtime_error({ "fetch: ", std::get<std::string>(results[0]) });
   }
 
-  auto const &result{ std::get<fetch_result>(results[0]) };
-  tui::debug("Fetched %s -> %s",
-             result.resolved_source.string().c_str(),
-             result.resolved_destination.string().c_str());
+  if (!temp.path().empty()) {
+    if (!local) { std::filesystem::permissions(temp.path(), existing.permissions(), ec); }
+    fetch_await_release(temp.path(), [](fetch_release_progress const &) {}, {});
+    platform::atomic_rename(temp.path(), dest);
+    temp.release();
+  }
+  tui::debug("Fetched %s -> %s", cfg_.source.c_str(), dest.string().c_str());
 }
 
 }  // namespace envy
