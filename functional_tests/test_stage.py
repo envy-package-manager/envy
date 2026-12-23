@@ -859,6 +859,14 @@ class TestStageOfAnyFetch(EnvyTestCase):
             self.failure(f"FETCH = {self.fetch_archive()}\nSTAGE = function() return 7 end"),
         )
 
+    def test_a_package_that_produced_nothing_is_not_installed(self):
+        for body in (
+            f"FETCH = {self.fetch_archive()}\nSTAGE = function() end",
+            "FETCH = function() end",
+        ):
+            with self.subTest(body=body):
+                self.assertIn("local.s@v1: no payload", self.failure(body))
+
 
 if __name__ == "__main__":
     unittest.main()

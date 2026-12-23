@@ -17,6 +17,7 @@ from .trace_parser import PkgPhase
 
 PY = Path(sys.executable)
 WINDOWS = sys.platform == "win32"
+NOTHING_TO_INSTALL = "INSTALL = function() end\n"  # an empty payload, on purpose
 TIMEOUT = 60  # a held-Lua-lock regression hangs; this turns it into a failure
 
 # Writes its arguments after the first, as JSON, to the file the first names.
@@ -429,7 +430,7 @@ class TestPhaseProducts(EnvyTestCase):
             "SETUP = { main = { CHECK = function() return true end,\n"
             "                   INSTALL = function() end } }\n",
         )
-        c = self.consumer('BUILD = "{{py}} -c 1"\n',
+        c = self.consumer('BUILD = "{{py}} -c 1"\n' + NOTHING_TO_INSTALL,
                           deps='{ product = "rec", needed_by = "install" }, '
                                f'{{ spec = "local.mid@v1", source = "{self.lua_path(mid)}", '
                                'needed_by = "build" }')
@@ -563,7 +564,7 @@ class TestPhaseProducts(EnvyTestCase):
             "envtool.lua",
             'IDENTITY = "local.envtool@v1"\n'
             'DEPENDENCIES = { { product = "py" } }\n'
-            "FETCH = function() end\n"
+            "FETCH = function() end\n" + NOTHING_TO_INSTALL +
             "ENV = function(pkg_dir, pkg_state_dir) return { PHASE_STATE = pkg_state_dir } end\n"
             "PRODUCTS = { envrec = { command = { \"{{py}}\", \"-c\",\n"
             "  \"import json, os, sys; json.dump([os.environ['PHASE_STATE']], "
@@ -577,7 +578,7 @@ class TestPhaseProducts(EnvyTestCase):
     def test_bare_name_outside_the_phase_runs_the_hosts(self):
         """As if the script weren't there: the project's `zz` is no dependency of c's."""
         out = self.work / "zz.json"
-        c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n')
+        c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n' + NOTHING_TO_INSTALL)
         m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
@@ -600,7 +601,7 @@ class TestPhaseProducts(EnvyTestCase):
         """No envy.lua for the scripts' launcher to find: their bin dir would only fail, so
         a lone `--manifest ci.lua` leaves its phases' bare names to the host's PATH."""
         out = self.work / "ci.json"
-        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n')
+        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n' + NOTHING_TO_INSTALL)
         ci = self.manifest(("local.c@v1", c)).rename(self.work / "ci.lua")
         r = self.install(ci, env=self.host_tool("rec"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
@@ -624,7 +625,7 @@ class TestPhaseProducts(EnvyTestCase):
             "BUILD = function()\n"
             f'  envy.run("{{{{tag}}}} {braces.as_posix()}")\n'
             f'  envy.run("tag {bare.as_posix()}")\n'
-            "end\n",
+            "end\n" + NOTHING_TO_INSTALL,
         )
         m = self.manifest(("local.b@v1", b), ("local.a@v1", a))
         r = self.install(m, "local.a@v1", timeout=TIMEOUT)
@@ -740,7 +741,7 @@ class TestPhaseProducts(EnvyTestCase):
         s = self.write_spec(
             "s.lua",
             'IDENTITY = "local.s@v1"\nFETCH = function() end\n'
-            f"BUILD = [==[{self.probe(seen)}]==]\n",
+            f"BUILD = [==[{self.probe(seen)}]==]\n" + NOTHING_TO_INSTALL,
         )
         parent = self.write_spec(
             "parent.lua",
@@ -757,7 +758,7 @@ class TestPhaseProducts(EnvyTestCase):
             "  end } } }\n"
             "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
         )
-        c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n")
+        c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n" + NOTHING_TO_INSTALL)
         self.install_ok(self.manifest(("local.parent@v1", parent), ("local.c@v1", c)))
         bin_dir = os.path.realpath(self.work / "envy-bin")
         path, phase = self.probed(seen)
@@ -815,7 +816,7 @@ class TestPhaseProducts(EnvyTestCase):
         oth = self.write_spec(
             "oth.lua",
             'IDENTITY = "local.oth@v1"\nFETCH = function() end\n'
-            f"BUILD = [==[{self.probe(seen)}]==]\n"
+            f"BUILD = [==[{self.probe(seen)}]==]\n{NOTHING_TO_INSTALL}"
             f'PRODUCTS = {{ oz = {{ command = {{ "{PY.as_posix()}" }} }} }}\n',
         )
         other = test_config.write_spec_manifest(self.make_temp_dir("other"),

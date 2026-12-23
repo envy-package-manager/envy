@@ -102,7 +102,11 @@ void run_install_phase(pkg *p, engine &eng) {
                              produced,
                              lock->tmp_dir(),
                              lua_view.lua_state());
-  if (!produced) { return; }
+  if (!produced) {
+    throw_runtime_error({ p->cfg->identity,
+                          ": no payload: STAGE and BUILD left nothing, and there is no "
+                          "INSTALL (`INSTALL = function() end` declares an empty one)" });
+  }
   lock->mark_install_complete();
 
   sol::object exportable_obj{ lua_view["EXPORTABLE"] };
