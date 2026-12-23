@@ -118,5 +118,46 @@ class TestListHoles(DeclarationCase):
         )
 
 
+class TestPlatformNames(DeclarationCase):
+    def test_spec_platforms(self):
+        self.refuses(
+            self.host("local.a@v1", 'PLATFORMS = { "macos" }'),
+            "local.a@v1",
+            "PLATFORMS: unknown platform 'macos'",
+        )
+
+    def test_setup_pair_platforms(self):
+        pair = (
+            "USER_MANAGED = true\nSETUP = { udev = { CHECK = function() return false end,"
+            ' INSTALL = function() end, PLATFORMS = { "%s" } } }\n'
+        )
+        entry = self.spec("local.a@v1", pair % HOST).replace(" }", ', setup = { "udev" } }')
+        self.accepts(entry)
+        self.spec("local.a@v1", pair % HOST.capitalize())
+        self.refuses(
+            entry, "udev", f"unknown platform '{HOST.capitalize()}'", "local.a@v1"
+        )
+
+
+class TestProductEntries(DeclarationCase):
+    def test_a_field_nothing_reads_is_refused(self):
+        for fields, why in (
+            ('platforms = { "macos" }', "unknown platform 'macos'"),
+            ('platform = { "linux" }', "unknown key 'platform'"),
+            ("scirpt = false", "unknown key 'scirpt'"),
+            ('script = "no"', "script must be a boolean"),
+        ):
+            with self.subTest(fields=fields):
+                self.refuses(
+                    self.host(
+                        "local.p@v1",
+                        f'PRODUCTS = {{ tool = {{ value = "/bin/x", {fields} }} }}',
+                    ),
+                    "'tool'",
+                    "local.p@v1",
+                    why,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

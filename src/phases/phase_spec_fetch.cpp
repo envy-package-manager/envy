@@ -208,37 +208,6 @@ std::map<std::string, pkg::setup_pair_decl> parse_setup_table(
     return o.is<sol::protected_function>() || o.is<std::string>();
   } };
 
-  auto const parse_string_array{
-    [&identity](sol::object const &obj, std::string const &name, char const *field) {
-      std::vector<std::string> values;
-      if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return values; }
-      if (obj.get_type() != sol::type::table) {
-        throw_runtime_error({ "SETUP entry '",
-                              name,
-                              "' ",
-                              field,
-                              " must be a table in spec '",
-                              identity,
-                              "'" });
-      }
-      sol::table t{ obj.as<sol::table>() };
-      for (size_t i{ 1 }; i <= t.size(); ++i) {
-        sol::object elem{ t[i] };
-        if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-          throw_runtime_error({ "SETUP entry '",
-                                name,
-                                "' ",
-                                field,
-                                " entries must be non-empty strings in spec '",
-                                identity,
-                                "'" });
-        }
-        values.push_back(elem.as<std::string>());
-      }
-      return values;
-    }
-  };
-
   sol::table setup_table{ setup_obj.as<sol::table>() };
   for (auto const &[key, value] : setup_table) {
     sol::object const key_obj(key);
@@ -299,11 +268,12 @@ std::map<std::string, pkg::setup_pair_decl> parse_setup_table(
                             "'" });
     }
 
+    std::string const what{ "SETUP entry '" + name + "' in spec '" + identity + "'" };
     pairs.emplace(
         name,
         pkg::setup_pair_decl{
-            .platforms = parse_string_array(pair["PLATFORMS"], name, "PLATFORMS"),
-            .depends = parse_string_array(pair["DEPENDS"], name, "DEPENDS") });
+            .platforms = sol_util_platforms(pair["PLATFORMS"], what + ": PLATFORMS"),
+            .depends = sol_util_get_string_list(pair, "DEPENDS", what) });
   }
 
   for (auto const &[name, decl] : pairs) {  // DEPENDS targets must exist
@@ -641,6 +611,8 @@ spec_fetch_result fetch_custom_function(pkg_cfg const &cfg, pkg *p, engine &eng)
   return { std::move(spec_path), nullptr };
 }
 
+constexpr std::string_view kProductKeys[]{ "command", "platforms", "script", "value" };
+
 std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg const &cfg,
                                                                     sol::state &lua,
                                                                     pkg *p) {
@@ -696,6 +668,8 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
       product = val_obj.as<std::string>();
     } else if (val_obj.is<sol::table>()) {
       sol::table t{ val_obj.as<sol::table>() };
+      std::string const what{ "PRODUCTS entry '" + key_str + "' in spec '" + id + "'" };
+      sol_util_reject_unknown_keys(t, kProductKeys, what);
       sol::object val_field{ t["value"] };
       sol::object const command_field{ t["command"] };
       if (command_field.get_type() != sol::type::lua_nil) {
@@ -728,40 +702,8 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
       } else {
         product = val_field.as<std::string>();
       }
-      sol::object script_field{ t["script"] };
-      if (script_field.valid() && script_field.is<bool>()) {
-        script = script_field.as<bool>();
-      }
-      sol::object platforms_field{ t["platforms"] };
-      if (platforms_field.valid() && platforms_field.get_type() != sol::type::lua_nil) {
-        if (platforms_field.get_type() != sol::type::table) {
-          throw_runtime_error({ "PRODUCTS entry '",
-                                key_str,
-                                "' platforms must be a table in spec '",
-                                id,
-                                "'" });
-        }
-        sol::table plat_table{ platforms_field.as<sol::table>() };
-        for (size_t i{ 1 }; i <= plat_table.size(); ++i) {
-          sol::object elem{ plat_table[i] };
-          if (!elem.is<std::string>()) {
-            throw_runtime_error({ "PRODUCTS entry '",
-                                  key_str,
-                                  "' platforms entries must be strings in spec '",
-                                  id,
-                                  "'" });
-          }
-          std::string plat_str{ elem.as<std::string>() };
-          if (plat_str.empty()) {
-            throw_runtime_error({ "PRODUCTS entry '",
-                                  key_str,
-                                  "' platforms entry cannot be empty in spec '",
-                                  id,
-                                  "'" });
-          }
-          entry_platforms.push_back(std::move(plat_str));
-        }
-      }
+      script = sol_util_get_optional<bool>(t, "script", what).value_or(true);
+      entry_platforms = sol_util_platforms(t["platforms"], what + ": platforms");
     } else {
       throw_runtime_error({ "PRODUCTS value must be string or table in spec '", id, "'" });
     }
@@ -1613,25 +1555,10 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
     p->products = std::move(parsed);
   }
 
-  // Extract spec PLATFORMS and intersect with manifest-level platforms
-  {
-    std::vector<std::string> spec_platforms;
-    sol::object platforms_obj{ (*lua)["PLATFORMS"] };
-    if (platforms_obj.valid() && platforms_obj.get_type() != sol::type::lua_nil) {
-      if (platforms_obj.get_type() != sol::type::table) {
-        throw_runtime_error({ "PLATFORMS must be a table in spec '", cfg.identity, "'" });
-      }
-      sol::table plat_table{ platforms_obj.as<sol::table>() };
-      for (size_t i{ 1 }; i <= plat_table.size(); ++i) {
-        sol::object elem{ plat_table[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error(
-              { "PLATFORMS entries must be strings in spec '", cfg.identity, "'" });
-        }
-        spec_platforms.push_back(elem.as<std::string>());
-      }
-    }
-    auto intersected{ util_platform_intersect(cfg.platforms, spec_platforms) };
+  {  // Intersect the spec's PLATFORMS with the manifest entry's
+    auto const own{ sol_util_platforms((*lua)["PLATFORMS"],
+                                       "spec '" + cfg.identity + "': PLATFORMS") };
+    auto intersected{ util_platform_intersect(cfg.platforms, own) };
     std::lock_guard const deps_lock(p->deps_mutex);  // guards resolved_platforms
     p->resolved_platforms = std::move(intersected);
   }

@@ -358,12 +358,13 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertFalse(checked.exists())
 
     def test_unselected_and_off_platform_pairs_go_unchecked(self):
+        other_os = "linux" if WINDOWS else "windows"
         c = self.write_spec(
             "c.lua",
             'IDENTITY = "local.c@v1"\nUSER_MANAGED = true\n'
             "SETUP = {\n"
             "  main = { CHECK = function() return true end, INSTALL = function() end },\n"
-            '  away = { PLATFORMS = { "plan9" }, CHECK = "{{nope}}", INSTALL = "x" },\n'
+            f'  away = {{ PLATFORMS = {{ "{other_os}" }}, CHECK = "{{{{nope}}}}", INSTALL = "x" }},\n'
             '  other = { CHECK = "{{nope}}", INSTALL = "x" },\n'
             "}\n",
         )

@@ -289,7 +289,7 @@ TEST_CASE("SETUP pair with bad PLATFORMS type throws") {
       "SETUP = { main = { CHECK = 'exit 0', INSTALL = 'echo x', PLATFORMS = 'linux' "
       "} }\n") };
   REQUIRE(!msg.empty());
-  CHECK(msg.find("PLATFORMS must be a table") != std::string::npos);
+  CHECK(msg.find("PLATFORMS must be a list of strings") != std::string::npos);
 }
 
 // ============================================================================
@@ -1220,7 +1220,7 @@ TEST_CASE("PRODUCTS table syntax") {
     pkg *p{ eng.ensure_pkg(cfg) };
 
     CHECK_THROWS_WITH(run_spec_fetch_phase(p, eng),
-                      doctest::Contains("platforms must be a table"));
+                      doctest::Contains("platforms must be a list of strings"));
   }
 
   SUBCASE("invalid platforms entry type throws") {
@@ -1246,7 +1246,7 @@ TEST_CASE("PRODUCTS table syntax") {
     pkg *p{ eng.ensure_pkg(cfg) };
 
     CHECK_THROWS_WITH(run_spec_fetch_phase(p, eng),
-                      doctest::Contains("platforms entries must be strings"));
+                      doctest::Contains("platforms must be a list of strings"));
   }
 
   SUBCASE("empty platforms entry throws") {
@@ -1272,7 +1272,7 @@ TEST_CASE("PRODUCTS table syntax") {
     pkg *p{ eng.ensure_pkg(cfg) };
 
     CHECK_THROWS_WITH(run_spec_fetch_phase(p, eng),
-                      doctest::Contains("platforms entry cannot be empty"));
+                      doctest::Contains("platforms: unknown platform ''"));
   }
 
   SUBCASE("mixed products with and without platforms") {
