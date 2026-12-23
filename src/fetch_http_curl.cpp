@@ -135,14 +135,19 @@ std::string response_summary(CURL *handle) {
   // A status code explains itself, and the bytes counted would be the error page, not
   // the payload. Everything else needs to say how far the transfer got.
   if (kind == fetch_error_kind::HTTP_STATUS) {
-    auto const status{ get_info<long>(handle, CURLINFO_RESPONSE_CODE).value_or(0) };
+    // No response means a proxy refused the tunnel: its answer is the one there is.
+    auto const origin{ get_info<long>(handle, CURLINFO_RESPONSE_CODE).value_or(0) };
+    auto const status{
+      origin ? origin : get_info<long>(handle, CURLINFO_HTTP_CONNECTCODE).value_or(0)
+    };
     // 429 and 503 usually name their own cooldown; curl reduces both the delta-seconds
     // and the HTTP-date spellings of Retry-After to seconds from now.
     auto const retry_after{
       get_info<curl_off_t>(handle, CURLINFO_RETRY_AFTER).value_or(0)
     };
     throw fetch_error(kind,
-                      "HTTP error " + std::to_string(status) + from_effective_url(handle),
+                      (origin ? "HTTP error " : "proxy returned HTTP ") +
+                          std::to_string(status) + from_effective_url(handle),
                       static_cast<int>(status),
                       retry_after > 0
                           ? std::optional{ std::chrono::seconds{
