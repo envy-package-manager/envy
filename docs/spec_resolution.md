@@ -137,8 +137,8 @@ place and never cached; with one it is verified and cached like a remote.
 
 `source = { fetch = function, dependencies = { … } }` on the entry that *depends* on the
 spec — a spec's `DEPENDENCIES`, or a `BUNDLES` declaration. Not on a manifest `PACKAGES`
-entry and not inside `weak = { … }`: both are rejected at parse, because nothing could
-ever find the closure again to call it.
+entry, a `source.dependencies` entry or inside `weak = { … }`: all are rejected at parse,
+because nothing could ever find the closure again to call it.
 
 ```lua
 -- in corp.toolchain@r1's DEPENDENCIES

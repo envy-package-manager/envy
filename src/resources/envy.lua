@@ -378,8 +378,9 @@ IDENTITY = ""
 ---@alias envy.source_table { fetch: fun(tmp_dir: string, options: table), dependencies?: envy.fetch_dependency[] }
 
 ---One source.dependencies entry. Strong only, and always needed by the declarer's
----spec_fetch, so it carries no needed_by.
----@alias envy.fetch_dependency { spec: string, source: string|envy.source_table, options?: table, product?: string, sha256?: string, ref?: string }
+---spec_fetch, so it carries no needed_by. Its own source is never a custom fetch: the
+---spec that would run it is waiting for this entry.
+---@alias envy.fetch_dependency { spec: string, source: string, options?: table, product?: string, sha256?: string, ref?: string }
 
 ---A bundle declaration: a BUNDLES alias's value, or an inline table on an entry.
 ---@alias envy.bundle_decl { identity: string, source: string|envy.source_table, sha256?: string, ref?: string }

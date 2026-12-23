@@ -417,9 +417,10 @@ to bring a whole subtree — so `envy.loadenv` and `require` reach the siblings 
 
 A spec's `source` table is legal only where the closure can be found again when the spec
 is fetched: a spec's `DEPENDENCIES`. A manifest `PACKAGES` entry rejects it (a manifest
-package has no parent spec whose Lua state would hold the function), and so does a
+package has no parent spec whose Lua state would hold the function), and so do a
+`source.dependencies` entry (its declarer's state loads only once it is installed) and a
 `weak = {...}` fallback (the lookup reads an entry's own `source`, never the tables nested
-under it). Both say so at parse rather than failing at fetch time. A *bundle's* custom
+under it). All say so at parse rather than failing at fetch time. A *bundle's* custom
 fetch is the looser case — legal in every declaration shape, including inline on a
 `PACKAGES` entry, because a manifest-declared bundle runs its fetch in the manifest's own
 state; see `docs/bundles.md`.

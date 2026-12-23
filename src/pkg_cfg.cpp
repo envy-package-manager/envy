@@ -42,7 +42,8 @@ constexpr std::string_view kWeakFallbackKeys[]{ "needed_by", "options",   "produ
                                                 "spec",      "submodules" };
 
 // What one entry shape may say. `fetch_function_runs` is false where nothing could find
-// the closure again: no parent Lua state (manifest), or no `source` to look on (weak).
+// the closure again: no parent Lua state (manifest), one not loaded until this entry is
+// built (source.dependencies), or no `source` to look on (weak).
 struct entry_rules {
   std::span<std::string_view const> keys;
   char const *context;
@@ -59,7 +60,7 @@ constexpr entry_rules rules_for(pkg_entry_shape shape) {
     case pkg_entry_shape::DEPENDENCY:
       return { kDependencyKeys, "Dependency", true, true, true };
     case pkg_entry_shape::FETCH_DEPENDENCY:
-      return { kFetchDependencyKeys, "source.dependencies entry", true, true, false };
+      return { kFetchDependencyKeys, "source.dependencies entry", true, false, false };
     case pkg_entry_shape::WEAK_FALLBACK:
       return { kWeakFallbackKeys, "weak fallback", false, false, true };
     case pkg_entry_shape::COUNT: break;
