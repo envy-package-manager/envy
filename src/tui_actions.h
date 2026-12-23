@@ -36,7 +36,7 @@ class run_progress {
   std::filesystem::path cache_root_;
   product_map_t products_;
   std::chrono::steady_clock::time_point start_time_;
-  std::vector<std::string> lines_;
+  std::vector<std::string> lines_;  // the last kShownLines: each line publishes a copy
   std::string header_text_;
 };
 

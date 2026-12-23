@@ -1288,7 +1288,7 @@ _SEES_STAGED_TREE = (
 class TestStringVerbsSeeStagedTree(EnvyTestCase):
     """A string BUILD/INSTALL runs in work/stage/, so extraction must land there (#408)."""
 
-    def install_spec(self, identity: str, verbs: str) -> Path:
+    def install_spec(self, identity: str, verbs: str, **kwargs) -> Path:
         archive = self.work / "test.tar.gz"
         digest = create_test_archive(archive)
         spec = self.write_spec(
@@ -1299,7 +1299,7 @@ class TestStringVerbsSeeStagedTree(EnvyTestCase):
         )
         run = self.install(self.write_manifest(
             f'PACKAGES = {{ {{ spec = "{identity}", source = "{self.lua_path(spec)}" }} }}\n'
-        ))
+        ), **kwargs)
         self.assertEqual(0, run.returncode, run.stderr)
         (entry,) = self.pkg_entries(identity)
         return entry / "pkg"
@@ -1330,6 +1330,19 @@ class TestStringVerbsSeeStagedTree(EnvyTestCase):
         )
         self.assertTrue((pkg / "root" / "file1.txt").is_file())
         self.assertTrue((pkg / "marker.txt").is_file())
+
+    def test_a_chatty_build_costs_no_more_than_its_output(self):
+        """Every line once copied all the lines before it: 20,000 took 13 seconds."""
+        chatter = (
+            "$l = 'x' * 90; for ($i = 0; $i -lt 20000; $i++) { [Console]::WriteLine($l) }"
+            if os.name == "nt"
+            else "seq 1 20000 | sed 's/^/" + "x" * 85 + "/'"
+        )
+        done = "Set-Content done.txt x" if os.name == "nt" else "echo x > done.txt"
+        pkg = self.install_spec(
+            "local.chatty@r0", f"BUILD = [[{chatter}; {done}]]", timeout=5
+        )
+        self.assertTrue((pkg / "done.txt").is_file())
 
 
 class TestVerbReturnTypes(EnvyTestCase):

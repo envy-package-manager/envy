@@ -15,6 +15,10 @@ namespace envy::tui_actions {
 
 // ==== run_progress ====
 
+namespace {
+constexpr std::size_t kShownLines{ 3 };
+}
+
 run_progress::run_progress(tui::section_handle section,
                            std::string const &pkg_identity,
                            std::filesystem::path const &cache_root,
@@ -43,12 +47,13 @@ void run_progress::on_command_start(std::string_view cmd) {
 void run_progress::on_output_line(std::string_view line) {
   if (!section_) { return; }
 
+  if (lines_.size() == kShownLines) { lines_.erase(lines_.begin()); }
   lines_.emplace_back(line);
   tui::section_set_content(section_,
                            tui::section_frame{ .label = label_,
                                                .content = tui::text_stream_data{
                                                    .lines = lines_,
-                                                   .line_limit = 3,
+                                                   .line_limit = kShownLines,
                                                    .start_time = start_time_,
                                                    .header_text = header_text_ } });
 }
