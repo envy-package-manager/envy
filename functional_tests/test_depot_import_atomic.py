@@ -145,8 +145,8 @@ class _FetchOnlyImport(EnvyTestCase):
         return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
 
     def fetch_kept_and_archive(self) -> tuple[Path, Path]:
-        """fetch/ as a failed build keeps it -- a.txt, b.txt and envy-complete, for the next
-        attempt -- and a fetch-only archive of a.txt and b.txt under the exported name."""
+        """A fetch-only archive of a.txt and b.txt under the exported name, and fetch/ once it
+        is imported over what a failed build kept: both files, and now envy-complete."""
         manifest = self.write_fetch_spec(build_fails=False)
         run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
@@ -159,7 +159,7 @@ class _FetchOnlyImport(EnvyTestCase):
         run = self.install(self.write_fetch_spec(build_fails=True))
         self.assertNotEqual(0, run.returncode, run.stderr)
         fetch = self.pkg_entries(self.IDENTITY)[0] / "fetch"
-        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assertEqual(["a.txt", "b.txt"], self.listing(fetch))
 
         archive = self.make_temp_dir("depot") / exported.name
         buf = io.BytesIO()
@@ -167,6 +167,9 @@ class _FetchOnlyImport(EnvyTestCase):
             for name in ("a.txt", "b.txt"):
                 _tar_add(tar, f"fetch/{name}", f"{name}\n".encode())
         archive.write_bytes(buf.getvalue())  # plain tar: extraction sniffs the format
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
         return fetch, archive
 
     @staticmethod

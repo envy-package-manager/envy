@@ -16,7 +16,6 @@
 #include "tui.h"
 #include "tui_actions.h"
 #include "util.h"
-#include "vendor.h"
 
 #include <filesystem>
 #include <sstream>
@@ -195,15 +194,9 @@ void run_install_phase(pkg *p, engine &eng) {
   bool const exportable{ exportable_obj.valid() &&
                          exportable_obj.get_type() == sol::type::boolean &&
                          exportable_obj.as<bool>() };
-  if (!exportable) { lock->mark_preserve_fetch(); }
+  if (!exportable && !p->fetch_cloned) { lock->mark_preserve_fetch(); }
 
   p->pkg_path = final_pkg_path;
-
-  // Stamp while the entry is still ours and the payload untouched, but only for what
-  // this run vendors. The vendor phase backfills a cache hit or a depot import.
-  if (auto const *plan{ eng.vendor() }; plan && plan->find(p->key)) {
-    vendor_pristine_hash(p->pkg_path, p->vendor_filter);
-  }
 }
 
 }  // namespace envy

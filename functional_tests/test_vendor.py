@@ -389,6 +389,25 @@ class TestVendorRefresh(VendorTestCase):
         after = {p: p.stat().st_mtime_ns for p in sorted(dest.rglob("*")) if p.is_file()}
         self.assertEqual(before, after, "an up-to-date vendor copy was rewritten")
 
+    def test_a_rebuilt_payload_is_not_judged_by_the_digest_of_the_one_it_replaced(self):
+        """A kill before envy-complete left the digest of the payload it threw away, and
+        every later install compared the vendored copy with that."""
+        dest = self.install_once()
+        entry = self.pkg_entries("local.nanocobs@r3")[0]
+        (entry / "envy-complete").unlink()  # as a kill during the final cleanup leaves it
+        self.write_payload("LICENSE", "a build that is not byte-reproducible\n")
+
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "redeployed", "mismatch"
+        )
+        self.assertEqual(
+            "a build that is not byte-reproducible\n",
+            self.tree_of(dest)["LICENSE"],
+        )
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "up_to_date", "current"
+        )
+
     def test_edited_file_is_restored(self):
         dest = self.install_once()
         (dest / "src" / "lib.c").write_text("tampered\n", encoding="utf-8")

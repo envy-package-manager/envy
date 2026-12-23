@@ -43,6 +43,13 @@ void run_export_phase(pkg *p, engine &eng) {
   std::filesystem::path const entry_dir{ p->pkg_path.parent_path() };
   std::filesystem::path const source_dir{ entry_dir / prefix };
 
+  if (!exportable && !std::filesystem::exists(source_dir / "envy-complete")) {
+    throw_runtime_error({ "export: ",
+                          p->key.identity(),
+                          " fetches a git repository, and a fetch-only archive cannot carry "
+                          "the clone; set EXPORTABLE = true to export the built package" });
+  }
+
   {
     std::error_code ec;
     std::filesystem::directory_iterator it{ source_dir, ec };

@@ -505,9 +505,6 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        # Verify trace log shows skipping fetch completion
-        self.assertIn("skipping fetch completion marker", result.stderr.lower())
-
         # Verify fetch completion marker does NOT exist
         pkg_dir = self.cache_root / "packages" / "local.git_no_cache@v1"
         fetch_complete_files = list(pkg_dir.rglob("fetch/envy-complete"))

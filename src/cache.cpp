@@ -340,6 +340,7 @@ envy::cache::ensure_result ensure_entry(
     path const &lock_path,
     std::string_view pkg_identity,
     std::string_view cache_key,
+    bool keep_fetch,
     envy::platform::file_lock::contended_cb_t const &on_lock_contended) {
   envy::cache::ensure_result result{ entry_dir, entry_dir / "pkg", nullptr };
 
@@ -393,13 +394,20 @@ envy::cache::ensure_result ensure_entry(
   }
 
   ENVY_TRACE(cache_miss, std::string(pkg_identity), .cache_key = std::string(cache_key));
-  // What an earlier attempt left in pkg/, or in work/ (work/stage/ is renamed into pkg/),
-  // would ride into this payload: clear both or stop.
-  for (path const &dir : { result.pkg_path, entry_dir / "work" }) {
-    if (auto const ec{ envy::tree_remove_insisting(dir) }) {
+  // What an earlier attempt left would ride into this payload, or describe it (a vendor
+  // digest): clear it or stop. A package's fetch/ stays, for FETCH to pick from.
+  std::vector<std::filesystem::directory_entry> const leftovers{
+    std::filesystem::directory_iterator{ entry_dir },
+    std::filesystem::directory_iterator{}
+  };
+  for (auto const &left : leftovers) {
+    if (keep_fetch && left.path().filename() == "fetch") { continue; }
+    if (auto const ec{ envy::tree_remove_insisting(left.path()) }) {
       trace_released();
-      envy::throw_runtime_error(
-          { "cache: cannot clear ", dir, " left by an earlier attempt: ", ec.message() });
+      envy::throw_runtime_error({ "cache: cannot clear ",
+                                  left.path(),
+                                  " left by an earlier attempt: ",
+                                  ec.message() });
     }
   }
   result.lock = envy::cache::scoped_entry_lock::make(entry_dir,
@@ -438,8 +446,7 @@ cache::scoped_entry_lock::scoped_entry_lock(
                                 std::move(lock_path),
                                 std::move(pkg_identity),
                                 lock_acquired_at) } {
-  // ensure_entry cleared pkg/ and work/. Preserve fetch/ to enable per-file caching
-  // across failed attempts; create the rest.
+  // ensure_entry cleared the entry, but for a package's fetch/; create what is missing.
   std::filesystem::create_directories(fetch_dir());
   std::filesystem::create_directories(install_dir());
   std::filesystem::create_directories(work_dir());
@@ -462,6 +469,8 @@ cache::scoped_entry_lock::~scoped_entry_lock() {
     // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
     if (!m->preserve_fetch_) { drop_dir(fetch_dir(), true); }
     platform::touch_file(m->entry_dir_ / "envy-complete");
+    // Last: a fetch/ marked in an entry that never completed would stand in for FETCH.
+    if (m->preserve_fetch_) { mark_fetch_complete(); }
     platform::flush_directory(m->entry_dir_);
   } else if (m->user_managed_) {
     disposition = "purged_user_managed";
@@ -625,6 +634,7 @@ cache::ensure_result cache::ensure_pkg(
                       m->locks_dir() / lock_name,
                       identity,
                       k,
+                      true,
                       on_lock_contended);
 }
 
@@ -643,6 +653,7 @@ cache::ensure_result cache::ensure_spec(
                       m->locks_dir() / ("spec." + id + "." + source_slug + ".lock"),
                       identity,
                       id + "-" + source_slug,
+                      false,  // a spec's or a bundle's fetch/ is never reused
                       on_lock_contended);
 }
 

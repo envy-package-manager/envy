@@ -563,7 +563,7 @@ closure runs, which is what makes `envy.product("jf")` legal inside it.
 **Fetch behavior:**
 - **Polymorphic API**: Single file `envy.fetch({source="..."})` or batch `envy.fetch({{source="..."}, ...})`
 - **Concurrent**: All downloads happen in parallel
-- **Atomic**: All files downloaded and verified before ANY committed to fetch_dir (all-or-nothing)
+- **Per attempt**: `fetch/` starts empty; a declared file an earlier attempt left is reused only if its SHA256 still matches, and an imperative `FETCH` reruns after a failed build
 - **SHA256 optional**: If provided, verified after download; if absent, permissive
 
 **Verification:** SHA256 is **optional**. If `sha256` field present, Envy verifies after download. If absent, download proceeds without verification (permissive mode). Custom fetch functions cannot bypass—all downloads go through `envy.fetch()` API. Future "strict mode" will require SHA256 for all non-`local.*` specs.

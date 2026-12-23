@@ -1145,5 +1145,63 @@ PACKAGES = {{
         )
 
 
+class TestFetchOnlyExport(EnvyTestCase):
+    """What a package without EXPORTABLE exports: its fetch/, for another machine to build
+    from. The import must be able to finish the build with that and nothing else."""
+
+    IDENTITY = "local.fetch_only@v1"
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.make_temp_dir("export")
+
+    def install_spec(self, body: str) -> Path:
+        spec = self.write_spec("fetch_only.lua", f'IDENTITY = "{self.IDENTITY}"\n{body}')
+        manifest = test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return manifest
+
+    def export(self, manifest: Path):
+        return self.run_envy("export", "-o", self.out, "--manifest", manifest)
+
+    def test_a_package_that_fetches_nothing_round_trips(self):
+        """`FETCH = function() end` is how a spec says it has no inputs."""
+        manifest = self.install_spec(
+            "FETCH = function() end\n"
+            'INSTALL = function(install_dir) envy.write(install_dir .. "made.txt", "M") end\n'
+        )
+        run = self.export(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("fetch-only import", run.stdout)
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
+        self.assertEqual({"made.txt": b"M"}, snapshot_tree(pkg))
+
+    @unittest.skipIf(shutil.which("git") is None, "git binary not available")
+    def test_a_fetch_that_mixes_git_and_files_is_refused(self):
+        """The clone lives in work/stage/, so fetch/ alone could never build the package."""
+        repo = self.make_git_repo({"g.txt": "from git\n"})
+        extra = self.write_spec("extra.txt", "a file\n")
+        manifest = self.install_spec(
+            f'FETCH = {{ {{ source = "{self.lua_path(repo)}", ref = "main" }},\n'
+            f'  {{ source = "{self.lua_path(extra)}" }} }}\n'
+            "INSTALL = function(install_dir, stage_dir)\n"
+            '  envy.copy(stage_dir .. "repo.git/g.txt", install_dir .. "g.txt")\nend\n'
+        )
+        run = self.export(manifest)
+        self.assertNotEqual(0, run.returncode, run.stdout)
+        self.assertIn(self.IDENTITY, run.stderr)
+        self.assertIn("git", run.stderr)
+        self.assertIn("EXPORTABLE", run.stderr)
+        self.assertEqual([], list(self.out.iterdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

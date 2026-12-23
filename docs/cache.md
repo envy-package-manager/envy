@@ -27,8 +27,7 @@
 │       └── blake3-{source_hash}/ # Keyed on the source, not identity alone
 │           ├── envy-complete     # Written only once the spec loads (see below)
 │           ├── pkg/              # spec.lua, or an unpacked bundle
-│           ├── fetch/            # Durable fetch cache (persists across failures)
-│           │   └── envy-complete # Marker: all fetches verified
+│           ├── fetch/            # What a fetch committed; emptied each attempt
 │           └── work/             # Ephemeral workspace (wiped each attempt)
 ├── packages/                     # Package entries (one per identity/options/platform)
 │   └── {namespace}.{name}[~{label}]@{version}/  # label: slugged DISPLAY, never keyed
@@ -36,8 +35,8 @@
 │           ├── envy-complete
 │           ├── envy-vendor-{sel} # Pristine vendor digest, one per VENDOR selector set
 │           ├── pkg/              # The payload; INSTALL writes here, readers read here
-│           ├── fetch/            # Durable fetch cache (persists for per-file caching)
-│           │   └── envy-complete # Marker: all fetches verified
+│           ├── fetch/            # Fetched files; a retry reuses those SHA256 vouches for
+│           │   └── envy-complete # An import's, or a completed fetch-only package's
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
@@ -81,11 +80,10 @@ selector list. It holds the subtree digest of exactly what those selectors take 
 covers its identity and options but not its spec's *contents* — editing a spec's `VENDOR`
 list in place would otherwise be served the old digest forever.
 
-Written by the install phase while the entry lock is still held, but only for packages the
-run actually vendors; the vendor phase backfills it for anyone who arrived by cache hit or
-depot import. It is the one file added to a completed entry after the fact, which is safe
-because `util_write_file` is temp+rename and the content is a pure function of bytes that
-never change.
+Written by the vendor phase, only for packages the run vendors and only into a completed
+entry: a kill mid-install cannot leave the digest of a payload the next attempt replaces.
+Adding a file to a completed entry is safe because `util_write_file` is temp+rename and the
+content is a pure function of bytes that never change.
 
 This is the *only* record vendoring keeps: the vendor phase hashes a destination whole and
 compares it against this digest. There is no project-side stamp — the destination's own
@@ -108,14 +106,14 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 
 ### Cache-Managed Packages (Standard)
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.
-- Workspace separates `fetch/` (durable, persists across failures) and `work/` (ephemeral, wiped each attempt).
-- Per-file caching: `fetch/` persists across failed attempts. On subsequent runs, each file is verified by SHA256 before re-downloading. Only missing or corrupted files trigger new downloads. Files without SHA256 are always re-downloaded (no cache trust without verification).
-- Specs call `mark_fetch_complete()` once all fetches succeed; this drops `envy-complete` sentinel inside `fetch/`.
+- Workspace separates `fetch/` (persists across failures) and `work/` (ephemeral, wiped each attempt).
+- Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt sets the old `fetch/` aside in `work/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again or is gone. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
+- `fetch/envy-complete` means `fetch/` alone builds the package, so `FETCH` is skipped. Only a fetch-only import writes it into an incomplete entry; a failed build never leaves one. A completed non-`EXPORTABLE` entry keeps `fetch/` and gains the marker, which is what `envy export` archives—unless `FETCH` cloned a git source into `work/stage/`: then `fetch/` is dropped and export refuses.
 - On success (INSTALL returns successfully):
   - Envy auto-marks complete internally
-  - Lock destructor deletes `work/`, and `fetch/` unless the spec asked to preserve it
+  - Lock destructor deletes `work/`, and `fetch/` unless kept for a fetch-only export
   - Touches `entry/envy-complete`, then flushes the entry directory
-- Crash recovery: next locker deletes stale `pkg/`, recreates `work/`, preserves `fetch/` for per-file cache reuse.
+- Crash recovery: next locker deletes everything in the entry but `fetch/`—a spec or bundle entry's `fetch/` too.
 
 ### SETUP Pair Entries (Ephemeral Cache)
 - Host-side work lives in `SETUP` pairs (`{ name = { CHECK, INSTALL, DEPENDS? } }`); user-managed specs (`USER_MANAGED = true`, resolved once during `phase_spec_fetch`) define only pairs, cache-managed packages may add opt-in pairs beside their payload
@@ -150,7 +148,7 @@ The `scoped_entry_lock` destructor handles three distinct completion modes:
 
 **Packages:**
 - Specs declare expected hashes for downloads; verification happens before extraction and during per-file cache reuse.
-- Per-file caching: declarative fetch arrays with SHA256 verification enable cache reuse across partial failures. On each attempt, existing files in `fetch/` are verified by SHA256 before re-downloading. Cache hits skip download; cache misses (corruption, missing files) trigger re-download.
+- Per-file caching: declarative fetch arrays with SHA256 verification enable cache reuse across partial failures. On each attempt, declared files an earlier one left are verified by SHA256: a match is reused, a mismatch downloads again, an undeclared file never returns.
 - Trust chain: once spec passes integrity, its declared downloads inherit trust. Files without SHA256 cannot be cached (always re-downloaded).
 
 ## Operational Scenarios
@@ -173,11 +171,11 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 ### Package Install
 
-1. **First package install**: miss → lock → create `pkg/` + `fetch/` + `work/` → download into `fetch/` → verify SHA256 per file → `mark_fetch_complete()` on success → stage sources in `work/stage/` → write payload into `pkg/` → delete `fetch/` + `work/` → touch entry `envy-complete` → release.
+1. **First package install**: miss → lock → create `pkg/` + `fetch/` + `work/` → download into `fetch/` → verify SHA256 per file → stage sources in `work/stage/` → write payload into `pkg/` → delete `fetch/` + `work/` → touch entry `envy-complete` → release.
 
 2. **Concurrent package install**: waiter blocks on lock; when creator finishes, waiter rechecks `envy-complete` and returns final path without recaching.
 
-3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes stale `pkg/` and `work/`, preserves `fetch/` for per-file cache reuse, and restarts. Declarative fetch verifies each cached file by SHA256 before re-downloading.
+3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but `fetch/` and restarts; `FETCH` reuses the files it declares whose SHA256 still matches.
 
 4. **Partial failure recovery**: partial download leaves some files in `fetch/`; next attempt verifies cached files by SHA256, reuses cache hits, only downloads missing/corrupted files.
 
