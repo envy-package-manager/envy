@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <ranges>
 #include <span>
@@ -23,18 +24,6 @@ namespace {
 pkg_cfg_pool g_default_pkg_cfg_pool;
 
 std::atomic<std::uint64_t> g_custom_fetch_decl_seq{ 0 };
-
-bool contains_function(sol::object const &val) {
-  if (val.is<sol::function>()) { return true; }
-  if (val.is<sol::table>()) {
-    sol::table tbl{ val.as<sol::table>() };
-    for (auto const &[key, nested_val] : tbl) {
-      sol::object nested_obj(nested_val);
-      if (contains_function(nested_obj)) { return true; }
-    }
-  }
-  return false;
-}
 
 // Every key one entry shape's parser reads, sorted so the error message is stable.
 // A key absent here is silently inert today, which is the whole reason to reject it.
@@ -173,9 +162,14 @@ std::string quote_lua_string(std::string_view s) {
   return out;
 }
 
+// Ends a table that holds itself, below the ~197 levels Lua's own parser reads back.
+constexpr int kMaxOptionDepth{ 100 };
+
 // One option value, canonically. `path` names where it sits ("options.flags[2]") so a
 // rejection points at the offending key rather than at the whole table.
-std::string serialize_option_value(sol::object const &val, std::string const &path) {
+std::string serialize_option_value(sol::object const &val,
+                                   std::string const &path,
+                                   int depth = 0) {
   sol::type const type{ val.get_type() };
 
   if (type == sol::type::lua_nil) { return "nil"; }
@@ -191,11 +185,13 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
     if (is_int) {
       return std::to_string(val.as<lua_Integer>());
     } else {  // Float value - serialize with full precision
+      auto const number{ val.as<lua_Number>() };
+      if (!std::isfinite(number)) {  // "inf" and "nan" read back as undefined globals: nil
+        throw_runtime_error({ "option '", path, "' must be a finite number" });
+      }
       char buf[32];
-      auto [ptr, ec] = std::to_chars(buf,
-                                     buf + sizeof(buf),
-                                     val.as<lua_Number>(),
-                                     std::chars_format::general);
+      auto [ptr, ec] =
+          std::to_chars(buf, buf + sizeof(buf), number, std::chars_format::general);
       if (ec != std::errc{}) {
         throw_runtime_error({ "Failed to serialize double value" });
       }
@@ -206,6 +202,10 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
   if (val.is<std::string>()) { return quote_lua_string(val.as<std::string>()); }
 
   if (val.is<sol::table>()) {
+    if (depth == kMaxOptionDepth) {
+      throw_runtime_error(
+          { "option '", path, "' nests too deep; does a table in it hold itself?" });
+    }
     sol::table table{ val.as<sol::table>() };
     if (table.empty()) { return "{}"; }
 
@@ -233,7 +233,8 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
       for (size_t i{ 0 }; i < entries.size(); ++i) {
         if (i) { out += ','; }
         out += serialize_option_value(entries[i].second,
-                                      path + "[" + std::to_string(i + 1) + "]");
+                                      path + "[" + std::to_string(i + 1) + "]",
+                                      depth + 1);
       }
       return out + "}";
     }
@@ -252,7 +253,9 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
                               " key" });
       }
       std::string name{ key.as<std::string>() };
-      std::string serialized{ serialize_option_value(value, path + "." + name) };
+      std::string serialized{
+        serialize_option_value(value, path + "." + name, depth + 1)
+      };
       sorted.emplace_back(std::move(name), std::move(serialized));
     }
     util_sort(sorted);
@@ -344,7 +347,6 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
   }
   sol_util_reject_unknown_keys(table, rules.keys, rules.context);
 
-  std::string serialized_options{ "{}" };
   std::optional<pkg_phase> needed_by;
   std::vector<pkg_cfg *> source_dependencies;
   pkg_cfg *weak{ nullptr };
@@ -418,18 +420,7 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
     throw_runtime_error({ rules.context, ": submodules requires a git source" });
   }
 
-  // Check if options field exists and serialize it
-  sol::object options_obj{ table["options"] };
-  if (options_obj.valid() && options_obj.get_type() == sol::type::table) {
-    // Validate options don't contain functions
-    if (contains_function(options_obj)) {
-      throw_runtime_error({ "Unsupported Lua type: function" });
-    }
-    // Serialize to Lua table literal
-    serialized_options = serialize_option_table(options_obj);
-  } else if (options_obj.valid() && options_obj.get_type() != sol::type::lua_nil) {
-    throw_runtime_error({ "Spec 'options' field must be table" });
-  }
+  std::string serialized_options{ pkg_cfg_parse_options(table, "Spec") };
 
   auto needed_by_str{ sol_util_get_optional<std::string>(table, "needed_by", "Spec") };
   if (needed_by_str.has_value()) {
@@ -718,6 +709,15 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
   return pkg_cfg::git_source{ .url = info.canonical,
                               .ref = std::move(*ref),
                               .submodules = std::move(submodules) };
+}
+
+std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context) {
+  if (!has_value(table, "options")) { return "{}"; }
+  sol::object const options{ table["options"] };
+  if (options.get_type() != sol::type::table) {
+    throw_runtime_error({ context, " 'options' field must be table" });
+  }
+  return pkg_cfg::serialize_option_table(options);
 }
 
 std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,

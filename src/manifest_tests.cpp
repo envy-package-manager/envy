@@ -3614,3 +3614,13 @@ PACKAGES = { { spec = "local.a@v1", source = "/fake/a.lua" }, nil, nil }
   CHECK(m->packages.size() == 1);
 }
 
+TEST_CASE("manifest::load refuses non-table options on a bundle entry") {
+  CHECK_THROWS_WITH_AS(envy::manifest::load(R"(-- @envy bin "tools"
+BUNDLES = { b = { identity = "acme.b@v1", source = "/fake/b" } }
+PACKAGES = { { spec = "acme.x@v1", bundle = "b", options = "debug" } }
+)",
+                                            fs::path("/fake/envy.lua")),
+                       doctest::Contains("'options' field must be table"),
+                       std::runtime_error);
+}
+

@@ -542,7 +542,7 @@ TEST_CASE("pkg_cfg::parse errors on function in options") {
   CHECK_THROWS_WITH_AS(envy::pkg_cfg::parse(lua_val,
                                             fs::current_path(),
                                             envy::pkg_entry_shape::MANIFEST_PACKAGE),
-                       "Unsupported Lua type: function",
+                       "Unsupported Lua type in option 'options.func'",
                        std::runtime_error);
 }
 
@@ -565,7 +565,7 @@ TEST_CASE("pkg_cfg::parse errors on function nested in options") {
   CHECK_THROWS_WITH_AS(envy::pkg_cfg::parse(lua_val,
                                             fs::current_path(),
                                             envy::pkg_entry_shape::MANIFEST_PACKAGE),
-                       "Unsupported Lua type: function",
+                       "Unsupported Lua type in option 'options.compiler.callback'",
                        std::runtime_error);
 }
 
@@ -1377,3 +1377,44 @@ TEST_CASE("pkg_cfg::parse refuses vendor_overwrite, the key the vendor table rep
                                        envy::pkg_entry_shape::MANIFEST_PACKAGE),
                   std::runtime_error);
 }
+
+TEST_CASE("options that nest too deep or hold themselves are an error naming the option") {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+  auto const serialized{ [&](char const *script) {
+    return envy::pkg_cfg::parse(lua_eval(script, lua),
+                                fs::current_path(),
+                                envy::pkg_entry_shape::MANIFEST_PACKAGE)
+        ->serialized_options;
+  } };
+
+  CHECK_THROWS_WITH_AS(
+      serialized("local o = {} o.self = o "
+                 "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }"),
+      doctest::Contains("options.self.self"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      serialized("local o = {} for _ = 1, 150 do o = { n = o } end "
+                 "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }"),
+      doctest::Contains("options.n.n"),
+      std::runtime_error);
+
+  auto const deep{ serialized(
+      "local o = { leaf = 7 } for _ = 1, 50 do o = { n = o } end "
+      "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }") };
+  lua["back"] = lua.script("return " + deep).get<sol::table>();
+  CHECK(lua.script("local o = back for _ = 1, 50 do o = o.n end return o.leaf")
+            .get<int>() == 7);
+}
+
+TEST_CASE("serialize_option_table refuses a number Lua cannot read back") {
+  sol::state lua;
+  for (char const *n : { "1/0", "-1/0", "0/0" }) {
+    CAPTURE(n);
+    sol::object const opts{ lua.script("return { v = " + std::string{ n } + " }") };
+    CHECK_THROWS_WITH_AS(envy::pkg_cfg::serialize_option_table(opts),
+                         "option 'options.v' must be a finite number",
+                         std::runtime_error);
+  }
+}
+

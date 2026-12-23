@@ -305,6 +305,9 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
                                                             uri_info const &info,
                                                             std::string_view context);
 
+// An entry's `options`, serialized; "{}" when absent. Anything but a table throws.
+std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context);
+
 // An entry's `setup`: the SETUP pairs it selects, nullopt when absent. Selection is
 // explicit-only and unions across referrers, manifest and dependency entries alike.
 std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,

@@ -797,15 +797,7 @@ pkg_cfg *spec_from_bundle(sol::table const &table,
                           pkg_cfg *bundle_cfg,
                           pkg_decl_origin const &origin,
                           char const *context) {
-  std::string serialized_options{ [&]() -> std::string {
-    sol::object const opts{ table["options"] };
-    if (opts.is<sol::table>()) { return pkg_cfg::serialize_option_table(opts); }
-    if (opts.valid() && opts.get_type() != sol::type::lua_nil) {
-      throw_runtime_error({ context, " 'options' field must be table" });
-    }
-    return "{}";
-  }() };
-
+  std::string serialized_options{ pkg_cfg_parse_options(table, context) };
   auto const needed_by_str{
     sol_util_get_optional<std::string>(table, "needed_by", context)
   };

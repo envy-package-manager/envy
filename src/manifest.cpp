@@ -270,11 +270,7 @@ pkg_cfg *parse_package_entry(sol::object const &entry, manifest_parse_ctx &ctx) 
   }() };
 
   // Parse optional fields
-  std::string serialized_options{ "{}" };
-  sol::object options_obj{ table["options"] };
-  if (options_obj.valid() && options_obj.get_type() == sol::type::table) {
-    serialized_options = pkg_cfg::serialize_option_table(options_obj);
-  }
+  std::string serialized_options{ pkg_cfg_parse_options(table, "Package") };
 
   std::optional<pkg_phase> needed_by;
   auto needed_by_str{ sol_util_get_optional<std::string>(table, "needed_by", "Package") };
