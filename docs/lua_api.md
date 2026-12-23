@@ -304,7 +304,7 @@ envy.fetch({
 
 ### envy.commit_fetch(files)
 
-Move verified files from tmp_dir to fetch_dir. FETCH phase only. On Windows each file must be released first (see architecture.md, fetch); one still open in this envy (an unclosed `io.open`) fails at once.
+Move verified files from tmp_dir to fetch_dir. FETCH phase only. Names are relative to tmp_dir and may nest (`sub/a.txt`); an absolute one or one that leaves it is an error. On Windows each file must be released first (see architecture.md, fetch); one still open in this envy (an unclosed `io.open`) fails at once.
 
 **files formats:**
 - `"filename"` — single file, no hash check

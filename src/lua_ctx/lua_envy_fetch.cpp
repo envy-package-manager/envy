@@ -122,8 +122,14 @@ void commit_files(std::vector<commit_entry> const &entries,
   std::string const identity{ p ? p->cfg->identity : std::string{} };
 
   for (auto const &entry : entries) {
-    std::filesystem::path const src{ tmp_dir / entry.filename };
-    std::filesystem::path const dest{ fetch_dir / entry.filename };
+    auto const name{ std::filesystem::path{ entry.filename }.lexically_normal() };
+    if (name.empty() || name == "." || name.has_root_path() || *name.begin() == "..") {
+      errors.push_back("'" + entry.filename + "' must name a file inside tmp_dir");
+      continue;
+    }
+
+    std::filesystem::path const src{ tmp_dir / name };
+    std::filesystem::path const dest{ fetch_dir / name };
 
     if (!std::filesystem::exists(src)) {
       errors.push_back(entry.filename + ": file not found in tmp directory");
@@ -151,6 +157,7 @@ void commit_files(std::vector<commit_entry> const &entries,
     }
 
     try {
+      std::filesystem::create_directories(dest.parent_path());
       std::filesystem::rename(src, dest);
       tui::debug("envy.commit_fetch: moved %s to fetch_dir", entry.filename.c_str());
     } catch (std::exception const &e) {

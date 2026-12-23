@@ -78,6 +78,26 @@ class TestRelativeFetchPaths(EnvyTestCase):
         )
         self.assertEqual("beside the spec", self.payload(run))
 
+    def test_a_nested_name_is_committed_under_its_directory(self):
+        run = self.install_spec(
+            'FETCH = function() envy.write("sub/a.txt", "A"); envy.commit_fetch("sub/a.txt") end\n'
+            "INSTALL = function(install_dir, stage_dir, fetch_dir)\n"
+            '  envy.copy(fetch_dir .. "sub/a.txt", install_dir .. "a.txt")\nend'
+        )
+        self.assertEqual("A", self.payload(run, "a.txt"))
+
+    def test_a_name_outside_tmp_dir_cannot_be_committed(self):
+        """An absolute name was renamed onto itself: 'installed', with nothing in it."""
+        for name in ('tmp .. "a.txt"', '"../a.txt"', '"sub/../../a.txt"'):
+            with self.subTest(name):
+                run = self.install_spec(
+                    'FETCH = function(tmp) envy.write(tmp .. "a.txt", "A"); '
+                    f"envy.commit_fetch({name}) end"
+                )
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertIn("inside tmp_dir", run.stderr)
+                test_config.rmtree(self.cache_root / "packages")
+
 
 class TestRelativeDepotPaths(EnvyTestCase):
     """A committed manifest names its depot by where it sits in the project."""
