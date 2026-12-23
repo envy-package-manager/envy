@@ -53,7 +53,12 @@ int main(int argc, char *argv[]) {
   }
 
   auto args{ envy::cli_parse(argc, argv) };
-  envy::tui::configure_trace_outputs(args.trace_outputs);
+  try {
+    envy::tui::configure_trace_outputs(args.trace_outputs);
+  } catch (std::exception const &e) {  // the tui, which would report it, isn't up yet
+    std::fprintf(stderr, "error: %s\n", e.what());
+    return EXIT_FAILURE;
+  }
 
   std::optional<envy::exec_request> exec;
   int const rc{ [&] {

@@ -3,6 +3,7 @@
 #include "tui.h"
 #include "util.h"
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <filesystem>
@@ -168,11 +169,16 @@ cli_args cli_parse(int argc, char **argv) {
   for (auto const &spec : trace_specs_tokens) {
     if (spec.empty() || spec == "stderr") {
       args.trace_outputs.push_back({ tui::trace_output_type::std_err, std::nullopt });
-    } else if (spec.rfind("file:", 0) == 0 && spec.size() > 5) {
+    } else if (bool const file{ spec.starts_with("file:") && spec.size() > 5 };
+               file && std::ranges::count(args.trace_outputs,
+                                          tui::trace_output_type::file,
+                                          &tui::trace_output_spec::type) == 0) {
       args.trace_outputs.push_back(
           { tui::trace_output_type::file, std::filesystem::path{ spec.substr(5) } });
     } else {
-      args.cli_output = "Invalid trace output spec: " + spec;
+      args.cli_output =
+          (file ? "Only one trace file is supported: " : "Invalid trace output spec: ") +
+          spec;
       args.trace_outputs.clear();
       args.cmd_cfg.reset();
       cmd_cfg.reset();
