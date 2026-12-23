@@ -8,6 +8,7 @@ import hashlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import unittest
 from functools import partial
@@ -377,6 +378,19 @@ PACKAGES = {{
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         self.assertIn("not found in bundle", result.stderr.lower())
         self.assertIn("test.missing@v1", result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need a privilege there")
+    def test_a_spec_that_is_a_symlink_to_itself_is_an_error_not_an_abort(self):
+        bundle = self.create_bundle("test.bundle@v1", {"test.loop@v1": "specs/loop.lua"})
+        loop = bundle / "specs" / "loop.lua"
+        loop.unlink()
+        loop.symlink_to(loop.name)
+        result = self.run_install(self.create_manifest(
+            'PACKAGES = { { spec = "test.loop@v1", bundle = { identity = "test.bundle@v1", '
+            f'source = "{self.lua_path(bundle)}" }} }} }}'))
+        self.assertEqual(1, result.returncode, test_config.describe_exit(result))
+        self.assertIn("test.bundle@v1", result.stderr)
+        self.assertIn("test.loop@v1", result.stderr)
 
 
 class TestBundleAliasResolution(EnvyTestCase):

@@ -2,6 +2,7 @@
 
 #include "glob.h"
 #include "libgit2_util.h"
+#include "parallel.h"
 #include "platform.h"
 #include "trace.h"
 #include "tui.h"
@@ -26,7 +27,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -34,7 +34,7 @@
 namespace envy {
 namespace {
 
-constexpr std::size_t kMaxGitJobs{ 8 };  // submodule fetches in flight, tree-wide
+constexpr unsigned kMaxGitJobs{ 8 };  // submodule fetches in flight, tree-wide
 
 using repo_ptr = std::unique_ptr<git_repository, decltype(&git_repository_free)>;
 using remote_ptr = std::unique_ptr<git_remote, decltype(&git_remote_free)>;
@@ -226,16 +226,7 @@ class git_tree : unmovable {
 
  private:
   void drain() {
-    std::string const log_ctx{ tui::log_ctx() };
-    std::vector<std::thread> workers;
-    workers.reserve(kMaxGitJobs);
-    for (std::size_t i{ 0 }; i < kMaxGitJobs; ++i) {
-      workers.emplace_back([&] {
-        tui::log_ctx_scope const scope{ log_ctx };
-        work();
-      });
-    }
-    for (auto &w : workers) { w.join(); }
+    parallel_workers(kMaxGitJobs, [this](unsigned) { work(); });
     if (error_) { std::rethrow_exception(error_); }
   }
 

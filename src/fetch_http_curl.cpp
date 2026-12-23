@@ -6,9 +6,11 @@
 
 #include "curl/curl.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -195,7 +197,7 @@ std::filesystem::path fetch_http_download(std::string_view url,
   if (!output.is_open()) {
     throw fetch_error(fetch_error_kind::LOCAL,
                       "fetch_http_download: failed to open destination: " +
-                          resolved_destination.string());
+                          resolved_destination.string() + ": " + std::strerror(errno));
   }
 
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{ curl_easy_init(),

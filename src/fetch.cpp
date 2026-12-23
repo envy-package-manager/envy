@@ -4,6 +4,7 @@
 #include "fetch_error.h"
 #include "fetch_git.h"
 #include "fetch_http.h"
+#include "parallel.h"
 #include "platform.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -28,6 +29,9 @@
 
 namespace envy {
 namespace {
+
+// Per fetch() call: each holds a socket and an open file, and servers throttle floods.
+constexpr unsigned kMaxTransfers{ 16 };
 
 std::filesystem::path prepare_destination(std::filesystem::path destination) {
   if (destination.empty()) {
@@ -497,67 +501,53 @@ void fetch_retrying(function_ref<void()> once,
 std::vector<fetch_result_t> fetch(std::vector<fetch_request> const &requests,
                                   std::string trace_spec) {
   std::vector<fetch_result_t> results(requests.size());
-
-  std::vector<std::thread> workers;
-  workers.reserve(requests.size());
-
-  // Read on the calling thread: the engine's per-package context is thread-local, so
-  // every worker below has to reopen it or its log lines come out unattributed.
-  std::string const log_ctx{ tui::log_ctx() };
   std::mutex predicates;
 
-  for (size_t i = 0; i < requests.size(); ++i) {
-    workers.emplace_back([i, &requests, &results, &trace_spec, &log_ctx, &predicates]() {
-      tui::log_ctx_scope const worker_log_ctx{ log_ctx };
+  parallel_for(requests.size(), kMaxTransfers, [&](size_t i) {
+    // The source URL names the retry target, so it is always needed; the rest is
+    // trace-only work gated on trace_enabled so a disabled stream costs nothing here.
+    std::string const source{ envy::visit([](auto const &r) { return r.source; },
+                                          requests[i]) };
+    bool const tracing{ tui::trace_enabled() };
+    if (tracing) {
+      ENVY_TRACE(download_start,
+                 trace_spec,
+                 .url = source,
+                 .destination =
+                     envy::visit([](auto const &r) { return r.destination.string(); },
+                                 requests[i]));
+    }
+    auto const start{ std::chrono::steady_clock::now() };
 
-      // The source URL names the retry target, so it is always needed; the rest is
-      // trace-only work gated on trace_enabled so a disabled stream costs nothing here.
-      std::string const source{ envy::visit([](auto const &r) { return r.source; },
-                                            requests[i]) };
-      bool const tracing{ tui::trace_enabled() };
+    try {
+      results[i] = fetch_single(requests[i], trace_spec, predicates);
+
       if (tracing) {
-        ENVY_TRACE(download_start,
+        auto const &res{ std::get<fetch_result>(results[i]) };
+        std::error_code size_ec;
+        auto const bytes{
+          std::filesystem::is_regular_file(res.resolved_destination, size_ec)
+              ? std::filesystem::file_size(res.resolved_destination, size_ec)
+              : 0
+        };
+        ENVY_TRACE(download_complete,
                    trace_spec,
                    .url = source,
-                   .destination =
-                       envy::visit([](auto const &r) { return r.destination.string(); },
-                                   requests[i]));
+                   .bytes = static_cast<std::int64_t>(size_ec ? 0 : bytes),
+                   .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count());
       }
-      auto const start{ std::chrono::steady_clock::now() };
+    } catch (std::exception const &e) {
+      results[i] = std::string(e.what());
+    } catch (...) { results[i] = "Unknown error during fetch"; }
 
-      try {
-        results[i] = fetch_single(requests[i], trace_spec, predicates);
-
-        if (tracing) {
-          auto const &res{ std::get<fetch_result>(results[i]) };
-          std::error_code size_ec;
-          auto const bytes{
-            std::filesystem::is_regular_file(res.resolved_destination, size_ec)
-                ? std::filesystem::file_size(res.resolved_destination, size_ec)
-                : 0
-          };
-          ENVY_TRACE(download_complete,
-                     trace_spec,
-                     .url = source,
-                     .bytes = static_cast<std::int64_t>(size_ec ? 0 : bytes),
-                     .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - start)
-                                        .count());
-        }
-      } catch (std::exception const &e) {
-        results[i] = std::string(e.what());
-      } catch (...) { results[i] = "Unknown error during fetch"; }
-
-      if (tracing) {
-        if (auto const *error{ std::get_if<std::string>(&results[i]) }) {
-          ENVY_TRACE(download_failed, trace_spec, .url = source, .error = *error);
-        }
+    if (tracing) {
+      if (auto const *error{ std::get_if<std::string>(&results[i]) }) {
+        ENVY_TRACE(download_failed, trace_spec, .url = source, .error = *error);
       }
-    });
-  }
-
-  for (auto &t : workers) { t.join(); }
-
+    }
+  });
   return results;
 }
 

@@ -2,6 +2,7 @@
 
 #include "file_read.h"
 #include "glob.h"
+#include "parallel.h"
 #include "platform.h"
 #include "util.h"
 
@@ -15,7 +16,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -102,12 +102,7 @@ class walker : unmovable {
       stats_->bytes_per_worker.assign(n, 0);
     }
 
-    std::vector<std::thread> workers;
-    workers.reserve(n);
-    for (unsigned i{ 0 }; i < n; ++i) {
-      workers.emplace_back([this, i] { run(i); });
-    }
-    for (auto &w : workers) { w.join(); }
+    parallel_workers(n, [this](unsigned i) { run(i); });
 
     if (error_) { std::rethrow_exception(error_); }
     add_missing_ancestors();
@@ -393,29 +388,15 @@ bool tree_remove_listed(std::filesystem::path const &root,
     if (e.kind != tree_entry_kind::DIRECTORY) { files.push_back(&e); }
   }
 
+  constexpr std::size_t kSlice{ 64 };
   std::atomic_bool ok{ true };
-  std::atomic<std::size_t> next{ 0 };
-  auto const worker{ [&] {
-    constexpr std::size_t kSlice{ 64 };
-    for (std::size_t first{ next.fetch_add(kSlice) }; first < files.size() && ok.load();
-         first = next.fetch_add(kSlice)) {
-      for (std::size_t i{ first }, last{ std::min(first + kSlice, files.size()) };
-           i < last;
-           ++i) {
-        if (!platform::remove_file(root / fs::path{ files[i]->relpath })) {
-          ok.store(false);
-          return;
-        }
-      }
+  parallel_for((files.size() + kSlice - 1) / kSlice, threads, [&](std::size_t slice) {
+    for (std::size_t i{ slice * kSlice }, last{ std::min(i + kSlice, files.size()) };
+         i < last && ok.load();
+         ++i) {
+      if (!platform::remove_file(root / fs::path{ files[i]->relpath })) { ok.store(false); }
     }
-  } };
-
-  unsigned const n{ std::max(1u, std::min<unsigned>(threads, 1 + files.size() / 64)) };
-  std::vector<std::thread> pool;
-  pool.reserve(n - 1);
-  for (unsigned i{ 1 }; i < n; ++i) { pool.emplace_back(worker); }
-  worker();
-  for (auto &t : pool) { t.join(); }
+  });
   if (!ok.load()) { return false; }
 
   // The listing is sorted, so reverse order puts every child before its parent: one

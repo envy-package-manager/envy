@@ -3,6 +3,7 @@
 #include "aws_util.h"
 #include "envy_release.h"
 #include "fetch.h"
+#include "parallel.h"
 #include "platform.h"
 #include "sha256.h"
 #include "tui.h"
@@ -19,7 +20,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace envy {
@@ -27,6 +27,8 @@ namespace envy {
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr unsigned kMaxUploads{ 16 };
 
 // A destination is a local directory or an s3:// URI. Everything else -- git, ssh, http --
 // is rejected here rather than surfacing later as a confusing fetch error.
@@ -268,27 +270,18 @@ void cmd_mirror_envy::execute() {
                                                           progress_labels(item_relpaths),
                                                           "upload" };
 
-  // Thread per object, matching fetch()'s shape. Errors are collected so one bad key does
-  // not hide the others.
-  std::vector<std::string> errors(item_relpaths.size());
-  {
-    std::vector<std::thread> workers;
-    workers.reserve(item_relpaths.size());
-    for (size_t i{ 0 }; i < item_relpaths.size(); ++i) {
-      workers.emplace_back([&, i] {
-        auto const uri{ mirror_envy_s3_uri(plan, item_relpaths[i]) };
-        try {
-          aws_s3_upload(s3_upload_request{ .source = staging / item_relpaths[i],
-                                           .uri = uri,
-                                           .progress = upload_tracker.make_callback(i) });
-          tui::debug("uploaded %s", uri.c_str());
-        } catch (std::exception const &e) {
-          errors[i] = uri + ": " + e.what();
-        } catch (...) { errors[i] = uri + ": unknown error during upload"; }
-      });
-    }
-    for (auto &t : workers) { t.join(); }
-  }
+  std::vector<std::string> errors(item_relpaths.size());  // so one bad key hides no other
+  parallel_for(item_relpaths.size(), kMaxUploads, [&](size_t i) {
+    auto const uri{ mirror_envy_s3_uri(plan, item_relpaths[i]) };
+    try {
+      aws_s3_upload(s3_upload_request{ .source = staging / item_relpaths[i],
+                                       .uri = uri,
+                                       .progress = upload_tracker.make_callback(i) });
+      tui::debug("uploaded %s", uri.c_str());
+    } catch (std::exception const &e) {
+      errors[i] = uri + ": " + e.what();
+    } catch (...) { errors[i] = uri + ": unknown error during upload"; }
+  });
 
   // Same bargain as a download row: a finished upload commits its full bar, a failed one
   // yields the row to the error text below.

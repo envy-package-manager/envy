@@ -457,6 +457,7 @@ set(ENVY_BASE_SOURCES
     src/fetch_git.cpp
     $<$<PLATFORM_ID:Windows>:src/fetch_http_win32.cpp>
     $<$<NOT:$<PLATFORM_ID:Windows>>:src/fetch_http_curl.cpp>
+    src/parallel.cpp
     src/platform.cpp
     $<$<PLATFORM_ID:Windows>:src/platform_win.cpp>
     $<$<NOT:$<PLATFORM_ID:Windows>>:src/platform_posix.cpp>
@@ -639,6 +640,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/spec_util_tests.cpp
     src/file_read_tests.cpp
     src/glob_tests.cpp
+    src/parallel_tests.cpp
     src/tree_hash_tests.cpp
     src/vendor_tests.cpp
     src/extract_tests.cpp

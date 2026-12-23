@@ -1,0 +1,76 @@
+"""Installs under the host's limits, and with state every thread of envy shares.
+
+macOS gives a process 256 open files, and one umask for all its threads: a large manifest
+must neither run out of the first nor see a sibling's change to the second.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tarfile
+import unittest
+from pathlib import Path
+
+from . import test_config
+from .env import EnvyTestCase
+
+POSIX_ONLY = unittest.skipIf(sys.platform == "win32", "POSIX resource limits and umask")
+
+
+@POSIX_ONLY
+class TestHostLimits(EnvyTestCase):
+    envy_watchdog_timeout = 120
+
+    def limited(self, limits: str, *args) -> "test_config.subprocess.CompletedProcess":
+        """Run envy from a shell that first ran `limits`."""
+        return test_config.run(
+            ["/bin/sh", "-c", f'{limits}; exec "$@"', "sh", str(self.envy), "--cache-root",
+             str(self.cache_root), *map(str, args)],
+            capture_output=True, cwd=self.work,
+        )
+
+    def install_all(self, specs: dict[str, str], limits: str = ":"):
+        entries = [
+            test_config.spec_entry(f"local.{name}@v1", self.write_spec(
+                f"{name}.lua", f'IDENTITY = "local.{name}@v1"\n{body}\n'))
+            for name, body in specs.items()
+        ]
+        manifest = test_config.write_spec_manifest(self.work, entries)
+        return self.limited(limits, "install", "--manifest", manifest)
+
+    def archive(self, files: int) -> Path:
+        tree = self.make_temp_dir("tree")
+        for i in range(files):
+            (tree / f"f{i}").write_text(f"{i}\n")
+        path = self.work / "src.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            tar.add(tree, "src")
+        return path
+
+    def test_a_fetch_of_hundreds_of_files_within_a_hard_limit(self):
+        """One connection and one open file per entry, all at once, is more than 256."""
+        served = self.make_temp_dir("served")
+        for i in range(300):
+            (served / f"f{i}").write_text(f"{i}\n")
+        url = self.serve_directory(served)
+        body = ("FETCH = {}\n"
+                f'for i = 0, 299 do FETCH[i + 1] = "{url}/f" .. i end\n'
+                "INSTALL = 'cp ../../fetch/f* \"$PWD\"'")
+        run = self.install_all({"many": body}, "ulimit -n 256")
+        self.assertEqual(0, run.returncode, run.stderr[-2000:])
+
+    @unittest.skipIf(sys.platform != "win32" and os.geteuid() == 0, "root writes anywhere")
+    def test_a_download_that_cannot_be_written_says_why(self):
+        served = self.make_temp_dir("served")
+        (served / "f").write_text("x")
+        locked = self.make_temp_dir("locked")
+        locked.chmod(0o555)
+        run = self.run_envy("fetch", f"{self.serve_directory(served)}/f", locked / "f")
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertIn(str(locked / "f"), run.stderr)
+        self.assertIn("Permission denied", run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

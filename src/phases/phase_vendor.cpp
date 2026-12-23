@@ -1,6 +1,7 @@
 #include "phase_vendor.h"
 
 #include "engine.h"
+#include "parallel.h"
 #include "pkg.h"
 #include "platform.h"
 #include "trace.h"
@@ -13,13 +14,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 namespace envy {
@@ -125,41 +123,17 @@ std::uint64_t copy_entries(fs::path const &src_root,
     }
   }
 
-  std::atomic<std::size_t> next{ 0 };
+  constexpr std::size_t kSlice{ 32 };
   std::atomic<std::uint64_t> done{ 0 };
-  std::mutex error_mutex;
-  std::exception_ptr error;
-
-  auto const worker{ [&] {
-    constexpr std::size_t kSlice{ 32 };
-    for (std::size_t first{ next.fetch_add(kSlice) }; first < work.size();
-         first = next.fetch_add(kSlice)) {
-      auto const last{ std::min(first + kSlice, work.size()) };
-      try {
-        for (std::size_t i{ first }; i < last; ++i) {
-          materialize(src_root, dest, *work[i]);
-          if (work[i]->kind == tree_entry_kind::FILE) { done.fetch_add(1); }
-          // Every worker reports; the callback draws at most one frame per slice, so a
-          // 50,000-file payload does not spend its time in the renderer.
-          if (i + 1 == last) { on_file(done.load()); }
-        }
-      } catch (...) {
-        std::lock_guard const lock{ error_mutex };
-        if (!error) { error = std::current_exception(); }
-        next.store(work.size());  // a half-written tree is not worth finishing
-        return;
-      }
+  parallel_for((work.size() + kSlice - 1) / kSlice, threads, [&](std::size_t slice) {
+    for (std::size_t i{ slice * kSlice }, last{ std::min(i + kSlice, work.size()) };
+         i < last;
+         ++i) {
+      materialize(src_root, dest, *work[i]);
+      if (work[i]->kind == tree_entry_kind::FILE) { done.fetch_add(1); }
     }
-  } };
-
-  unsigned const n{ std::max(1u, std::min<unsigned>(threads, 1 + work.size() / 32)) };
-  std::vector<std::thread> pool;
-  pool.reserve(n - 1);
-  for (unsigned i{ 1 }; i < n; ++i) { pool.emplace_back(worker); }
-  worker();
-  for (auto &t : pool) { t.join(); }
-
-  if (error) { std::rethrow_exception(error); }
+    on_file(done.load());  // per slice, or 50,000 files would spend their time rendering
+  });
 
   // Made in parallel, so a link may have landed before its target: typed only now.
   std::vector<fs::path> links;

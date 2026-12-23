@@ -3,6 +3,7 @@
 #include "cache.h"
 #include "extract.h"
 #include "manifest.h"
+#include "parallel.h"
 #include "sha256.h"
 #include "sol_util.h"
 #include "spec_util.h"
@@ -15,7 +16,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
-#include <thread>
 #include <variant>
 #include <vector>
 
@@ -27,6 +27,8 @@ namespace {
 // inline `bundle = {...}` table.
 constexpr std::string_view kBundleDeclKeys[]{ kEnvyBaseKey, "identity", "ref",
                                               "sha256",     "source",   "submodules" };
+
+constexpr unsigned kMaxValidations{ 16 };  // each a Lua state running a whole spec
 
 }  // namespace
 
@@ -137,46 +139,31 @@ void bundle::configure_package_path(sol::state &lua) const {
 }
 
 void bundle::validate(std::filesystem::path const &project_root) const {
-  struct validation_result {
-    std::string spec_key;
+  struct checked {
+    std::string const &id;
+    std::filesystem::path file;
     std::optional<std::string> error;
   };
 
-  std::vector<validation_result> results(specs.size());
-  std::vector<std::thread> threads;
-  threads.reserve(specs.size());
-
-  size_t i{ 0 };
-  for (auto const &[expected_id, relative_path] : specs) {
-    results[i].spec_key = expected_id;
-    threads.emplace_back(
-        [this, expected_id, relative_path, &project_root, &r = results[i]] {
-          std::filesystem::path const spec_path{ cache_path / relative_path };
-
-          if (!std::filesystem::exists(spec_path)) {
-            r.error = "file not found: " + spec_path.string();
-            return;
-          }
-
-          try {  // Execute spec and verify IDENTITY matches key
-            std::string const actual_id{
-              extract_spec_identity(spec_path, cache_path, project_root)
-            };
-            if (actual_id != expected_id) {
-              r.error = "IDENTITY mismatch: expected '" + expected_id + "', got '" +
-                        actual_id + "'";
-            }
-          } catch (std::exception const &e) { r.error = e.what(); }
-        });
-    ++i;
+  std::vector<checked> all;
+  all.reserve(specs.size());
+  for (auto const &[id, relative_path] : specs) {
+    all.push_back({ id, cache_path / relative_path, std::nullopt });
   }
 
-  for (auto &t : threads) { t.join(); }
+  parallel_for(all.size(), kMaxValidations, [&](std::size_t i) {
+    auto &c{ all[i] };
+    try {  // Execute spec and verify IDENTITY matches key
+      std::string const actual{ extract_spec_identity(c.file, cache_path, project_root) };
+      if (actual != c.id) {
+        c.error = "IDENTITY mismatch: expected '" + c.id + "', got '" + actual + "'";
+      }
+    } catch (std::exception const &e) { c.error = e.what(); }
+  });
 
-  for (auto const &r : results) {
-    if (r.error) {
-      throw_runtime_error(
-          { "bundle '", identity, "' spec '", r.spec_key, "': ", *r.error });
+  for (auto const &c : all) {
+    if (c.error) {
+      throw_runtime_error({ "bundle '", identity, "' spec '", c.id, "': ", *c.error });
     }
   }
 }
