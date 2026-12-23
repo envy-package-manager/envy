@@ -3,6 +3,7 @@
 #else
 
 #include "shell.h"
+#include "platform.h"
 #include "termination.h"
 
 #include "tui.h"
@@ -338,6 +339,7 @@ struct child_stdio {
 
   if (cwd && ::chdir(cwd->c_str()) == -1) { child_fail("cannot enter", cwd->c_str()); }
 
+  platform::restore_open_file_limit();  // not sooner: a descriptor above it cannot be used
   ::execve(argv[0], argv.data(), envp.data());
   child_fail("cannot run", argv[0]);
 }
@@ -380,6 +382,7 @@ int shell_exec(std::vector<std::string> const &argv) {
   for (auto const &a : argv) { args.push_back(const_cast<char *>(a.c_str())); }
   args.push_back(nullptr);
   termination_restore_inherited();
+  platform::restore_open_file_limit();
   ::execvp(args[0], args.data());
   throw_runtime_error({ "exec ", argv[0], ": ", std::strerror(errno) });
 }

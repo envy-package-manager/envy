@@ -632,6 +632,9 @@ bool clone_file(std::filesystem::path const &, std::filesystem::path const &) {
 
 int get_process_id() { return static_cast<int>(GetCurrentProcessId()); }
 
+void raise_open_file_limit() {}  // handles have no such limit
+void restore_open_file_limit() noexcept {}
+
 std::vector<std::string> get_environment() {
   std::vector<std::string> result;
   if (char *block{ GetEnvironmentStringsA() }; block) {

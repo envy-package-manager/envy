@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -46,6 +47,9 @@ mode_t const s_umask{ [] {  // reading it sets it, for every thread: done before
   return inherited;
 }() };
 
+rlimit s_inherited_files{};
+bool s_files_raised{ false };
+
 }  // namespace
 
 // libarchive's umask(2) (cmake/deps/LibArchive.cmake), which it calls for every entry: a
@@ -53,6 +57,19 @@ mode_t const s_umask{ [] {  // reading it sets it, for every thread: done before
 extern "C" mode_t envy_umask(mode_t) { return s_umask; }
 
 namespace envy::platform {
+
+void raise_open_file_limit() {
+  constexpr rlim_t kWanted{ 10240 };  // the most macOS accepts from an unlimited hard limit
+  if (::getrlimit(RLIMIT_NOFILE, &s_inherited_files) == -1) { return; }
+  rlimit raised{ s_inherited_files };
+  raised.rlim_cur = std::min(raised.rlim_max, kWanted);
+  if (raised.rlim_cur <= s_inherited_files.rlim_cur) { return; }
+  s_files_raised = ::setrlimit(RLIMIT_NOFILE, &raised) == 0;
+}
+
+void restore_open_file_limit() noexcept {
+  if (s_files_raised) { ::setrlimit(RLIMIT_NOFILE, &s_inherited_files); }
+}
 
 struct file_lock::impl {
   int fd;
@@ -539,6 +556,7 @@ int exec_process(std::filesystem::path const &binary,
   for (auto &e : env) { envp.push_back(e.data()); }
   envp.push_back(nullptr);
 
+  restore_open_file_limit();
   execve(binary.c_str(), argv, envp.data());
   throw_runtime_error({ "exec_process: execve failed: ", std::strerror(errno) });
 }

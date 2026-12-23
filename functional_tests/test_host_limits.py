@@ -48,6 +48,13 @@ class TestHostLimits(EnvyTestCase):
             tar.add(tree, "src")
         return path
 
+    def test_a_hundred_packages_at_macos_default_of_256_open_files(self):
+        """Every package holds a lock and its script's pipes until the last one is done."""
+        body = (f'FETCH = "{self.archive(3)}"\nSTAGE = {{ strip = 1 }}\n'
+                'BUILD = "sleep 1"')
+        run = self.install_all({f"p{i}": body for i in range(100)}, "ulimit -S -n 256")
+        self.assertEqual(0, run.returncode, run.stderr[-2000:])
+
     def test_a_fetch_of_hundreds_of_files_within_a_hard_limit(self):
         """One connection and one open file per entry, all at once, is more than 256."""
         served = self.make_temp_dir("served")

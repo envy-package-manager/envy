@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "env_ops.h"
 #include "libgit2_util.h"
+#include "platform.h"
 #include "product_shim.h"
 #include "reexec.h"
 #include "shell.h"
@@ -53,6 +54,7 @@ int main(int argc, char *argv[]) {
   if (!std::setlocale(LC_CTYPE, "C.UTF-8")) { std::setlocale(LC_CTYPE, "en_US.UTF-8"); }
 #endif
   envy::termination_handler_install();
+  envy::platform::raise_open_file_limit();
   envy::tui::init();
   envy::shell_init();
 
