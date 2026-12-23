@@ -1297,11 +1297,12 @@ PACKAGES = {{
         _, export = self._install_and_export("built.lua", identity, manifest)
         self.assertEqual(export.returncode, 0, export.stderr)
         _, archive = parse_export_line(export.stdout)
+        made = next((self.cache_root / "packages").rglob("made.txt")).read_bytes()
 
         shutil.rmtree(self.cache_root / "packages")
         run = self.run_envy("import", str(archive))
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual("made", (Path(run.stdout.strip()) / "made.txt").read_text().strip())
+        self.assertEqual(made, (Path(run.stdout.strip()) / "made.txt").read_bytes())
         self.assertEqual([identity], [p.name for p in (self.cache_root / "packages").iterdir()])
 
 
