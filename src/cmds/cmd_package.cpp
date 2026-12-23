@@ -92,7 +92,8 @@ void cmd_package::execute() {
   if (cfg_.ignore_depot) { eng.set_ignore_depot(true); }
   eng.set_quiet_idle_outcomes(true);  // stderr is the caller's: `$(envy package ...)`
 
-  eng.resolve_graph({ m->packages.begin(), m->packages.end() });
+  eng.resolve_graph(  // install's roots, or a weak reference could pick another provider
+      engine_filter_host_platform({ m->packages.begin(), m->packages.end() }));
   deploy_refresh(eng);
 
   pkg_key const target_key{ *matches[0] };

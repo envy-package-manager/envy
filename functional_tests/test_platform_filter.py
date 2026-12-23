@@ -7,6 +7,7 @@ error, and that install --sync-only (resolve_graph only) still sees all packages
 
 import hashlib
 import io
+import json
 import platform as py_platform
 import sys
 import tarfile
@@ -857,3 +858,109 @@ PACKAGES = {{
             (bin_dir / "allplat").exists(),
             "allplat posix should not exist (package constrained to windows)",
         )
+
+
+# =========================================================================
+# Entries that differ by platform: each platform resolves its own graph
+# =========================================================================
+
+HOST = _host_platform()
+FOREIGN = _non_host_platform()
+
+
+class TestPerPlatformEntries(PlatformFilterBase):
+    """One package, product or SETUP pair declared differently per platform."""
+
+    def spec(self, name: str, body: str) -> None:
+        (self.test_dir / f"{name}.lua").write_text(
+            f'IDENTITY = "local.{name}@v1"\n{body}', encoding="utf-8"
+        )
+
+    def cached(self, name: str, extra: str = "", body: str = 'f:write("x")') -> None:
+        """A cache-managed local.<name>@v1 whose INSTALL writes pkg/payload."""
+        self.spec(
+            name,
+            f"{extra}\nFETCH = function() end\n"
+            "INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)\n"
+            '  local f = io.open(install_dir .. "payload", "w")\n'
+            f"  {body}\n  f:close()\nend\n",
+        )
+
+    @staticmethod
+    def pairs(*names: str) -> str:
+        """SETUP pairs that each drop <name>.done in the project."""
+        return (
+            "SETUP = {\n"
+            + "".join(
+                f"  {n} = {{ CHECK = function() return false end,\n"
+                "    INSTALL = function()\n"
+                f'      io.open(envy.PROJECT_ROOT .. "/{n}.done", "w"):close() end }},\n'
+                for n in names
+            )
+            + "}\n"
+        )
+
+    @staticmethod
+    def entry(name: str, more: str = "", platforms: str = "") -> str:
+        where = f', platforms = {{ "{platforms}" }}' if platforms else ""
+        more = f", {more}" if more else ""
+        return f'{{ spec = "local.{name}@v1", source = "{name}.lua"{more}{where} }}'
+
+    def manifest(self, *entries: str, before: str = "", platforms: str = "all") -> Path:
+        m = self.create_manifest(
+            f"{before}\nPACKAGES = {{\n  " + ",\n  ".join(entries) + "\n}\n"
+        )
+        test_config.set_manifest_platforms(m, platforms)
+        return m
+
+    def ok(self, manifest: Path, *cmd: str):
+        r = self.run_cmd(cmd[0], manifest, list(cmd[1:]))
+        self.assertEqual(0, r.returncode, f"{cmd}: {r.stderr}")
+        return r
+
+    def done(self) -> list[str]:
+        return sorted(p.stem for p in self.test_dir.glob("*.done"))
+
+    def scripts(self) -> list[str]:
+        names = {p.name for p in (self.test_dir / "envy-bin").iterdir()}
+        return sorted(names - {"envy", "envy.bat"})
+
+    def payload(self, r) -> str:
+        return (Path(r.stdout.strip()) / "payload").read_text(encoding="utf-8")
+
+    # -- envy package -------------------------------------------------------
+
+    def test_package_prints_the_path_install_built(self):
+        """Another OS's provider satisfies none of this host's weak references."""
+        python = 'PRODUCTS = { python = { value = "payload", script = false } }'
+        self.cached("fb", python, 'f:write("fb")')
+        self.cached("other", python, 'f:write("other")')
+        self.cached(
+            "app",
+            'DEPENDENCIES = { { product = "python", needed_by = "fetch",\n'
+            '  weak = { spec = "local.fb@v1", source = "fb.lua" } } }',
+            'local g = io.open(envy.product("python")); f:write(g:read("a")); g:close()',
+        )
+        m = self.manifest(self.entry("app"), self.entry("other", platforms=FOREIGN))
+        self.ok(m, "install", "local.app")
+        self.assertEqual("fb", self.payload(self.ok(m, "package", "local.app")))
+        self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
+
+    def test_package_runs_no_setup_pair_another_platform_selects(self):
+        self.cached("x", self.pairs("there"))
+        self.spec(
+            "w",
+            'DEPENDENCIES = { { spec = "local.x@v1", source = "x.lua",'
+            ' setup = { "there" } } }\nUSER_MANAGED = true\n' + self.pairs("m"),
+        )
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "package", "local.x")
+        self.assertEqual([], self.done())
+
+    # -- SETUP --------------------------------------------------------------
+
+    # -- references across the platform line --------------------------------
+
+    # -- products -----------------------------------------------------------
+
+    # -- queries ------------------------------------------------------------
