@@ -249,7 +249,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
       }
     }
 
-    auto const results{ fetch(requests, p->cfg->identity) };
+    auto const results{ fetch(requests, p ? p->cfg->identity : std::string{}) };
 
     if (tracker) { tracker->finish(results); }
 

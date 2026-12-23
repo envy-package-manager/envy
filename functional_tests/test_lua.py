@@ -59,6 +59,24 @@ class EnvyLuaTests(unittest.TestCase):
         self.assertEqual("hello", result.stdout.strip())
         self.assertEqual("", result.stderr.strip())
 
+    def test_script_fetches_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "source.txt"
+            source.write_text("fetched", encoding="utf-8")
+            script = Path(tmpdir) / "fetch.lua"
+            script.write_text(
+                f'envy.fetch("{source.as_posix()}", '
+                f'{{ dest = "{Path(tmpdir).as_posix()}/dest" }})\n',
+                encoding="utf-8",
+            )
+
+            result = self._run_envy("lua", str(script))
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(
+                "fetched", (Path(tmpdir) / "dest" / "source.txt").read_text("utf-8")
+            )
+
     def test_abspath_from_spec(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             script = Path(tmpdir) / "spec.lua"
