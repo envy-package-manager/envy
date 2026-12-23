@@ -295,6 +295,9 @@ class engine : unmovable {
   cache &cache_;
   manifest const *manifest_{ nullptr };  // For bundle fetch function lookup
   platform_target const target_;
+  // This host's PACKAGES entries that select SETUP pairs: they hold however a query
+  // reaches the package.
+  std::vector<std::pair<pkg_key, pkg_cfg const *>> manifest_setups_;
 
   // DEFAULT_SHELL: the declaration is parsed at construction (so a malformed one
   // fails the run early), the function form evaluated by the #default_shell task.

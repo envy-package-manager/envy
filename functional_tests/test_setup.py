@@ -857,6 +857,37 @@ SETUP = {{{{
     # Weak dependencies carrying SETUP selections
     # =========================================================================
 
+    def test_a_query_runs_the_pairs_the_manifest_selects_on_a_dependency(self):
+        """jf's own entry selects `login`; a query that reaches jf only as a dependency
+        installed it without."""
+        jf = self.write_spec_raw(
+            "jf",
+            'IDENTITY = "local.jf@v1"\nUSER_MANAGED = true\n'
+            "SETUP = { login = { CHECK = function() return false end,\n"
+            "  INSTALL = function()\n"
+            '    io.open(envy.PROJECT_ROOT .. "/login.done", "w"):close() end } }\n',
+        )
+        a = self.write_spec_raw(
+            "a",
+            'IDENTITY = "local.a@v1"\nFETCH = function() end\nINSTALL = function() end\n'
+            f'DEPENDENCIES = {{ {{ spec = "local.jf@v1", source = "{jf}" }} }}\n',
+        )
+        manifest = self.create_manifest(
+            f'PACKAGES = {{ {{ spec = "local.a@v1", source = "{a}" }},\n'
+            f'  {{ spec = "local.jf@v1", source = "{jf}", setup = {{ "login" }} }} }}'
+        )
+        done = self.test_dir / "login.done"
+        for cmd in ("install", "package", "export"):
+            with self.subTest(cmd=cmd):
+                done.unlink(missing_ok=True)
+                r = test_config.run(
+                    [str(self.envy), "--cache-root", str(self.cache_root), cmd, "local.a"]
+                    + ["--manifest", str(manifest)],
+                    cwd=self.test_dir, capture_output=True, text=True,
+                )
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertTrue(done.exists())
+
     def _weak_setup_manifest(self, *consumers: "tuple[str, str]") -> Path:
         """Manifest with the weak-setup target root plus the named consumer roots.
 

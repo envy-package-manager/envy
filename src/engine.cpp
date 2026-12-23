@@ -381,7 +381,14 @@ engine::engine(cache &cache, manifest const *manifest, platform_target target)
       manifest_(manifest),
       target_(target),
       default_shell_decl_(manifest ? manifest->get_default_shell() : default_shell_decl{}),
-      core_(make_trace_observer()) {}
+      core_(make_trace_observer()) {
+  if (!manifest) { return; }
+  for (pkg_cfg const *cfg : manifest->packages) {
+    if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
+      manifest_setups_.emplace_back(*cfg, cfg);
+    }
+  }
+}
 
 engine::~engine() = default;  // core_ (declared last) fails + joins workers first
 
@@ -576,7 +583,12 @@ pkg *engine::ensure_pkg(pkg_cfg const *cfg) {
     }
     result = it->second.get();
 
-    if (inserted) { ENVY_TRACE(spec_registered, cfg->identity, .key = key.canonical()); }
+    if (inserted) {
+      ENVY_TRACE(spec_registered, cfg->identity, .key = key.canonical());
+      for (auto const &[selected, entry] : manifest_setups_) {
+        if (selected == key) { merge_setup_selection(result, *entry->setup, nullptr); }
+      }
+    }
 
     // A second cfg for an existing key: the source is not part of the key, so make
     // sure the two declarations agree about what to fetch.
