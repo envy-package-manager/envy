@@ -45,6 +45,7 @@ sol_state_ptr sol_util_make_lua_state() {
                       sol::lib::debug,
                       sol::lib::bit32,
                       sol::lib::io);
+  (*lua)["os"]["setlocale"] = sol::lua_nil;  // process-wide: every package would feel it
 
   if (sol::protected_function_result const r{
           sol_util_run_bytecode(*lua, embedded::kLuaPrelude) };

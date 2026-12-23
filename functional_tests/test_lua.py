@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import locale
 import os
 import subprocess
 import sys
@@ -15,8 +16,10 @@ class EnvyLuaTests(unittest.TestCase):
         self._project_root = Path(__file__).resolve().parent.parent
         self._envy_binary = test_config.get_envy_executable()
 
-    def _run_envy(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
+    def _run_envy(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ if env is None else env)
         env.setdefault("ENVY_CACHE_DIR", str(self._project_root / "out" / "cache"))
         return test_config.run(
             [str(self._envy_binary), *args],
@@ -171,6 +174,40 @@ class EnvyLuaTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("envy.toml.decode: ", result.stderr)
+
+    def test_output_does_not_depend_on_the_users_locale(self) -> None:
+        """Payload bytes are keyed without the locale, so nothing Lua computes may read it."""
+        saved = locale.setlocale(locale.LC_ALL)
+        self.addCleanup(locale.setlocale, locale.LC_ALL, saved)
+
+        def available(name: str) -> bool:
+            try:
+                locale.setlocale(locale.LC_ALL, name)
+                return True
+            except locale.Error:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script = Path(tmpdir) / "locale.lua"
+            script.write_text(
+                "local t = { 'b', 'B', 'a', 'A' }\n"
+                "table.sort(t)\n"
+                "envy.stdout(table.concat({ table.concat(t, ' '), 2.25,\n"
+                "  envy.json.encode({ x = 2.25 }), envy.json.decode('{\"x\": 2.5}').x * 2,\n"
+                "  select(2, ('Z\\u{fc}rich'):gsub('%W', '')), tostring(os.setlocale) }, '|'))\n",
+                encoding="utf-8",
+            )
+            base = {k: v for k, v in os.environ.items() if k != "LANG" and k[:3] != "LC_"}
+            outputs = set()
+            for name in filter(available, ("C", "en_US.UTF-8", "de_DE.UTF-8")):
+                with self.subTest(locale=name):
+                    result = self._run_envy("lua", str(script), env={**base, "LC_ALL": name})
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertRegex(
+                        result.stdout, r'^A B a b\|2\.25\|\{"x":2\.25\}\|5\.0\|\d\|nil$'
+                    )
+                    outputs.add(result.stdout)
+            self.assertEqual(1, len(outputs), outputs)  # how many bytes of an umlaut are %W
 
 
 if __name__ == "__main__":

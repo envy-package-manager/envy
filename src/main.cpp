@@ -21,7 +21,13 @@
 #include <vector>
 
 int main(int argc, char *argv[]) {
-  std::setlocale(LC_ALL, "");
+  // Not the user's: Lua's `<`, `%w` and number text follow the locale, which no package
+  // key does. libarchive needs a UTF-8 one to convert entry names.
+#ifdef _WIN32
+  std::setlocale(LC_CTYPE, ".UTF8");
+#else
+  if (!std::setlocale(LC_CTYPE, "C.UTF-8")) { std::setlocale(LC_CTYPE, "en_US.UTF-8"); }
+#endif
   envy::termination_handler_install();
   envy::tui::init();
   envy::shell_init();

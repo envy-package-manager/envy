@@ -6,6 +6,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -504,6 +505,38 @@ PACKAGES = {{
                 after[rel_path],
                 f"Content mismatch for {rel_path}",
             )
+    @unittest.skipIf(os.name == "nt", "Windows narrows archive names; see test_extract")
+    def test_non_ascii_names_roundtrip_without_a_locale(self):
+        """CI and cron run with LC_ALL=C or no LANG; a depot archive must not care."""
+        spec = self.test_dir / "utf8.lua"
+        spec.write_text(
+            'IDENTITY = "local.utf8@v1"\nEXPORTABLE = true\nFETCH = function() end\n'
+            'INSTALL = function(dir) envy.write(dir .. "na\\u{ef}ve.txt", "x") end\n',
+            encoding="utf-8",
+        )
+        manifest = test_config.write_spec_manifest(self.test_dir, [("local.utf8@v1", spec)])
+        env = {k: v for k, v in os.environ.items() if k != "LANG" and k[:3] != "LC_"}
+        env["LC_ALL"] = "C"
+
+        def envy(cache_root: Path, *args) -> str:
+            result = test_config.run(
+                [str(self.envy), f"--cache-root={cache_root}", *map(str, args)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout
+
+        envy(self.cache_root, "install", "--manifest", manifest)
+        envy(self.cache_root, "export", "local.utf8@v1", "--manifest", manifest,
+             "-o", self.output_dir)
+        (archive,) = self.output_dir.glob("*.tar.zst")
+        other = self.make_temp_dir("other_cache")
+        envy(other, "import", archive)
+        names = [p.name for p in other.rglob("*.txt")]
+        self.assertEqual(["na\u00efve.txt"], [unicodedata.normalize("NFC", n) for n in names])
+
     def test_import_already_cached(self):
         """Importing a package that's already cached returns immediately."""
         manifest = self.create_manifest(

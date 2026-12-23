@@ -551,15 +551,22 @@ class EnvyExtractTests(unittest.TestCase):
                     info.size = len(data)
                     tar.addfile(info, io.BytesIO(data))
 
-            dest = Path(tmpdir) / "dest"
-            dest.mkdir()
-            result = self._run_envy("extract", str(archive), str(dest))
+            bare = {k: v for k, v in os.environ.items() if k != "LANG" and k[:3] != "LC_"}
+            for label, env in (
+                ("inherited", os.environ.copy()),
+                ("LC_ALL=C", {**bare, "LC_ALL": "C"}),
+                ("no locale", bare),
+            ):
+                with self.subTest(env=label):
+                    dest = Path(tmpdir) / label
+                    dest.mkdir()
+                    result = self._run_envy("extract", str(archive), str(dest), env=env)
 
-            self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-            for name, content in entries.items():
-                extracted = dest / name
-                self.assertTrue(extracted.exists(), f"missing {name}")
-                self.assertEqual(content, extracted.read_text(encoding="utf-8"))
+                    self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                    for name, content in entries.items():
+                        extracted = dest / name
+                        self.assertTrue(extracted.exists(), f"missing {name}")
+                        self.assertEqual(content, extracted.read_text(encoding="utf-8"))
 
     def test_extract_only_single_file(self) -> None:
         """--only takes exactly one named entry and leaves the rest compressed."""
