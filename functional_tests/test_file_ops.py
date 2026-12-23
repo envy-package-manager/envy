@@ -212,5 +212,62 @@ end
             self.assertTrue(os.access(tool, os.X_OK))
 
 
+class TestEmptyPath(EnvyTestCase):
+    """nil, a missing argument, a table and "" all reach a file verb as an empty path, which
+    joined to the phase's directory is that directory."""
+
+    ARGS = '{ {}, { nil }, { "" }, { {} } }'
+
+    def test_every_verb_refuses_it_in_a_phase(self):
+        spec = self.write_spec(
+            "s.lua",
+            f"""IDENTITY = "local.s@v1"
+FETCH = function() end
+INSTALL = function()
+  envy.write("sentinel", "x")
+  local function refused(name, fn, ...)
+    local ok, err = pcall(fn, ...)
+    assert(envy.exists("sentinel"), name .. " deleted the stage dir")
+    assert(not ok, name .. " took an empty path")
+    assert(tostring(err):find(name .. ": empty path", 1, true), tostring(err))
+  end
+  for _, name in ipairs({{ "remove", "exists", "is_file", "is_dir", "mkdir", "write" }}) do
+    for _, args in ipairs({self.ARGS}) do
+      refused("envy." .. name, envy[name], args[1], name == "write" and "x" or nil)
+    end
+  end
+  for _, name in ipairs({{ "copy", "move", "extract", "extract_all" }}) do
+    refused("envy." .. name, envy[name], nil, "out")
+    refused("envy." .. name, envy[name], "sentinel", nil)
+  end
+  refused("envy.json.read", envy.json.read, nil)
+end
+""",
+        )
+        run = self.install(
+            test_config.write_spec_manifest(self.work, [("local.s@v1", spec.name)])
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_a_setup_pair_never_deletes_the_project(self):
+        """A SETUP pair's relative paths are the project's."""
+        project = self.make_temp_dir("project")
+        spec = self.write_spec(
+            "s.lua",
+            'IDENTITY = "local.s@v1"\nUSER_MANAGED = true\n'
+            "SETUP = { main = { CHECK = function() return false end,\n"
+            "  INSTALL = function(_, options) envy.remove(options.stale_dir) end } }\n",
+        )
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "local.s@v1", source = "{self.lua_path(spec)}",'
+            ' setup = { "main" } } }\n',
+            directory=project,
+        )
+        run = self.install(manifest)
+        self.assertTrue(manifest.exists(), "envy.remove(nil) deleted the project")
+        self.assertNotEqual(0, run.returncode, run.stdout)
+        self.assertIn("envy.remove: empty path", run.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

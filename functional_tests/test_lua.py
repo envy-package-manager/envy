@@ -59,6 +59,18 @@ class EnvyLuaTests(unittest.TestCase):
         self.assertEqual("hello", result.stdout.strip())
         self.assertEqual("", result.stderr.strip())
 
+    def test_logging_nil_hands_printf_no_null_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "nil.lua"
+            script.write_text(
+                "envy.stdout(nil) envy.warn(nil) envy.stdout('end')", encoding="utf-8"
+            )
+            result = self._run_envy("lua", str(script))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("end", result.stdout)
+        self.assertNotIn("(null)", result.stdout + result.stderr)
+
     def test_script_fetches_a_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / "source.txt"

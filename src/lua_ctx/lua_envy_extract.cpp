@@ -49,9 +49,11 @@ void lua_envy_extract_install(sol::table &envy_table) {
     extract_options opts{ parse_optional_opts(opts_table, "envy.extract") };
 
     std::filesystem::path const archive_path{
-      lua_phase_context_resolve(L, archive_path_str)
+      lua_phase_context_resolve(L, archive_path_str, "envy.extract")
     };
-    std::filesystem::path const dest_dir{ lua_phase_context_resolve(L, dest_dir_str) };
+    std::filesystem::path const dest_dir{
+      lua_phase_context_resolve(L, dest_dir_str, "envy.extract")
+    };
 
     if (!std::filesystem::exists(archive_path)) {
       throw_runtime_error({ "envy.extract: file not found: ", archive_path });
@@ -76,8 +78,12 @@ void lua_envy_extract_install(sol::table &envy_table) {
                                  sol::this_state L) {
     extract_options const opts{ parse_optional_opts(opts_table, "envy.extract_all") };
 
-    std::filesystem::path const src_dir{ lua_phase_context_resolve(L, src_dir_str) };
-    std::filesystem::path const dest_dir{ lua_phase_context_resolve(L, dest_dir_str) };
+    std::filesystem::path const src_dir{
+      lua_phase_context_resolve(L, src_dir_str, "envy.extract_all")
+    };
+    std::filesystem::path const dest_dir{
+      lua_phase_context_resolve(L, dest_dir_str, "envy.extract_all")
+    };
 
     if (!std::filesystem::exists(src_dir)) {
       throw_runtime_error({ "envy.extract_all: source directory not found: ", src_dir });

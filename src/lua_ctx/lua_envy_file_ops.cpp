@@ -39,7 +39,7 @@ void envy_write(sol::this_state L,
 
 // envy.mkdir(path) - create_directories; an existing directory is not an error
 void envy_mkdir(sol::this_state L, std::string_view path) {
-  std::filesystem::path const p{ lua_phase_context_resolve(L, path) };
+  std::filesystem::path const p{ lua_phase_context_resolve(L, path, "envy.mkdir") };
   std::error_code create_ec;
   std::filesystem::create_directories(p, create_ec);
   std::error_code stat_ec;
@@ -55,8 +55,10 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
   // envy.copy(src, dst) - Copy file or directory (relative paths anchored to stage_dir)
   envy_table["copy"] =
       [](std::string const &src_str, std::string const &dst_str, sol::this_state L) {
-        std::filesystem::path const src{ lua_phase_context_resolve(L, src_str) };
-        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str) };
+        std::filesystem::path const src{
+          lua_phase_context_resolve(L, src_str, "envy.copy")
+        };
+        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.copy") };
 
         if (!std::filesystem::exists(src)) {
           throw_runtime_error({ "envy.copy: source not found: ", src });
@@ -88,8 +90,10 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
   // envy.move(src, dst) - Move/rename file or directory
   envy_table["move"] =
       [](std::string const &src_str, std::string const &dst_str, sol::this_state L) {
-        std::filesystem::path const src{ lua_phase_context_resolve(L, src_str) };
-        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str) };
+        std::filesystem::path const src{
+          lua_phase_context_resolve(L, src_str, "envy.move")
+        };
+        std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.move") };
 
         if (!std::filesystem::exists(src)) {
           throw_runtime_error({ "envy.move: source not found: ", src });
@@ -109,7 +113,9 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
 
   // envy.remove(path) - Delete file or directory recursively
   envy_table["remove"] = [](std::string const &path_str, sol::this_state L) {
-    std::filesystem::path const path{ lua_phase_context_resolve(L, path_str) };
+    std::filesystem::path const path{
+      lua_phase_context_resolve(L, path_str, "envy.remove")
+    };
     // A spec still learns when a tree it asked to delete is still there.
     if (auto const ec{ tree_remove_insisting(path) }) {
       throw std::filesystem::filesystem_error("envy.remove", path, ec);
@@ -118,17 +124,19 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
 
   // envy.exists(path) - Check if path exists
   envy_table["exists"] = [](std::string const &path_str, sol::this_state L) -> bool {
-    return std::filesystem::exists(lua_phase_context_resolve(L, path_str));
+    return std::filesystem::exists(lua_phase_context_resolve(L, path_str, "envy.exists"));
   };
 
   // envy.is_file(path) - Check if path is regular file
   envy_table["is_file"] = [](std::string const &path_str, sol::this_state L) -> bool {
-    return std::filesystem::is_regular_file(lua_phase_context_resolve(L, path_str));
+    return std::filesystem::is_regular_file(
+        lua_phase_context_resolve(L, path_str, "envy.is_file"));
   };
 
   // envy.is_dir(path) - Check if path is directory
   envy_table["is_dir"] = [](std::string const &path_str, sol::this_state L) -> bool {
-    return std::filesystem::is_directory(lua_phase_context_resolve(L, path_str));
+    return std::filesystem::is_directory(
+        lua_phase_context_resolve(L, path_str, "envy.is_dir"));
   };
 
   envy_table.set_function("write", envy_write);  // set_function keeps pcall's trampoline
