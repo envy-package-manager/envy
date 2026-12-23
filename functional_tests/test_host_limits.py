@@ -71,6 +71,25 @@ class TestHostLimits(EnvyTestCase):
         self.assertIn(str(locked / "f"), run.stderr)
         self.assertIn("Permission denied", run.stderr)
 
+    def test_a_script_beside_an_extraction_keeps_the_callers_umask(self):
+        """libarchive asks for the umask by setting it to 0 and back, process-wide."""
+        specs = {f"x{i}": f'FETCH = "{self.archive(1500)}"' for i in range(6)}
+        for i in range(4):
+            specs[f"s{i}"] = (
+                "FETCH = function() end\n"
+                "INSTALL = function(install_dir)\n"
+                "  for _ = 1, 40 do\n"
+                '    envy.run("umask >> \\"$D/mask\\"", { env = { D = install_dir } })\n'
+                "  end\n"
+                "end"
+            )
+        run = self.install_all(specs, "umask 022")
+        self.assertEqual(0, run.returncode, run.stderr[-2000:])
+        masks = [line for i in range(4) for entry in self.pkg_entries(f"local.s{i}@v1")
+                 for line in (entry / "pkg" / "mask").read_text().split()]
+        self.assertEqual(160, len(masks))
+        self.assertEqual({"0022"}, set(masks))
+
 
 if __name__ == "__main__":
     unittest.main()

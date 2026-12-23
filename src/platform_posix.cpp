@@ -38,6 +38,20 @@
 
 extern "C" char **environ;
 
+namespace {
+
+mode_t const s_umask{ [] {  // reading it sets it, for every thread: done before there are any
+  mode_t const inherited{ ::umask(0) };
+  ::umask(inherited);
+  return inherited;
+}() };
+
+}  // namespace
+
+// libarchive's umask(2) (cmake/deps/LibArchive.cmake), which it calls for every entry: a
+// script another thread forked meanwhile ran, and made files, with mask 0.
+extern "C" mode_t envy_umask(mode_t) { return s_umask; }
+
 namespace envy::platform {
 
 struct file_lock::impl {

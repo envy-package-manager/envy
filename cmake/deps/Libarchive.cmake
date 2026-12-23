@@ -73,6 +73,17 @@ unset(_libarchive_archive_norm)
 unset(_libarchive_cmake)
 unset(_libarchive_sources)
 
+# umask(2) reports a mask only by setting one, for every thread at once; envy_umask
+# (src/platform_posix.cpp) answers without.
+if(NOT WIN32)
+    foreach(_target archive libarchive archive_static)
+        if(TARGET ${_target})
+            target_compile_definitions(${_target} PRIVATE umask=envy_umask)
+        endif()
+    endforeach()
+    unset(_target)
+endif()
+
 if(TARGET archive)
     add_library(libarchive::libarchive ALIAS archive)
     target_include_directories(archive INTERFACE
