@@ -1,12 +1,8 @@
 #include "cmd_use.h"
 
 #include "envy_release.h"
-#include "fetch.h"
 #include "manifest.h"
-#include "platform.h"
-#include "sha256.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include "cli_parse.h"
@@ -16,7 +12,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace envy {
@@ -58,35 +53,6 @@ splice insert_sums_line(std::string_view content,
 // edits a reader most needs to see unambiguously.
 std::string quoted_or_none(std::optional<std::string> const &value) {
   return value ? "\"" + *value + "\"" : "(none)";
-}
-
-// The release's SHA256SUMS, hashed -- the value '@envy sha256sums' carries. Must describe
-// the published file byte-for-byte, so fetching it doubles as proof the release exists.
-std::string fetch_sums_hex(std::string const &mirror, std::string const &version) {
-  auto const url{ envy_release_sums_url(mirror, version) };
-  auto const tmp{ platform::create_unique_temp_dir("envy-use-sums") };
-  scoped_path_cleanup const cleanup{ tmp };
-  auto const dest{ tmp / std::string{ kEnvyReleaseSumsFile } };
-
-  std::vector<std::string> const labels{ std::string{ kEnvyReleaseSumsFile } };
-  auto const results{
-    tui_actions::fetch_tracked({ fetch_request_from_url(url, dest) }, "use", labels)
-  };
-  if (results.empty()) {
-    throw_runtime_error({ "use: failed to download ", url, ": unknown error" });
-  }
-  if (auto const *err{ std::get_if<std::string>(&results[0]) }) {
-    throw_runtime_error({ "use: failed to download ",
-                          url,
-                          ": ",
-                          *err,
-                          "\n       envy ",
-                          version,
-                          " may not be published on that mirror." });
-  }
-
-  auto const hash{ sha256(dest) };
-  return util_bytes_to_hex(hash.data(), hash.size());
 }
 
 }  // namespace
@@ -213,7 +179,7 @@ void cmd_use::execute() {
   // bootstrap.
   auto const sums_hex{ [this, &mirror, pin]() -> std::optional<std::string> {
     if (cfg_.force) { return std::nullopt; }
-    auto hex{ fetch_sums_hex(mirror, cfg_.version) };
+    auto hex{ envy_release_fetch_sums_hex(mirror, cfg_.version, "use") };
     return pin ? std::optional{ std::move(hex) } : std::nullopt;
   }() };
 

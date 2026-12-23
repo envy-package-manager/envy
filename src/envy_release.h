@@ -121,6 +121,13 @@ std::string envy_release_load_sums(std::filesystem::path const &sums_file,
                                    std::optional<std::string> const &pinned_hex,
                                    std::string_view op);
 
+// Download the release's SHA256SUMS and return its own sha256: what `@envy sha256sums`
+// carries, and proof the release exists. Throws std::runtime_error, prefixed `op`, on a
+// failed download or a file that lists no envy archive, as a login page served for one.
+std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
+                                        std::string_view version,
+                                        std::string const &op);
+
 // Verify one downloaded artifact against already-loaded sums text. Throws
 // std::runtime_error prefixed with op, naming the artifact and both hashes, if the entry
 // is missing or the bytes disagree.

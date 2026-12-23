@@ -258,6 +258,16 @@ class TestEnvyInit(EnvyTestCase):
         # No stray blank line where the directive would have gone.
         self.assertNotIn("\n\n\n", manifest)
 
+    def test_init_pin_sums_refuses_a_page_that_is_no_sums_file(self) -> None:
+        """What a captive portal answers must not become the pin."""
+        mirror, _ = self._stage_sums_mirror(b"<html>please log in</html>")
+
+        result = self._run_init(mirror=mirror, pin_sums=True)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("SHA256SUMS", result.stderr)
+        self.assertFalse((self._project_dir / "envy.lua").exists())
+
     def test_init_pin_sums_writes_nothing_when_the_fetch_fails(self) -> None:
         """Fail before creating files: a half-initialized unattested project is worse.
 

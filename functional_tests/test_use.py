@@ -14,7 +14,7 @@ from . import test_config
 from .env import EnvyTestCase
 
 _STALE_PIN = "0" * 64
-_SUMS_BODY = b"deadbeef  envy-darwin-arm64.tar.gz\n"
+_SUMS_BODY = b"%s  envy-darwin-arm64.tar.gz\n" % (b"deadbeef" * 8)
 _FRESH_PIN = hashlib.sha256(_SUMS_BODY).hexdigest()
 
 _UNREACHABLE = "http://127.0.0.1:1/never-contacted"  # --force is only proven if a fetch can't
@@ -199,6 +199,21 @@ class UseTests(EnvyTestCase):
         self.assertNotEqual(0, run.returncode)
         self.assertEqual(before, path.read_bytes())
         self.assertIn("9.9.9", run.stderr)
+
+    def test_a_page_in_place_of_the_sums_changes_nothing(self):
+        """A captive portal answers any URL with 200: no release was found, and a pin of
+        the login page would refuse every later bootstrap."""
+        (self.mirror / "v0.1.6" / "SHA256SUMS").write_text("<html>please log in</html>")
+        path = self.manifest('-- @envy version "0.1.5"\n')
+        before = path.read_bytes()
+
+        for extra in ((), ("--pin-sums",)):
+            with self.subTest(extra=extra):
+                run = self.use(path, "--mirror", self.mirror_url, *extra)
+
+                self.assertNotEqual(0, run.returncode)
+                self.assertEqual(before, path.read_bytes())
+                self.assertIn(f"{self.mirror_url}/v0.1.6/SHA256SUMS", run.stderr)
 
     def test_missing_version_directive_is_fatal(self):
         path = self.manifest('-- @envy bin "tools"\n')

@@ -4,15 +4,12 @@
 #include "cache.h"
 #include "embedded_init_resources.h"  // Generated from cmake/EmbedResource.cmake
 #include "envy_release.h"
-#include "fetch.h"
 #include "luarc.h"
 #include "manifest.h"
 #include "platform.h"
 #include "reexec.h"
 #include "self_deploy.h"
-#include "sha256.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include "cli_parse.h"
@@ -65,37 +62,6 @@ void replace_all(std::string &s, std::string_view from, std::string_view to) {
     s.replace(pos, from.length(), to);
     pos += to.length();
   }
-}
-
-// Download this release's SHA256SUMS and return its own sha256, the value that
-// `@envy sha256sums` pins. Fetched rather than computed locally: the pin has to describe
-// the published file byte-for-byte, and this binary has no copy of it.
-std::string fetch_sums_pin(std::optional<std::string> const &mirror) {
-  auto const url{ envy_release_sums_url(
-      envy_release_mirror(std::getenv("ENVY_MIRROR"), mirror),
-      ENVY_VERSION_STR) };
-
-  auto const tmp{ platform::create_unique_temp_dir("envy-init-sums") };
-  scoped_path_cleanup const cleanup{ tmp };
-  auto const dest{ tmp / std::string{ kEnvyReleaseSumsFile } };
-
-  tui::info("Fetching %s for %s",
-            std::string{ kEnvyReleaseSumsFile }.c_str(),
-            url.c_str());
-  std::vector<std::string> const labels{ std::string{ kEnvyReleaseSumsFile } };
-  auto const results{
-    tui_actions::fetch_tracked({ fetch_request_from_url(url, dest) }, "init", labels)
-  };
-  if (results.empty()) {
-    throw_runtime_error(
-        { "init: --pin-sums: failed to download ", url, ": unknown error" });
-  }
-  if (auto const *err{ std::get_if<std::string>(&results[0]) }) {
-    throw_runtime_error({ "init: --pin-sums: failed to download ", url, ": ", *err });
-  }
-
-  auto const hash{ sha256(dest) };
-  return util_bytes_to_hex(hash.data(), hash.size());
 }
 
 std::string stamp_manifest_placeholders(std::string_view content,
@@ -335,7 +301,12 @@ void cmd_init::execute() {
   // unattested. A dev build (0.0.0) has no published release, so this is where that
   // says so.
   std::optional<std::string> sums_pin;
-  if (cfg_.pin_sums) { sums_pin = fetch_sums_pin(cfg_.mirror); }
+  if (cfg_.pin_sums) {
+    sums_pin = envy_release_fetch_sums_hex(
+        envy_release_mirror(std::getenv("ENVY_MIRROR"), cfg_.mirror),
+        ENVY_VERSION_STR,
+        "init");
+  }
 
   auto const root{ resolve_user_wide_cache_root(cli_cache_root_) };
   if (!root) {
