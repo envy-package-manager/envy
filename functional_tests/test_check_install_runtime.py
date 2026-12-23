@@ -56,12 +56,14 @@ class TestCheckInstallRuntime(EnvyTestCase):
         should_fail=False,
         env_vars=None,
         verbose=False,
-        setup=None,
+        setup=("main",),
+        manifest_extra="",
     ):
         """Run a spec with given content and identity, return subprocess result.
 
-        setup=None selects no SETUP pairs; a list of pair names selects those.
-        Either way the spec runs via a generated manifest and `install`.
+        `setup` names the SETUP pairs to run: an unselected pair's body never runs, so
+        nothing in it is tested. A spec without pairs passes None. `manifest_extra` is
+        Lua appended to the generated manifest.
         """
         spec_path = self.specs_dir / f"{spec_name}.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
@@ -72,6 +74,8 @@ class TestCheckInstallRuntime(EnvyTestCase):
             cmd.append("--verbose")
         entry = (identity, spec_path) if setup is None else (identity, spec_path, setup)
         manifest = test_config.write_spec_manifest(self.test_dir, [entry])
+        with open(manifest, "a", encoding="utf-8") as f:
+            f.write(manifest_extra)
         cmd.extend(["install", "--manifest", str(manifest)])
 
         env = os.environ.copy()
@@ -106,15 +110,15 @@ IDENTITY = "local.check_string_success@v1"
 USER_MANAGED = true
 SETUP = {
   main = {
-    CHECK = "echo 'test'",
-    INSTALL = function(pkg_dir, options) end,
+    CHECK = "echo 'check output'",
+    INSTALL = function(pkg_dir, options) error("CHECK should be satisfied") end,
   },
 }
 """
         result = self.run_spec(
             "check_string_silent", spec, "local.check_string_success@v1"
         )
-        self.assertNotIn("python", result.stderr.lower())
+        self.assertNotIn("check output", result.stdout + result.stderr)
 
     def test_check_string_success_silent_with_verbose(self):
         """Pair CHECK string success produces no TUI output even with --verbose."""
@@ -123,15 +127,15 @@ IDENTITY = "local.check_string_success@v1"
 USER_MANAGED = true
 SETUP = {
   main = {
-    CHECK = "echo 'test'",
-    INSTALL = function(pkg_dir, options) end,
+    CHECK = "echo 'check output'",
+    INSTALL = function(pkg_dir, options) error("CHECK should be satisfied") end,
   },
 }
 """
         result = self.run_spec(
             "check_string_silent", spec, "local.check_string_success@v1", verbose=True
         )
-        self.assertNotIn("python", result.stderr.lower())
+        self.assertNotIn("check output", result.stdout + result.stderr)
 
     # ===== envy.run Quiet/Capture Behavior =====
 
@@ -162,9 +166,9 @@ SETUP = {
             spec,
             "local.check_ctx_run_quiet_fail@v1",
             should_fail=True,
-            setup=["main"],
         )
-        self.assertIn("error", result.stderr.lower())
+        self.assertIn("exit code 1\n", result.stderr)
+        self.assertNotIn("Should have thrown", result.stderr)
 
     def test_ctx_run_capture(self):
         """envy.run capture=true returns table with stdout, stderr, exit_code."""
@@ -271,6 +275,11 @@ SETUP = {
 
     # ===== CWD and Shell Configuration =====
 
+    # Verbs written in Python fail in any host's own shell.
+    PYTHON_SHELL = (
+        f'\nDEFAULT_SHELL = {{ inline = {{ "{Path(sys.executable).as_posix()}", "-c" }} }}\n'
+    )
+
     def test_check_cwd_manifest_directory(self):
         """Pair CHECK cwd = manifest directory."""
         spec = um_spec(
@@ -320,7 +329,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     if res2.exit_code ~= 0 then error("Marker file not in stage_dir - cwd was not stage_dir") end
 end
 """
-        self.run_spec("install_cwd_cache", spec, "local.install_cwd_cache@v1")
+        self.run_spec("install_cwd_cache", spec, "local.install_cwd_cache@v1", setup=None)
 
     def test_install_cwd_pair(self):
         """Pair INSTALL cwd = manifest directory."""
@@ -367,6 +376,7 @@ end
             "local.install_cwd_user@v1",
             env_vars={"ENVY_TEST_INSTALL_MARKER": str(marker_file)},
         )
+        self.assertTrue(marker_file.exists(), "the pair's INSTALL ran")
 
     def test_default_shell_in_check(self):
         """Manifest default_shell is respected in pair CHECK string."""
@@ -375,21 +385,34 @@ IDENTITY = "local.check_default_shell@v1"
 USER_MANAGED = true
 SETUP = {
   main = {
-    CHECK = "echo 'shell test'",
-    INSTALL = function(pkg_dir, options) end,
+    CHECK = "import sys; open('check_shell.txt', 'w').write(sys.executable)",
+    INSTALL = function(pkg_dir, options) error("CHECK should be satisfied") end,
   },
 }
 """
-        self.run_spec("check_shell", spec, "local.check_default_shell@v1")
+        self.run_spec(
+            "check_shell",
+            spec,
+            "local.check_default_shell@v1",
+            manifest_extra=self.PYTHON_SHELL,
+        )
+        self.assertTrue((self.test_dir / "check_shell.txt").exists())
 
     def test_default_shell_in_install(self):
         """Manifest default_shell is respected in install string."""
         spec = """
 IDENTITY = "local.install_default_shell@v1"
 function FETCH(tmp_dir, options) end
-INSTALL = "echo 'install shell test' > output.txt"
-"""
-        self.run_spec("install_shell", spec, "local.install_default_shell@v1")
+INSTALL = "import sys; open('%s', 'w').write(sys.executable)"
+""" % (self.test_dir / "install_shell.txt").as_posix()
+        self.run_spec(
+            "install_shell",
+            spec,
+            "local.install_default_shell@v1",
+            setup=None,
+            manifest_extra=self.PYTHON_SHELL,
+        )
+        self.assertTrue((self.test_dir / "install_shell.txt").exists())
 
     def test_pair_install_string_form(self):
         """Pair INSTALL string form runs via shell with cwd = manifest directory."""
@@ -403,9 +426,7 @@ SETUP = {
   },
 }
 """
-        self.run_spec(
-            "pair_install_string", spec, "local.pair_install_string@v1", setup=["main"]
-        )
+        self.run_spec("pair_install_string", spec, "local.pair_install_string@v1")
         marker = self.test_dir / "pair_install_string_marker.txt"
         self.assertTrue(marker.exists(), "string INSTALL should write in project root")
 
@@ -459,7 +480,6 @@ SETUP = {
             spec,
             "local.check_error_not_found@v1",
             should_fail=True,
-            setup=["main"],
         )
         stderr_lower = result.stderr.lower()
         if sys.platform == "win32":
@@ -481,9 +501,9 @@ SETUP = {
             spec,
             "local.check_error_syntax@v1",
             should_fail=True,
-            setup=["main"],
         )
-        self.assertIn("error", result.stderr.lower())
+        self.assertRegex(result.stderr, r"exit code [1-9]")
+        self.assertNotIn("Should have thrown", result.stderr)
 
     # ===== Concurrent Output =====
 
@@ -510,7 +530,7 @@ SETUP = {
     # ===== Empty Output =====
 
     def test_empty_outputs_in_failure(self):
-        """Empty outputs in failure messages are clarified."""
+        """A silent command's failure names its exit code and shows no output."""
         spec = um_spec(
             "local.check_empty_output@v1",
             """
@@ -523,9 +543,10 @@ SETUP = {
             spec,
             "local.check_empty_output@v1",
             should_fail=True,
-            setup=["main"],
         )
-        self.assertIn("error", result.stderr.lower())
+        self.assertIn("exit code 42\n", result.stderr)
+        self.assertNotIn("--- std", result.stderr, "no heading over nothing")
+        self.assertNotIn("Should have thrown", result.stderr)
 
     # ===== Ephemeral Pair Workspace Lifecycle =====
 
@@ -536,15 +557,14 @@ SETUP = {
             """
     local marker = os.getenv("ENVY_TEST_CLEANUP_MARKER")
     if not marker then error("ENVY_TEST_CLEANUP_MARKER not set") end
-    local success, res = pcall(function()
-        return envy.run("test -f '" .. marker .. "'", {quiet = true})
-    end)
-    return success and res.exit_code == 0
+    local f = io.open(marker, "r")
+    if f then f:close() end
+    return f ~= nil
 """,
             """
     local marker = os.getenv("ENVY_TEST_CLEANUP_MARKER")
     if not marker then error("ENVY_TEST_CLEANUP_MARKER not set") end
-    envy.run("touch '" .. marker .. "'")
+    io.open(marker, "w"):close()
 """,
         )
         marker_file = self.test_dir / "cleanup_marker"
@@ -554,6 +574,7 @@ SETUP = {
             "local.user_cleanup@v1",
             env_vars={"ENVY_TEST_CLEANUP_MARKER": str(marker_file)},
         )
+        self.assertTrue(marker_file.exists(), "the pair's INSTALL ran")
         pkg_dir = self.cache_root / "packages" / "local.user_cleanup@v1"
         if pkg_dir.exists():
             pkg_subdirs = list(pkg_dir.glob("*/pkg"))

@@ -156,8 +156,8 @@ class TestTUIRendering(EnvyTestCase):
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.build_function@v1", source = "{self.lua_path(self.specs_dir)}/build_function.lua" }},
-    {{ spec = "local.build_dependency@v1", source = "{self.lua_path(self.specs_dir)}/build_dependency.lua" }},
+    {{ spec = "local.build_function@v1", source = "{self.lua_path(self.specs_dir)}/build_function.lua", setup = {{ "main" }} }},
+    {{ spec = "local.build_dependency@v1", source = "{self.lua_path(self.specs_dir)}/build_dependency.lua", setup = {{ "main" }} }},
 }}
 """
         )
@@ -171,7 +171,7 @@ PACKAGES = {{
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua" }},
+    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua", setup = {{ "main" }} }},
 }}
 """
         )
@@ -190,7 +190,7 @@ PACKAGES = {{
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua" }},
+    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua", setup = {{ "main" }} }},
 }}
 """
         )

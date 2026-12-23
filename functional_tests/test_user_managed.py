@@ -226,8 +226,11 @@ class TestUserManagedPackages(EnvyTestCase):
         """After install completes, the ephemeral pair entry is purged."""
         env = {"ENVY_TEST_MARKER_SIMPLE": str(self.marker_simple)}
 
-        result = self.run_spec("simple", "local.user_managed_simple@v1", env_vars=env)
-        self.assertEqual(result.returncode, 0)
+        result = self.run_spec(
+            "simple", "local.user_managed_simple@v1", env_vars=env, setup=["main"]
+        )
+        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+        self.assertTrue(self.marker_simple.exists(), "the pair's INSTALL ran")
 
         asset_base = self.cache_root / "packages" / "local.user_managed_simple@v1"
         if asset_base.exists():
@@ -311,6 +314,7 @@ end
             "ctx_forbidden",
             "local.user_managed_ctx_isolation_forbidden@v1",
             env_vars={"ENVY_TEST_FORBIDDEN_API": "pkg_dir"},
+            setup=["main"],
         )
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -343,7 +347,9 @@ SETUP = {
         self.write_spec("ctx_allowed", spec_allowed)
 
         result = self.run_spec(
-            "ctx_allowed", "local.user_managed_ctx_isolation_allowed@v1"
+            "ctx_allowed",
+            "local.user_managed_ctx_isolation_allowed@v1",
+            setup=["main"],
         )
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
