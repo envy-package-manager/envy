@@ -41,7 +41,10 @@ void termination_block_signals() {}  // the console's handler has a thread to it
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <memory>
+#include <string>
+#include <system_error>
 
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -69,9 +72,10 @@ namespace {
 
 constexpr pid_t kForking{ -1 };
 constexpr std::size_t kMaxLiveScripts{ 512 };
+constexpr std::size_t kMaxProcesses{ 16384 };  // on the machine; more go unseen
 constexpr int kStepMs{ 10 };
-constexpr int kGraceMs{ 2000 };  // for a host script to clean up after itself
-constexpr int kKilledMs{ 200 };  // for a SIGKILL to land: its target may be mid-write
+constexpr int kGraceMs{ 2000 };   // for a host script to clean up after itself
+constexpr int kKilledMs{ 1000 };  // for a SIGKILL to land: its target may be mid-write
 
 static_assert(std::atomic<pid_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
@@ -104,74 +108,39 @@ long now_ms() {
   for (;;) { ::pause(); }
 }
 
-#if defined(__linux__)
-struct proc_stat {
-  pid_t parent;  // 0: no such process
-  char state;
+// A slot's child, waiting out a fork another thread has under way.
+pid_t settled_child(slot const &s) {
+  for (int i{ 0 }; i < 1000 && s.child.load() == kForking; ++i) { sleep_ms(1); }
+  return s.child.load();
+}
+
+struct process {
+  pid_t pid, parent, group, session;
 };
 
-// What /proc says of `name`, a pid in decimal or something that isn't one.
-proc_stat read_proc_stat(char const *name) {
-  if (*name < '1' || *name > '9') { return {}; }
-  char path[64]{ "/proc/" };
-  std::strncat(path, name, 32);
-  std::strcat(path, "/stat");
-  int const fd{ ::open(path, O_RDONLY | O_CLOEXEC) };
-  if (fd == -1) { return {}; }
-  char stat[512];
-  ssize_t const got{ ::read(fd, stat, sizeof(stat) - 1) };
-  ::close(fd);
-  stat[std::max<ssize_t>(got, 0)] = '\0';
-  char const *const name_end{ std::strrchr(stat, ')') };  // "pid (comm) S ppid ..."
-  if (!name_end || std::strlen(name_end) < 5) { return {}; }
-  pid_t parent{ 0 };
-  for (char const *p{ name_end + 4 }; *p >= '0' && *p <= '9'; ++p) {
-    parent = parent * 10 + (*p - '0');
-  }
-  return { .parent = parent, .state = name_end[2] };
-}
-#endif
-
-// Not a zombie: in a container without an init, an orphan stays one for good.
-bool running(pid_t pid) {
-#if defined(__linux__)
-  char digits[16]{};
-  char *name{ digits + sizeof(digits) - 1 };
-  for (; pid > 0; pid /= 10) { *--name = static_cast<char>('0' + pid % 10); }
-  char const state{ read_proc_stat(name).state };
-  return state != '\0' && state != 'Z' && state != 'X';
-#else
-  return ::kill(pid, 0) == 0 || errno != ESRCH;
-#endif
-}
-
-struct pid_set {
-  static constexpr std::size_t kCapacity{ 4096 };
-  pid_t pids[kCapacity];
+// Every process on the machine at one look, zombies aside: in a container without an init
+// an orphan stays one for good.
+struct process_table {
+  process list[kMaxProcesses];
   std::size_t size;
-
-  bool add(pid_t pid) {
-    if (size == kCapacity || std::find(pids, pids + size, pid) != pids + size) {
-      return false;
-    }
-    pids[size++] = pid;
-    return true;
-  }
-
-  // Every process descended from a member. False once nothing new turns up.
-  bool add_descendants() {
-    std::size_t const before{ size };
 #if defined(__APPLE__)
-    for (std::size_t i{ 0 }; i < size && size < kCapacity; ++i) {  // reaches those it adds
-      pid_t *const found{ pids + size };
-      int const bytes{ ::proc_listpids(
-          PROC_PPID_ONLY,
-          static_cast<std::uint32_t>(pids[i]),
-          found,
-          static_cast<int>((kCapacity - size) * sizeof(pid_t))) };
-      for (int k{ 0 }; k < bytes / static_cast<int>(sizeof(pid_t)); ++k) {
-        if (found[k] > 0) { add(found[k]); }  // compacts over the ones already known
+  pid_t pids[kMaxProcesses];
+#endif
+
+  bool read() {  // false: this system won't say
+    size = 0;
+#if defined(__APPLE__)
+    int const bytes{ ::proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)) };
+    for (int i{ 0 }; i < bytes / static_cast<int>(sizeof(pid_t)); ++i) {
+      proc_bsdshortinfo info;  // nothing, for a zombie
+      if (::proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info)) !=
+          sizeof(info)) {
+        continue;
       }
+      list[size++] = { .pid = pids[i],
+                       .parent = static_cast<pid_t>(info.pbsi_ppid),
+                       .group = static_cast<pid_t>(info.pbsi_pgid),
+                       .session = ::getsid(pids[i]) };
     }
 #elif defined(__linux__)
     // Not opendir, which allocates. The layout is getdents64(2)'s.
@@ -182,60 +151,141 @@ struct pid_set {
       unsigned char type;
       char name[1];
     };
-    for (std::size_t seen{ size + 1 }; seen != size;) {  // until a pass adds none
-      seen = size;
-      int const dir{ ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
-      if (dir == -1) { break; }
-      alignas(entry) char buf[4096];
-      for (long got; (got = ::syscall(SYS_getdents64, dir, buf, sizeof(buf))) > 0;) {
-        for (long at{ 0 }; at < got;) {
-          auto const *const e{ reinterpret_cast<entry const *>(buf + at) };
-          at += e->reclen;
-          pid_t const parent{ read_proc_stat(e->name).parent };
-          if (parent == 0 || std::find(pids, pids + size, parent) == pids + size) {
-            continue;
-          }
-          pid_t pid{ 0 };
-          for (char const *p{ e->name }; *p; ++p) { pid = pid * 10 + (*p - '0'); }
-          add(pid);
-        }
+    int const dir{ ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+    if (dir == -1) { return false; }
+    alignas(entry) char buf[4096];
+    for (long got; (got = ::syscall(SYS_getdents64, dir, buf, sizeof(buf))) > 0;) {
+      for (long at{ 0 }; at < got;) {
+        auto const *const e{ reinterpret_cast<entry const *>(buf + at) };
+        at += e->reclen;
+        if (size < kMaxProcesses && read_stat(e->name, list[size])) { ++size; }
       }
-      ::close(dir);
     }
+    ::close(dir);
 #endif
-    return size != before;
-  }
-
-  void signal(int sig, std::size_t from = 0) const {
-    for (std::size_t i{ from }; i < size; ++i) { ::kill(pids[i], sig); }
-  }
-
-  bool any_running() {  // forgets the dead, whose pids may be reused
-    size = static_cast<std::size_t>(
-        std::remove_if(pids, pids + size, [](pid_t p) { return !running(p); }) - pids);
     return size != 0;
   }
 
-  // Stopped first, so that none forks a child the walk has already missed.
-  void kill_all() {
-    signal(SIGSTOP);
-    for (std::size_t from{ size }; add_descendants(); from = size) {
-      signal(SIGSTOP, from);
-    }
-    signal(SIGKILL);
+  process const *begin() const { return list; }
+  process const *end() const { return list + size; }
+
+ private:
+#if defined(__linux__)
+  // `name` is a pid in decimal, or something else in /proc.
+  static bool read_stat(char const *name, process &out) {
+    if (*name < '1' || *name > '9') { return false; }
+    char path[64]{ "/proc/" };
+    std::strncat(path, name, 32);
+    std::strcat(path, "/stat");
+    int const fd{ ::open(path, O_RDONLY | O_CLOEXEC) };
+    if (fd == -1) { return false; }
+    char stat[512];
+    ssize_t const got{ ::read(fd, stat, sizeof(stat) - 1) };
+    ::close(fd);
+    stat[std::max<ssize_t>(got, 0)] = '\0';
+    char const *at{ std::strrchr(stat, ')') };  // "pid (comm) S ppid pgrp session ..."
+    if (!at || std::strlen(at) < 5 || at[2] == 'Z' || at[2] == 'X') { return false; }
+    auto const number{ [](char const *&p) {
+      pid_t n{ 0 };
+      for (; *p >= '0' && *p <= '9'; ++p) { n = n * 10 + (*p - '0'); }
+      if (*p == ' ') { ++p; }
+      return n;
+    } };
+    at += 4;
+    out.pid = number(name);
+    out.parent = number(at);
+    out.group = number(at);
+    out.session = number(at);
+    return true;
+  }
+#endif
+};
+
+struct pid_set {
+  pid_t pids[4096];
+  std::size_t size;
+
+  bool has(pid_t pid) const { return std::find(pids, pids + size, pid) != pids + size; }
+
+  bool add(pid_t pid) {  // true if it is new; never init, nor kill()'s 0 and -1
+    if (pid <= 1 || size == std::size(pids) || has(pid)) { return false; }
+    pids[size++] = pid;
+    return true;
   }
 };
 
-void signal_session(pid_t leader, int sig) {
-  ::kill(leader, sig);  // forked but not yet leading a group of its own
-  ::killpg(leader, sig);
-}
+// Scripts envy means to end, with all they started. A process is found by descent; once a
+// parent's death has cut that, by the session or group it leads or was put in.
+struct script_tree {
+  pid_set running;
+  pid_set groups;  // and sessions: none is envy's own
 
-// A slot's child, waiting out a fork another thread has under way.
-pid_t settled_child(slot const &s) {
-  for (int i{ 0 }; i < 1000 && s.child.load() == kForking; ++i) { sleep_ms(1); }
-  return std::max(s.child.load(), 0);
-}
+  void add(slot const &s, pid_t child) {
+    running.add(child);
+    if (s.detached.load()) { groups.add(child); }
+  }
+
+  bool find(process_table const &table) {  // true if anything is new
+    pid_t const envy{ ::getpid() }, session{ ::getsid(0) }, group{ ::getpgrp() };
+    bool grew{ false };
+    for (bool again{ true }; again; grew = grew || again) {
+      again = false;
+      for (auto const &p : table) {
+        bool const known{ running.has(p.pid) };
+        if (p.pid == envy || !(known || running.has(p.parent) || groups.has(p.session) ||
+                               groups.has(p.group))) {
+          continue;
+        }
+        bool const added{ !known && running.add(p.pid) };
+        bool const led{ p.session != session ? groups.add(p.session)
+                        : p.group != group   ? groups.add(p.group)
+                                             : false };
+        again = again || added || led;
+      }
+    }
+    running.size = static_cast<std::size_t>(  // the dead go: their ids may be reused
+        std::remove_if(running.pids,
+                       running.pids + running.size,
+                       [&](pid_t pid) {
+                         return std::none_of(table.begin(), table.end(), [&](auto &p) {
+                           return p.pid == pid;
+                         });
+                       }) -
+        running.pids);
+    return grew;
+  }
+
+  bool signal(int sig) const {  // false if it may signal none of them, as with sudo's
+    bool sent{ false };
+    for (std::size_t i{ 0 }; i < running.size; ++i) {
+      sent = ::kill(running.pids[i], sig) == 0 || sent;
+    }
+    return sent;
+  }
+
+  bool signal_all(int sig) const {  // a group too, for what a look has not shown yet
+    for (std::size_t i{ 0 }; i < groups.size; ++i) { ::killpg(groups.pids[i], sig); }
+    return signal(sig);
+  }
+
+  // Kills what is running; false if it could do nothing more. Stopped first: macOS signals
+  // a group one by one, and a shell it has yet to reach starts another command meanwhile.
+  bool kill(process_table &table) {
+    if (running.size == 0 && groups.size == 0) { return false; }
+    bool looked{ false };
+    for (int i{ 0 }; i < 100; ++i) {
+      signal_all(SIGSTOP);
+      sleep_ms(1);
+      looked = table.read();
+      if (!looked || !find(table)) { break; }
+    }
+    return signal_all(SIGKILL) && looked;
+  }
+};
+
+constinit process_table s_table{};  // the handler's own: too big for a signal stack
+constinit script_tree s_phases{};
+constinit script_tree s_hosts{};
 
 // The terminal signals its whole foreground group for Ctrl-C and Ctrl-\, so the scripts
 // that share it have probably heard. `kill -INT <envy>` looks the same from here.
@@ -249,18 +299,10 @@ bool terminal_told_them(int sig) {
 }
 
 void end_scripts(int sig) {
-  static pid_set sessions;  // static: too big for a signal stack, and run once
-  static pid_set hosts;
-
-  for (auto &s : s_slots) {
+  for (auto const &s : s_slots) {
     if (!s.used.load()) { continue; }
     if (pid_t const child{ settled_child(s) }; child > 0) {
-      if (s.detached.load()) {
-        signal_session(child, SIGKILL);
-        sessions.add(child);
-      } else {
-        hosts.add(child);
-      }
+      (s.detached.load() ? s_phases : s_hosts).add(s, child);
     }
     if (s.has_file.load()) { ::unlink(s.file); }
   }
@@ -268,23 +310,20 @@ void end_scripts(int sig) {
   bool told{ false };
   bool const wait_first{ terminal_told_them(sig) };
   long const start{ now_ms() };
-  for (long ms{ 0 }; ms < kGraceMs; ms = now_ms() - start) {
-    while (::waitpid(-1, nullptr, WNOHANG) > 0) {}  // a zombie would look alive
-    hosts.add_descendants();
-    if (!told && (!wait_first || ms >= kGraceMs / 2)) {
-      told = true;
-      hosts.signal(sig);
-      hosts.signal(SIGCONT);  // after Ctrl-Z, nothing else would wake one to hear it
+  for (long ms{ 0 }; ms < kGraceMs + kKilledMs; ms = now_ms() - start) {
+    bool const phases{ ms < kKilledMs && s_phases.kill(s_table) };
+    if (ms < kGraceMs) {
+      if (s_hosts.running.size != 0 && s_table.read()) { s_hosts.find(s_table); }
+      if (!told && (!wait_first || ms >= kGraceMs / 2)) {
+        told = true;
+        s_hosts.signal(sig);
+        s_hosts.signal(SIGCONT);  // after Ctrl-Z, nothing else would wake one to hear it
+      }
     }
-    bool const session_left{ ms < kKilledMs &&
-                             std::any_of(
-                                 sessions.pids,
-                                 sessions.pids + sessions.size,
-                                 [](pid_t p) { return ::killpg(p, 0) == 0; }) };
-    if (!hosts.any_running() && !session_left) { return; }
+    bool const hosts{ ms < kGraceMs ? s_hosts.running.size != 0 : s_hosts.kill(s_table) };
+    if (!phases && !hosts) { return; }
     sleep_ms(kStepMs);
   }
-  hosts.kill_all();
 }
 
 void on_ending_signal(int sig) {
@@ -294,16 +333,20 @@ void on_ending_signal(int sig) {
   ::_exit(128 + sig);
 }
 
-void signal_sessions(int sig) {
-  for (auto &s : s_slots) {
-    if (!s.used.load() || !s.detached.load()) { continue; }
-    if (pid_t const child{ s.child.load() }; child > 0) { signal_session(child, sig); }
-  }
-}
-
 void on_terminal_stop(int sig) {
+  static constinit std::atomic<bool> s_stopping{ false };
+  static constinit process_table s_stop_table{};
+  static constinit script_tree s_stopped{};
   int const saved_errno{ errno };
-  signal_sessions(SIGSTOP);  // the terminal stopped only envy's own group
+  if (s_stopping.exchange(true)) { return; }  // another thread is about to stop envy
+
+  s_stopped.running.size = s_stopped.groups.size = 0;
+  for (auto const &s : s_slots) {  // the terminal stopped only envy's own group
+    if (!s.used.load() || !s.detached.load()) { continue; }
+    if (pid_t const child{ s.child.load() }; child > 0) { s_stopped.add(s, child); }
+  }
+  if (s_stopped.running.size != 0 && s_stop_table.read()) { s_stopped.find(s_stop_table); }
+  s_stopped.signal_all(SIGSTOP);
   tui::pause_from_signal();
 
   struct sigaction dfl{}, ours{};  // raised at its default, so the shell sees a plain stop
@@ -319,7 +362,8 @@ void on_terminal_stop(int sig) {
   ::sigaction(sig, &ours, nullptr);
 
   tui::resume_from_signal();
-  signal_sessions(SIGCONT);
+  s_stopped.signal_all(SIGCONT);
+  s_stopping.store(false);
   errno = saved_errno;
 }
 
@@ -334,6 +378,25 @@ handled_signal s_handled[]{
   // libgit2/libcurl/libssh2 write to broken sockets; the default ends the process.
   { SIGPIPE, false, SIG_IGN, {} },
 };
+
+// For a step the handler has to see whole: it must not run on top of this thread.
+class signals_blocked : unmovable {
+ public:
+  signals_blocked() {
+    sigset_t all;
+    sigfillset(&all);
+    ::pthread_sigmask(SIG_SETMASK, &all, &before_);
+  }
+  ~signals_blocked() { ::pthread_sigmask(SIG_SETMASK, &before_, nullptr); }
+
+ private:
+  sigset_t before_;
+};
+
+// Until `tree` is gone, or SIGKILL has had long enough to show it won't be.
+void end_tree(script_tree &tree, process_table &table) {
+  for (long const end{ now_ms() + kKilledMs }; tree.kill(table) && now_ms() < end;) {}
+}
 
 slot &claim_slot() {
   for (;; sleep_ms(kStepMs)) {
@@ -392,9 +455,7 @@ void live_script::set_file(std::filesystem::path const &file) {
 }
 
 pid_t live_script::fork(bool detached) {
-  sigset_t all, before;
-  sigfillset(&all);
-  ::pthread_sigmask(SIG_SETMASK, &all, &before);  // no handler here until it is recorded
+  signals_blocked const quiet;  // until it is recorded
   slot_.detached.store(detached);
   slot_.child.store(kForking);
   if (s_dying.load()) {
@@ -412,26 +473,21 @@ pid_t live_script::fork(bool detached) {
     if (::getppid() != envy) { ::_exit(127); }  // it died before the line above
 #endif
     if (detached) { ::setsid(); }
-    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return 0;
   }
 
-  int const error{ errno };
   slot_.child.store(std::max(child, 0));
-  ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
-  errno = error;
   return child;
 }
 
 void live_script::kill() {
-  pid_t const child{ slot_.child.load() };
-  if (slot_.detached.load()) {
-    signal_session(child, SIGKILL);
-  } else {
-    auto const tree{ std::make_unique<pid_set>() };
-    tree->add(child);
-    tree->kill_all();
-  }
+  struct look {
+    process_table table;
+    script_tree tree;
+  };
+  auto const all{ std::make_unique<look>() };
+  all->tree.add(slot_, slot_.child.load());
+  end_tree(all->tree, all->table);
 }
 
 int live_script::reap() {
@@ -452,22 +508,19 @@ std::optional<int> live_script::wait(bool block) {
   for (;; sleep_ms(kStepMs)) {
     if (::waitid(P_PID, static_cast<id_t>(child), &info, options) == -1) {
       if (errno == EINTR) { continue; }
-      if (s_dying.load()) { park(); }  // the handler reaped it
       throw_system_error(errno, std::generic_category(), { "waitid failed" });
     }
     if (exited()) { break; }
     if (!block) { return std::nullopt; }
   }
 
-  bool const failed{ info.si_code != CLD_EXITED || info.si_status != 0 };
-  bool const session{ slot_.detached.load() };
-  if (failed && session) { kill(); }  // while the zombie leader still holds the group's id
-  int const status{ reap() };
-  for (long const end{ now_ms() + kKilledMs };
-       failed && session && ::killpg(child, 0) == 0 && now_ms() < end;) {
-    sleep_ms(1);
+  if (s_dying.load()) { park(); }  // the handler killed it: this is no failure to report
+
+  // While the zombie leader still holds the session's id.
+  if (slot_.detached.load() && (info.si_code != CLD_EXITED || info.si_status != 0)) {
+    kill();
   }
-  return status;
+  return reap();
 }
 
 }  // namespace envy

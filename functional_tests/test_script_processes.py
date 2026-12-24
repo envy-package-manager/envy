@@ -8,6 +8,7 @@ the script started with it.
 from __future__ import annotations
 
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -21,6 +22,15 @@ from .env import EnvyTestCase
 
 BASH = "/bin/bash"
 ENDING_SIGNALS = ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM")
+
+# Work one signal to the script's process group does not end: jobs that lead groups of their
+# own, as ninja's and timeout(1)'s do; shells that start their next command as the last one
+# is killed, as make's recipes do; and one that never stops starting them.
+STUBBORN = {
+    "own groups": "set -m; for i in 1 2 3 4; do sleep 60 & done; set +m",
+    "next command": "for i in {1..16}; do (sleep 60 || sleep 60) & done",
+    "forker": "(for i in {1..400}; do sleep 60 & done; wait) &",
+}
 CURSOR_SHOW, CURSOR_HIDE = b"\x1b[?25h", b"\x1b[?25l"
 
 
@@ -87,6 +97,19 @@ class ScriptProcessCase(EnvyTestCase):
         self.addCleanup(self._reap, pids)
         return pids
 
+    def held(self, work: str) -> str:
+        """Script text: `work` started, all of it holding a pipe that assertReleased reads."""
+        pipe = self.work / "pipe"
+        pipe.unlink(missing_ok=True)
+        os.mkfifo(pipe)
+        self.pipe = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.pipe)
+        return f"exec 9>'{pipe}'\n{work}\nsleep 0.1; touch '{self.started}'\n"
+
+    def assertReleased(self):
+        ended = select.select([self.pipe], [], [], 10.0)[0]  # it is never written to
+        self.assertTrue(ended, "something the script started is still running")
+
     @staticmethod
     def _reap(pids: list[int]) -> None:
         for pid in filter(alive, pids):  # only a failing test leaves any
@@ -130,6 +153,30 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
 
     def test_a_phase_script(self):
         self.check(self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]"))
+
+    def test_whatever_group_it_is_in_and_however_fast_it_forks(self):
+        for name, work in STUBBORN.items():
+            with self.subTest(work=name):
+                script = self.held(work) + "wait"
+                code, stderr, _ = self.signal_mid_script(
+                    self.manifest(f"INSTALL = [==[{script}]==]"), "SIGINT")
+                self.assertEqual(128 + signal.SIGINT, code, stderr)
+                self.assertReleased()
+
+    def test_what_a_nested_envy_was_running(self):
+        """The inner envy's script leads a session the outer one did not make."""
+        nested = self.make_temp_dir("nested")
+        spec = nested / "n.lua"
+        spec.write_text('IDENTITY = "local.n@v1"\nFETCH = function() end\n'
+                        f"INSTALL = [==[{self.held('sleep 60 &')}wait]==]\n")
+        inner = test_config.write_spec_manifest(
+            nested, [test_config.spec_entry("local.n@v1", spec)])
+        manifest = self.manifest(
+            f"INSTALL = [==['{self.envy}' --cache-root '{self.make_temp_dir('cache2')}'"
+            f" install --manifest '{inner}']==]")
+        code, stderr, _ = self.signal_mid_script(manifest, "SIGTERM")
+        self.assertEqual(128 + signal.SIGTERM, code, stderr)
+        self.assertReleased()
 
     def test_an_interactive_script(self):
         self.check(self.manifest(
@@ -217,6 +264,16 @@ class TestAFailedScript(ScriptProcessCase):
                 pids = self.recorded()
                 self.assertEqual(1, run.returncode, run.stderr)
                 self.assertGone(pids)
+
+    def test_whatever_group_it_is_in_and_however_fast_it_forks(self):
+        for name, work in STUBBORN.items():
+            with self.subTest(work=name):
+                self.started.unlink(missing_ok=True)
+                manifest = self.manifest(f"INSTALL = [==[{self.held(work)}exit 3]==]")
+                run = self.install(manifest, env=self.env())
+                self.assertEqual(1, run.returncode, run.stderr)
+                self.assertTrue(self.started.exists(), run.stderr)
+                self.assertReleased()
 
     def test_a_script_that_succeeds_keeps_its_daemon(self):
         """docs/lua_api.md: backgrounding from a script that succeeds is allowed."""

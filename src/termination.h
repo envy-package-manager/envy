@@ -11,9 +11,8 @@
 
 namespace envy {
 
-// End envy on Ctrl-C, SIGTERM, SIGQUIT or SIGHUP (left alone if envy started with it
-// ignored, as under nohup) or a Windows console event: stop every script, delete its temp
-// file, show the cursor, exit 128 + the signal. Ctrl-Z stops the scripts with envy.
+// On an ending signal or console event: end every script and all it started, delete
+// its temp file, show the cursor, exit 128 + the signal.
 void termination_handler_install();
 
 // Put back the signal dispositions envy inherited, ahead of an exec: an ignored SIGPIPE
@@ -31,7 +30,7 @@ class live_script : unmovable {
   struct slot;
 
   live_script();
-  ~live_script();  // kills a child not waited for, deletes the file
+  ~live_script();  // kills a child not waited for and all it started, deletes the file
 
   // The temp file to delete.
   void set_file(std::filesystem::path const &file);
@@ -41,7 +40,7 @@ class live_script : unmovable {
   pid_t fork(bool detached);
 
   // The child's waitpid status, or nullopt while it runs and `block` is false. A detached
-  // child that failed has taken everything it started, bar other sessions, with it.
+  // child that failed has taken everything in its session, whatever the group, with it.
   std::optional<int> wait(bool block);
 
  private:

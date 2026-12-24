@@ -146,10 +146,10 @@ Redirect it to a file to keep it — `cmd >log 2>&1 &` (bash/sh), `start /b cmd 
 (cmd), `Start-Process -RedirectStandardOutput log` (powershell).
 
 **What a script leaves behind:** a phase script that fails takes everything it backgrounded
-with it; one that succeeds leaves it running. When a signal ends envy (Ctrl-C, SIGTERM,
-SIGHUP, SIGQUIT), phase scripts are killed outright; SETUP and `interactive` scripts get the
-signal and 2 s to clean up. `kill -9` of envy runs no cleanup: Linux still kills the shell
-itself, macOS nothing.
+with it, bar what left its session (`setsid`); one that succeeds leaves it running. When a
+signal ends envy (Ctrl-C, SIGTERM, SIGHUP, SIGQUIT), phase scripts and all they started are
+killed outright; SETUP and `interactive` scripts get the signal and 2 s to clean up.
+`kill -9` of envy runs no cleanup: Linux still kills the shell itself, macOS nothing.
 
 **Terminal:** phase scripts have none — reading `/dev/tty` fails instead of waiting. SETUP
 scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interactive`.
