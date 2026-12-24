@@ -117,9 +117,8 @@ std::vector<std::string> project_command_argv(project_command const &c,
 std::vector<std::string> project_command_texts(project_command const &c,
                                                std::vector<std::string> const &fn_argv);
 
-// The entry `query` names -- a name, a partial identity or a whole one -- of those `on`
-// admits; null when only other platforms' match. Throws "<what>: query 'q' not found in
-// manifest", or ambiguous, naming each.
+// The entry `query` names, in part or whole, of those `on` admits; null when only other
+// platforms' match. Throws, prefixed `what`, when nothing matches or several do.
 pkg_cfg const *manifest_match_query(std::vector<pkg_cfg *> const &packages,
                                     std::string const &query,
                                     std::string_view what,

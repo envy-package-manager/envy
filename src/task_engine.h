@@ -19,9 +19,8 @@
 
 namespace envy {
 
-// What a wait on a failed task throws: that task's message and, in `origin`, the key of
-// the task that raised it. A task failing with one inherited its failure; an empty origin
-// says the awaited task was merely cancelled, and cancels whoever waited.
+// What a wait on a failed task throws: its message and, in `origin`, the key of the task
+// that raised it; empty if the awaited task was cancelled, which cancels whoever waited.
 class task_failed_error : public std::runtime_error {
  public:
   task_failed_error(std::string const &message, std::string origin_key)
@@ -86,10 +85,8 @@ class task_engine : unmovable {
     // inherited one is stored verbatim. Must not throw. Null = as thrown.
     std::function<std::string(std::string const &error)> describe_error;
 
-    // Invoked once after the task fails for any reason (on_start, an edge wait, a
-    // step threw, or fail_all cancelled it), on the worker thread -- or on
-    // start_task's caller when no worker could be created. Must not throw. Null =
-    // none.
+    // Invoked once after the task fails or is cancelled, on the worker thread, or on
+    // start_task's caller when none could be created. Must not throw. Null = none.
     std::function<void()> on_failed;
   };
 

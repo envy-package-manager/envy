@@ -256,14 +256,8 @@ void run_vendor_phase(pkg *p, engine &eng) {
       clear_staged();
       if (kind == outcome::REVENDORED) {
         platform::atomic_rename(dest, staged);
-        // The listed delete is the fast path and reports when it did not finish; the
-        // retrying whole-tree remove is the backstop.
-        //
-        // A destination that is itself a symlink goes straight to the backstop. The
-        // listing came from tree_hash, which followed the link, so every relpath in it
-        // names something under the *target*: deleting them would empty a directory the
-        // package does not own, where the backstop unlinks the link and leaves the
-        // target whole. A file, or an empty directory, listed nothing.
+        // The listed delete is the fast path, clear_staged the backstop -- and alone for a
+        // symlink, whose listing names files of a target the package does not own.
         std::error_code link_ec;
         if (present.empty() || fs::is_symlink(staged, link_ec) ||
             !tree_remove_listed(staged, present, budget.threads())) {

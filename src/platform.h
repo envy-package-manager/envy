@@ -246,9 +246,8 @@ std::vector<std::string> get_environment();
 
 int get_process_id();
 
-// Lift this process's open-file limit towards the host's: every package under way holds a
-// few files, and macOS starts a process at 256. The other puts the caller's back, right
-// before an exec (it allocates nothing, so safe after fork). POSIX only.
+// Lift the open-file limit towards the host's (macOS starts a process at 256); put the
+// caller's back right before an exec (allocates nothing: safe after fork). POSIX only.
 void raise_open_file_limit();
 void restore_open_file_limit() noexcept;
 

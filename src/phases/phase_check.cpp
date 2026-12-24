@@ -29,9 +29,8 @@ constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
   { "INSTALL", pkg_phase::pkg_install },
 };
 
-// Waits for what a miss may need that builds other packages: the depot index, then the
-// shell its verbs run in. Before the entry's lock: another envy may hold those packages'
-// locks while it waits for this one.
+// Waits for what a miss may need that builds other packages: the depot index, a verb's
+// shell. Before the entry's lock: another envy may hold theirs while waiting for this one.
 void await_other_builds(pkg *p,
                         engine &eng,
                         std::string const &platform,

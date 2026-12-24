@@ -980,9 +980,8 @@ void engine::run_depot_step() {
     auto const result{ manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths) };
 
     if (auto const *text{ std::get_if<std::string>(&result) }) {
-      // A newline-free string naming an existing file, from the tmp_dir FETCH ran in,
-      // is a path to depot manifest text; anything else is the text itself. FETCH
-      // output is author-trusted, so SHA256 is not required (local paths importable).
+      // A file's name, from the tmp_dir FETCH ran in, is a path to depot manifest text;
+      // anything else is the text. The author is trusted, so no SHA256 is required.
       std::string content{ *text };
       if (fs::path const file{ depot_tmp / *text };
           text->find('\n') == std::string::npos && fs::is_regular_file(file, ec)) {

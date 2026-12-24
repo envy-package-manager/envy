@@ -37,10 +37,8 @@ class cmd_install : public cmd {
   std::optional<std::filesystem::path> cli_cache_root_;
 };
 
-// A manifest's install lock: one envy at a time installs or vendors its packages. Held for
-// the scope and named to the children started meanwhile (ENVY_INSTALLING). Any other
-// holder is waited for, except one above this call -- a SETUP pair's command is its child,
-// so that wait would never end: then this is empty, or throws if `required`.
+// Holds `m`'s install lock, naming it to children (ENVY_INSTALLING). Empty, or throws if
+// `required`, when a caller of this envy holds it, since that wait would never end.
 class install_lock_scope : unmovable {
  public:
   install_lock_scope(char const *cmd, cache &c, manifest const &m, bool required);

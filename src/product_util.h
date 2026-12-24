@@ -68,9 +68,8 @@ std::vector<product_placeholder> product_util_placeholders(std::string_view text
 // Whether `p` declares `name` for this host: the entry's platforms and `p`'s admit it.
 bool product_util_offers(pkg *p, std::string const &name);
 
-// The package in `root`'s dependency closure, `root` included, that offers `name` here --
-// or, with `any_platform`, declares it at all; null if none. The product registry admits
-// one provider per name and platform, so at most one offers it.
+// The one package in `root`'s dependency closure, `root` included, that offers `name` here
+// or, with `any_platform`, declares it at all; null if none.
 pkg *product_util_closure_provider(pkg *root,
                                    std::string const &name,
                                    bool any_platform = false);

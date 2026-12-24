@@ -65,9 +65,8 @@ class unresolved_reference_error : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-// Every failure of a run, each once. what() joins them all; `unsaid` is what the CLI has
-// left to print, an error apiece: the engine logs a failure when it happens if siblings
-// are still running, leaving a closing line naming who failed and who was skipped.
+// Every failure of a run, each once. what() joins them all; `unsaid` is what the CLI still
+// has to print, since a failure with siblings still running is logged as it happens.
 class run_failures : public std::runtime_error {
  public:
   explicit run_failures(std::vector<std::string> messages)
@@ -388,9 +387,8 @@ struct foreign_platform {
 };
 std::vector<foreign_platform> engine_foreign_platforms(manifest const &m);
 
-// Calls `visit` with each one's graph, resolved in a throwaway engine: what the project
-// provides there, as far as this host can tell. Installs nothing but what a spec fetch
-// needs. False if a spec would not load, so that products may be missing; never throws.
+// Calls `visit` with each one's graph, as far as this host can tell; installs only what a
+// spec fetch needs. False if a spec would not load, so products may be missing; no throw.
 bool engine_visit_foreign(cache &c,
                           manifest const &m,
                           std::vector<foreign_platform> const &platforms,

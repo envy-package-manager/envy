@@ -149,9 +149,8 @@ void shell_init();
 
 shell_env_t shell_getenv();
 
-// Returns when the shell exits. On POSIX a DETACHED script that fails, and any script when
-// a line callback throws, takes everything it started with it; one that succeeds may leave
-// processes behind.
+// Returns when the shell exits. On POSIX a DETACHED script that fails, or any whose line
+// callback throws, takes all it started with it; one that succeeds may leave processes.
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg);
 
 // `name` searched along `path_list` (PATHEXT applied on Windows), relative entries under

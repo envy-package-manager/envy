@@ -6,9 +6,8 @@
 
 namespace envy {
 
-// worker(0) .. worker(n - 1) at once, 0 on the calling thread; waits for all of them, then
-// rethrows the first exception. Where the host refuses a thread, those it has carry on, so
-// any one worker must be able to finish the job: give them a queue to share, not a share.
+// worker(0) .. worker(n - 1) at once, 0 on this thread; rethrows the first exception after
+// all return. The host may refuse threads, so give workers a queue to share, not a share.
 void parallel_workers(unsigned n, function_ref<void(unsigned)> worker);
 
 // fn(i) for each i < count, at most `workers` at a time. After one throws, no more start.
