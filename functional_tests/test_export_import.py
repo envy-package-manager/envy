@@ -1431,10 +1431,10 @@ class TestFetchOnlyExport(EnvyTestCase):
             '  envy.write(fetch_dir .. "f", "patched")\n'
             '  envy.copy(fetch_dir .. "f", stage_dir .. "f") end\n',
             "INSTALL moved all of it": "INSTALL = function(install_dir, _, fetch_dir)\n"
-            '  envy.move(fetch_dir, install_dir .. "src") end\n',
+            '  envy.move(fetch_dir:sub(1, -2), install_dir .. "src") end\n',
             "INSTALL deleted it": "INSTALL = function(install_dir, _, fetch_dir)\n"
             '  envy.copy(fetch_dir .. "f", install_dir .. "f")\n'
-            "  envy.remove(fetch_dir) end\n",
+            "  envy.remove(fetch_dir:sub(1, -2)) end\n",
         }
         for what, verb in used_up.items():
             with self.subTest(what):
