@@ -269,7 +269,7 @@ pkg_cfg::bundle_source bundle::parse_source(std::string identity,
   // As a spec's pinned path: fetched into the cache and verified, keyed on the digest.
   return { .bundle_identity = std::move(identity),
            .fetch_source =
-               pkg_cfg::remote_source{ .url = "file://" + local.file_path.string(),
+               pkg_cfg::remote_source{ .url = uri_from_path(local.file_path.string()),
                                        .sha256 = std::move(*sha256) } };
 }
 

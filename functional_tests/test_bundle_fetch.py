@@ -996,6 +996,18 @@ class TestLocalBundleSha256(EnvyTestCase):
                         if code:
                             self.assertIn("SHA256 mismatch", run.stderr)
 
+    def test_a_percent_in_the_projects_path_is_only_a_percent(self):
+        """Jenkins names the workspace of branch feat/foo `feat%2Ffoo`."""
+        project = self.work / "feat%2Ffoo"
+        project.mkdir()
+        shutil.copy(self.archive, project)
+        for spelling in ("b.tar.gz", self.lua_path(project / "b.tar.gz")):
+            with self.subTest(spelling=spelling):
+                body = self.manifests(spelling, self.good)[0]
+                run = self.install(self.write_manifest(body, project))
+                self.assertEqual(0, run.returncode, run.stderr)
+                test_config.rmtree(self.cache_root / "specs")  # keyed on the digest alone
+
     def test_a_directory_cannot_be_pinned(self):
         for i, body in enumerate(self.manifests(self.lua_path(self.directory), self.good)):
             with self.subTest(form=i):
