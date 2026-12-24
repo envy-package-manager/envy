@@ -76,7 +76,9 @@ Finally `validate_product_fallbacks`, `validate_product_commands` and
 
 Another platform's graph (`engine_visit_foreign`, for its products' scripts) is a guess: its
 specs load as this host's. It leaves out `DEFAULT_SHELL`'s `DEPENDS`, skips the validators,
-and fails nothing: a spec that will not load is a warning.
+and fails nothing: a spec that will not load is a warning. It fetches under
+`fetch_once_scope`: a server is asked once for all such graphs, with 5s to connect and 10s
+of silence, so one that only other platforms need cannot hold up this host.
 
 `run_full` adds the rest: extend every task to completion, join, then throw
 `run_failures` with *all* failures, deduplicated and sorted (a dependent stores its

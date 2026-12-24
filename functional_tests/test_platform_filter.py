@@ -12,6 +12,7 @@ import platform as py_platform
 import sys
 import tarfile
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import List, Optional
 
@@ -1072,6 +1073,42 @@ class TestPerPlatformEntries(PlatformFilterBase):
         r = self.ok(self.manifest(self.entry("lib"), w), "install")
         self.assertIn(FOREIGN, r.stderr)  # what could not be stamped is said
         self.assertLessEqual({n for n in want if n.startswith("wt")}, set(self.scripts()))
+
+    def test_another_platforms_server_is_asked_once(self):
+        """This host's zz is local. The other platforms' fallback comes from a server that,
+        while it is down, may not keep commands here waiting."""
+        self.cached("zz")
+        spec = (self.test_dir / "zz.lua").read_bytes() + b'\nPRODUCTS = { zt = "payload" }\n'
+        asked, status = [], 503
+
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 -- http.server's name
+                asked.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(spec)))
+                self.end_headers()
+                self.wfile.write(spec)
+
+            def log_message(self, *_args):
+                return
+
+        url = self.serve_handler(Server) + "/zz.lua"
+        self.cached("app", 'DEPENDENCIES = { { spec = "local.zz@v1", weak = {'
+                           f' spec = "local.zz@v1", source = "{url}" }} }} }}')
+        self.cached("w")
+        m = self.manifest(self.entry("app"), self.entry("zz", platforms=HOST),
+                          self.entry("w", platforms=FOREIGN))  # two graphs without a zz
+        env = {**test_config.get_test_env(),
+               "ENVY_FETCH_ATTEMPTS": "3", "ENVY_FETCH_RETRY_BASE_MS": "1"}
+        for cmd in (["install"], ["install", "--sync-only"], ["product"]):
+            asked.clear()
+            run = self.run_envy(*cmd, "--manifest", m, env=env)
+            self.assertEqual(0, run.returncode, run.stderr)
+            self.assertIn("may be incomplete here", run.stderr)
+            self.assertEqual(["/zz.lua"], asked, cmd)
+        status = 200
+        self.assertEqual(0, self.run_envy("install", "--manifest", m, env=env).returncode)
+        self.assertIn("zt", self.scripts())
 
     def test_another_platforms_graph_leaves_out_this_hosts_bootstrap(self):
         """DEFAULT_SHELL and PACKAGE_DEPOTS are evaluated here, for this host's tools."""

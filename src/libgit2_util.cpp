@@ -99,23 +99,8 @@ void init() {
   auto const start{ std::chrono::steady_clock::now() };
   if (git_libgit2_init() < 0) { throw_runtime_error({ "Failed to initialize libgit2" }); }
 
-  // libgit2 waits on a silent server forever by default. Bound it as curl and WinINet are:
-  // a connect, and any stretch with no bytes moving. ENVY_GIT_TIMEOUT_MS is for tests.
-  // Windows https (WinHTTP) takes them only through libgit2_https_transport_patch.
-  int const timeout_ms{ [] {
-    char const *val{ std::getenv("ENVY_GIT_TIMEOUT_MS") };
-    char *end{ nullptr };
-    long const parsed{ val && *val ? std::strtol(val, &end, 10) : 0 };
-    return (end && *end == '\0' && parsed > 0 && parsed <= 3600000)
-               ? static_cast<int>(parsed)
-               : 60000;
-  }() };
-  if (git_libgit2_opts(GIT_OPT_SET_SERVER_CONNECT_TIMEOUT, std::min(timeout_ms, 30000)) ||
-      git_libgit2_opts(GIT_OPT_SET_SERVER_TIMEOUT, timeout_ms)) {
-    git_libgit2_shutdown();
-    throw_runtime_error({ "Failed to set libgit2 network timeouts" });
-  }
   g_initialized = true;
+  libgit2_set_timeouts();
   ENVY_TRACE(libgit2_init,
              "",
              .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -126,6 +111,24 @@ void init() {
 }  // namespace
 
 void libgit2_ensure() { std::call_once(g_init_once, init); }
+
+// Windows https (WinHTTP) takes them only through libgit2_https_transport_patch.
+void libgit2_set_timeouts() {
+  if (!g_initialized) { return; }
+  auto const [connect, silence]{ fetch_current_patience() };
+  int const connect_ms{ static_cast<int>(std::chrono::milliseconds{ connect }.count()) };
+  int const timeout_ms{ [&] {
+    char const *val{ std::getenv("ENVY_GIT_TIMEOUT_MS") };  // for tests
+    char *end{ nullptr };
+    long const parsed{ val && *val ? std::strtol(val, &end, 10) : 0 };
+    return (end && *end == '\0' && parsed > 0 && parsed <= 3600000)
+               ? static_cast<int>(parsed)
+               : static_cast<int>(std::chrono::milliseconds{ silence }.count());
+  }() };
+  // Never refused: they only store a number that is not negative.
+  git_libgit2_opts(GIT_OPT_SET_SERVER_CONNECT_TIMEOUT, std::min(timeout_ms, connect_ms));
+  git_libgit2_opts(GIT_OPT_SET_SERVER_TIMEOUT, timeout_ms);
+}
 
 libgit2_scope::~libgit2_scope() {
   if (g_initialized) { git_libgit2_shutdown(); }

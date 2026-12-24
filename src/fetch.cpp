@@ -4,6 +4,7 @@
 #include "fetch_error.h"
 #include "fetch_git.h"
 #include "fetch_http.h"
+#include "libgit2_util.h"
 #include "parallel.h"
 #include "platform.h"
 #include "trace.h"
@@ -12,6 +13,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -265,6 +268,11 @@ retry_policy const &fetch_retry_policy() {
   return policy;
 }
 
+// A fetch_once_scope is open, and what each source it found down died of.
+std::atomic_bool g_once{ false };
+std::mutex g_once_mutex;
+std::vector<std::pair<std::string, fetch_error>> g_once_failed;  // guarded by g_once_mutex
+
 // fetch() runs a thread per request, so an unjittered wait marches a batch that all
 // failed against one bad mirror straight back onto it in lockstep.
 std::chrono::milliseconds jittered(std::chrono::milliseconds value, double lo, double hi) {
@@ -442,6 +450,23 @@ void fetch_await_release(std::filesystem::path const &path,
   }
 }
 
+fetch_patience fetch_current_patience() {
+  using std::chrono::seconds;
+  return g_once ? fetch_patience{ .connect = seconds{ 5 }, .silence = seconds{ 10 } }
+                : fetch_patience{ .connect = seconds{ 30 }, .silence = seconds{ 60 } };
+}
+
+fetch_once_scope::fetch_once_scope() {
+  g_once = true;
+  libgit2_set_timeouts();
+}
+
+fetch_once_scope::~fetch_once_scope() {
+  g_once = false;
+  libgit2_set_timeouts();
+  g_once_failed.clear();
+}
+
 // The single retry seam. Retrying here rather than inside a backend gives http, ftp
 // and git one policy; git calls in once per repository, so a tree of submodules never
 // restarts whole. s3 joins only for the statuses aws-c-s3 won't retry itself. Safe
@@ -453,6 +478,13 @@ void fetch_retrying(function_ref<void()> once,
                     std::string const &url) {
   auto const &policy{ fetch_retry_policy() };
 
+  if (g_once) {
+    std::lock_guard const lock(g_once_mutex);
+    for (auto const &[source, error] : g_once_failed) {
+      if (source == url) { throw fetch_error{ error }; }
+    }
+  }
+
   // Anchored on the first failure rather than on entry, so a long transfer that succeeds
   // late is never charged for a budget it did not need.
   std::optional<std::chrono::steady_clock::time_point> first_failure;
@@ -461,7 +493,11 @@ void fetch_retrying(function_ref<void()> once,
     try {
       return once();
     } catch (fetch_error const &e) {
-      if (attempt >= policy.attempts || !fetch_error_retryable(e)) { throw; }
+      if (g_once && fetch_error_retryable(e)) {
+        std::lock_guard const lock(g_once_mutex);
+        g_once_failed.emplace_back(url, e);
+      }
+      if (g_once || attempt >= policy.attempts || !fetch_error_retryable(e)) { throw; }
 
       auto const now{ std::chrono::steady_clock::now() };
       if (!first_failure) { first_failure = now; }

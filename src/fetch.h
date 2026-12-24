@@ -160,6 +160,21 @@ using fetch_result_t = std::variant<fetch_result, std::string>;  // string on er
 std::vector<fetch_result_t> fetch(std::vector<fetch_request> const &requests,
                                   std::string trace_spec = {});
 
+// How long a server may take to connect, and then to go on saying nothing.
+struct fetch_patience {
+  std::chrono::seconds connect;
+  std::chrono::seconds silence;
+};
+fetch_patience fetch_current_patience();
+
+// While one lives, fetches are for what the command can do without: each source is asked
+// once, and briefly. Process-wide, so open it only while nothing else fetches.
+class fetch_once_scope : unmovable {
+ public:
+  fetch_once_scope();
+  ~fetch_once_scope();
+};
+
 // Run `once` under the transport retry policy every scheme shares, reporting backoff
 // waits through `progress`; rethrows the last fetch_error once retrying stops paying.
 void fetch_retrying(function_ref<void()> once,

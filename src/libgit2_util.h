@@ -10,6 +10,10 @@ namespace envy {
 // Lazy, so commands without git skip libgit2's global setup.
 void libgit2_ensure();
 
+// Bounds a connect, and any stretch with no bytes moving, by fetch_current_patience();
+// libgit2 waits forever by default. Its settings are global: only while no git fetch runs.
+void libgit2_set_timeouts();
+
 // Shuts libgit2 down at scope exit, if libgit2_ensure ever initialized it.
 struct libgit2_scope : unmovable {
   libgit2_scope() = default;

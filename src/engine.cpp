@@ -2,6 +2,7 @@
 
 #include "deploy.h"
 #include "envy_release.h"
+#include "fetch.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_error_formatter.h"
 #include "manifest.h"
@@ -1387,6 +1388,7 @@ bool engine_visit_foreign(cache &c,
                           bool ignore_depot,
                           function_ref<void(engine &)> visit) {
   bool complete{ true };
+  fetch_once_scope const once;  // no server this host doesn't need may keep it waiting
   for (auto const &[on, roots] : platforms) {
     std::string const name{ std::string{ on.os } + "-" + std::string{ on.arch } };
     engine eng{ c, &m, on };

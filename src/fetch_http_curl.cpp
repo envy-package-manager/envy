@@ -218,9 +218,10 @@ std::filesystem::path fetch_http_download(std::string_view url,
     setopt(CURLOPT_FOLLOWLOCATION, 1L);
     setopt(CURLOPT_FAILONERROR, 1L);
     setopt(CURLOPT_NOSIGNAL, 1L);
-    setopt(CURLOPT_CONNECTTIMEOUT, 30L);
+    auto const patience{ fetch_current_patience() };
+    setopt(CURLOPT_CONNECTTIMEOUT, static_cast<long>(patience.connect.count()));
     setopt(CURLOPT_LOW_SPEED_LIMIT, 1L);
-    setopt(CURLOPT_LOW_SPEED_TIME, 60L);
+    setopt(CURLOPT_LOW_SPEED_TIME, static_cast<long>(patience.silence.count()));
     setopt(CURLOPT_USERAGENT, fetch_user_agent().c_str());
     setopt(CURLOPT_WRITEFUNCTION, curl_write_file);
     setopt(CURLOPT_WRITEDATA, &output);
