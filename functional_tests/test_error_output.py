@@ -672,6 +672,43 @@ class TestFailureReports(EnvyTestCase):
         self.assertEqual(1, len(skipped), said())
         self.assertIn("local.a@v1", skipped[0])
 
+    def test_only_what_failed_is_named_as_a_cause(self):
+        """`slow` is stopped because `bad` failed; it is no reason `d` did not run."""
+        specs = {
+            "a": 'DEPENDENCIES = { { spec = "local.bad@v1", needed_by = "fetch" },'
+            ' { spec = "local.d@v1" } }\nPRODUCTS = { x = "x" }',
+            "bad": 'BUILD = "sleep 0.3; exit 3"',
+            "slow": 'BUILD = "sleep 1.2"\nINSTALL = function() end',
+            "d": 'DEPENDENCIES = { { spec = "local.slow@v1" } }',
+        }
+        run = self.run_envy("product", "x", "--manifest", self.write_project(specs))
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertNotIn("local.slow@v1 failed", run.stderr)
+        self.assertIn("failed: local.bad@v1 (BUILD); skipped: local.a@v1", run.stderr)
+
+    def test_a_failed_shell_is_reported_once_however_it_was_asked_for(self):
+        """envy.run carries the shell's failure through Lua, which must not make it the
+        caller's own; one the caller words itself is."""
+        specs = {
+            "sh": f'BUILD = "{_stderr_line("BOOM")}; exit 3"',
+            "text": 'BUILD = "exit 0"\nINSTALL = function() end',
+            "one": 'BUILD = function() envy.run("exit 0") end\nINSTALL = function() end',
+            "two": 'INSTALL = function() envy.run("exit 0") end',
+        }
+        run = self.fail_install(
+            self.write_project(
+                specs,
+                header='DEFAULT_SHELL = { DEPENDS = { "local.sh@v1" }, SHELL = function()\n'
+                '  return { inline = { "sh", "-c" } }\nend }',
+            )
+        )
+        self.assertEqual(1, run.stderr.count("(exit code 3)"), run.stderr)
+        self.assertIn(
+            "failed: local.sh@v1 (BUILD); "
+            "skipped: local.one@v1, local.text@v1, local.two@v1",
+            run.stderr,
+        )
+
     def test_a_string_verb_failure_shows_its_command(self):
         run = self.fail_install(self.write_project({"quiet": 'BUILD = "exit 7"'}))
         self.assertIn("Command: exit 7", run.stderr)

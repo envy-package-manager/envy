@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace envy {
 
@@ -150,9 +151,14 @@ void task_engine::wait_on(task *t,
   // needed setup must not fail because its dependency died in export.
   if (t->completed >= watermark) { return; }
   lock.unlock();
-  std::lock_guard const task_lock(t->mutex);
-  throw task_failed_error{ t->error.empty() ? "Task failed: " + key : t->error,
-                           t->origin.empty() ? key : t->origin };
+  task_failed_error const failed{ [&] {
+    std::lock_guard const task_lock(t->mutex);
+    return t->error.empty()
+               ? task_failed_error{ "Task failed: " + key, {} }
+               : task_failed_error{ t->error, t->origin.empty() ? key : t->origin };
+  }() };
+  if (tls_ctx_.engine == this) { tls_ctx_.t->waited.emplace(failed); }
+  throw failed;
 }
 
 void task_engine::wait_locked(std::unique_lock<std::mutex> &lock,
@@ -435,18 +441,24 @@ void task_engine::run_worker(task *t) {
 }
 
 void task_engine::fail_task_with_current_exception(task *t) {
-  std::string origin;
-  std::string error{ [&]() -> std::string {
+  auto const inherit{ [](task_failed_error const &e) {  // from a cancelled task: nothing
+    return std::pair{ e.origin.empty() ? std::string{} : e.what(), e.origin };
+  } };
+  auto [error, origin]{ [&]() -> std::pair<std::string, std::string> {
+    std::string own{ "unknown exception" };
     try {
       throw;  // rethrow the in-flight exception to inspect it
     } catch (task_failed_error const &e) {
-      origin = e.origin;
-      return e.what();
-    } catch (std::exception const &e) { return e.what(); } catch (...) {
-      return "unknown exception";
+      return inherit(e);
+    } catch (std::exception const &e) {
+      own = e.what();
+    } catch (...) {}
+    // A Lua call between a wait and here throws anew, around the same words.
+    if (t->waited && own.find(t->waited->what()) != std::string::npos) {
+      return inherit(*t->waited);
     }
+    return { t->cfg.describe_error ? t->cfg.describe_error(own) : own, {} };
   }() };
-  if (origin.empty() && t->cfg.describe_error) { error = t->cfg.describe_error(error); }
 
   {
     std::lock_guard const task_lock(t->mutex);

@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -19,7 +20,8 @@
 namespace envy {
 
 // What a wait on a failed task throws: that task's message and, in `origin`, the key of
-// the task that raised it. A task failing with one inherited its failure.
+// the task that raised it. A task failing with one inherited its failure; an empty origin
+// says the awaited task was merely cancelled, and cancels whoever waited.
 class task_failed_error : public std::runtime_error {
  public:
   task_failed_error(std::string const &message, std::string origin_key)
@@ -198,6 +200,7 @@ class task_engine : unmovable {
                                   // spawn aborted (guarded by mutex)
     std::string error;            // valid when failed (guarded by mutex)
     std::string origin;           // whose error it is, empty: ours (guarded by mutex)
+    std::optional<task_failed_error> waited;  // its worker's own: the last failed wait
   };
 
   // One blocked thread, so the watchdog can name who is stuck on what and tell

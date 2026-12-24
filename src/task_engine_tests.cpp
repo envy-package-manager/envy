@@ -1051,6 +1051,72 @@ TEST_CASE("task_engine: a failure keeps its text and its origin down a chain") {
   }
 }
 
+TEST_CASE("task_engine: a failure rewrapped by the step that waited is still inherited") {
+  task_engine te;
+  auto const add{ [&te](std::string const &key, auto step) {
+    task_engine::task_config cfg;
+    cfg.key = key;
+    cfg.step_count = 1;
+    cfg.step = step;
+    cfg.describe_error = [key](std::string const &e) { return key + ": " + e; };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  } };
+  auto const waits_then_throws{ [&te](std::string const &before, bool say_why) {
+    return [&te, before, say_why](int) -> bool {
+      try {
+        te.wait_at("a", 1);
+      } catch (std::exception const &e) {
+        throw std::runtime_error(before + (say_why ? e.what() : ""));
+      }
+      return false;
+    };
+  } };
+  add("a", [](int) -> bool { throw std::runtime_error("boom"); });
+  add("rewrapped", waits_then_throws("Lua error: ", true));
+  add("own", waits_then_throws("no compiler", false));
+  for (char const *key : { "a", "rewrapped", "own" }) { te.start_task(key, 1); }
+  te.join_all();
+
+  CHECK(te.failure_of("rewrapped").error == "a: boom");
+  CHECK(te.failure_of("rewrapped").origin == "a");
+  CHECK(te.failure_of("own").error == "own: no compiler");
+  CHECK(te.failure_of("own").origin.empty());
+}
+
+TEST_CASE("task_engine: waiting on a cancelled task cancels, naming no cause") {
+  std::atomic_bool blocked{ false };
+  std::atomic_bool release{ false };
+  task_engine::observer obs;
+  obs.blocked = [&](std::string const &, int, std::string const &, int) {
+    blocked = true;
+  };
+  task_engine te{ std::move(obs) };
+  task_engine::task_config busy;
+  busy.key = "busy";
+  busy.step_count = 1;
+  busy.step = [&](int) {
+    while (!release) { std::this_thread::yield(); }
+    return false;
+  };
+  REQUIRE(te.ensure_task(std::move(busy)));
+  task_engine::task_config waiter;
+  waiter.key = "waiter";
+  waiter.step_count = 1;
+  waiter.edges = [](int) { return std::vector<task_engine::edge>{ { "busy", 1 } }; };
+  waiter.describe_error = [](std::string const &e) { return "described: " + e; };
+  REQUIRE(te.ensure_task(std::move(waiter)));
+  te.start_task("busy", 1);
+  te.start_task("waiter", 1);
+  while (!blocked) { std::this_thread::yield(); }
+  te.fail_all();
+  release = true;
+  te.join_all();
+
+  CHECK(te.failed("waiter"));
+  CHECK(te.failure_of("waiter").error.empty());
+  CHECK(te.failure_of("waiter").origin.empty());
+}
+
 TEST_CASE("task_engine: before_spawn throw fails the task instead of stranding it") {
   task_engine te;
   task_engine::task_config cfg;
