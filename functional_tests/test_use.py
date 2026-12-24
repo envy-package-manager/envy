@@ -220,6 +220,34 @@ class UseTests(EnvyTestCase):
             path.read_text(encoding="utf-8"),
         )
 
+    def test_a_pin_saved_during_the_fetch_is_updated(self):
+        """The manifest attests from now on, whatever it said when the command started."""
+        path = self.manifest('-- @envy version "0.1.5"\n-- @envy bin "tools"\n')
+        pin = f'-- @envy sha256sums "{_STALE_PIN}"\n'
+        mirror = self.saving_mirror(path, '-- @envy bin', f'{pin}-- @envy bin')
+
+        run = self.use(path, "--mirror", mirror)
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(
+            "-- envy.lua - Project manifest\n"
+            '-- @envy version "0.1.6"\n'
+            f'-- @envy sha256sums "{_FRESH_PIN}"\n'
+            '-- @envy bin "tools"\n'
+            "PACKAGES = {\n}\n",
+            path.read_text(encoding="utf-8"),
+        )
+        self.assertIn(_FRESH_PIN, run.stderr)
+
+    def test_a_pin_removed_during_the_fetch_stays_removed(self):
+        pin = f'-- @envy sha256sums "{_STALE_PIN}"\n'
+        path = self.manifest(f'-- @envy version "0.1.5"\n{pin}')
+
+        run = self.use(path, "--mirror", self.saving_mirror(path, pin, ""))
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertNotIn("sha256sums", path.read_text(encoding="utf-8"))
+
     def test_a_version_removed_during_the_fetch_is_not_put_back(self):
         path = self.manifest('-- @envy version "0.1.5"\n')
         mirror = self.saving_mirror(path, '-- @envy version "0.1.5"\n', "")

@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -140,15 +142,17 @@ void cmd_use::execute() {
       subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
   auto const read{ [&path] {
     auto const bytes{ util_load_file(path) };
-    return std::string{ bytes.begin(), bytes.end() };
+    std::string content{ bytes.begin(), bytes.end() };
+    auto meta{ parse_envy_meta(content, path) };
+    return std::pair{ std::move(content), std::move(meta) };
   } };
-  auto const meta{ parse_envy_meta(read(), path) };
-  meta.require_host("use");  // before the network: nothing here serves this OS
+  auto const asked{ read().second };
+  asked.require_host("use");  // before the network: nothing here serves this OS
   auto const name{ path.filename().string() };
 
   // Not broken, just floating to latest. Nothing to retarget, and adding a directive would
   // silently convert the project to pinned, so leave that conversion to its author.
-  if (!meta.version) {
+  if (!asked.version) {
     throw_runtime_error(
         { "use: ",
           path,
@@ -160,31 +164,32 @@ void cmd_use::execute() {
           "\"\n       to the manifest header." });
   }
 
-  // The manifest keeps whatever it already chose: gaining or losing attestation is never a
-  // side effect of changing versions.
+  auto const mirror{ cfg_.mirror
+                         ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
+                         : envy_release_mirror(std::getenv("ENVY_MIRROR"), asked.mirror) };
+
+  // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
+  // no pin to write: it turns an unpublished version into an error here, not a failed
+  // bootstrap.
+  auto sums_hex{ cfg_.force ? std::nullopt
+                            : std::optional{ envy_release_fetch_sums_hex(mirror,
+                                                                         cfg_.version,
+                                                                         "use") } };
+
+  auto const [content, meta]{ read() };  // again: an edit saved during the fetch counts
+
+  // The manifest keeps whatever it chose: gaining or losing attestation is never a side
+  // effect of changing versions.
   auto const pin{ cfg_.pin_sums || (!cfg_.no_pin_sums && meta.sha256sums.has_value()) };
-  if (pin && cfg_.force) {
+  if (pin && !sums_hex) {
     throw_runtime_error(
         { "use: --force cannot be combined with a sums pin: the pin's value comes only "
           "from "
           "the release's SHA256SUMS. Drop --force, or pass --no-pin-sums to stop "
           "attesting." });
   }
+  if (!pin) { sums_hex.reset(); }
 
-  auto const mirror{ cfg_.mirror
-                         ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
-                         : envy_release_mirror(std::getenv("ENVY_MIRROR"), meta.mirror) };
-
-  // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
-  // no pin to write: it turns an unpublished version into an error here, not a failed
-  // bootstrap.
-  auto const sums_hex{ [this, &mirror, pin]() -> std::optional<std::string> {
-    if (cfg_.force) { return std::nullopt; }
-    auto hex{ envy_release_fetch_sums_hex(mirror, cfg_.version, "use") };
-    return pin ? std::optional{ std::move(hex) } : std::nullopt;
-  }() };
-
-  auto const content{ read() };  // again: an edit saved during the fetch is the user's
   auto const updated{ use_rewrite_header(content, cfg_.version, sums_hex) };
   if (updated == content) {
     tui::info("%s: already @envy version \"%s\"%s",
