@@ -449,8 +449,7 @@ set(ENVY_BASE_SOURCES
     src/pkg_state.cpp
     src/bundle.cpp
     src/spec_util.cpp
-    $<$<PLATFORM_ID:Windows>:src/sha256_win.cpp>
-    $<$<NOT:$<PLATFORM_ID:Windows>>:src/sha256_mbedtls.cpp>
+    src/sha256.cpp
     $<$<PLATFORM_ID:Darwin>:src/ssl_certs_macos.mm>
     src/fetch.cpp
     src/fetch_error.cpp
