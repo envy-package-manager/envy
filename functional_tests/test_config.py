@@ -178,6 +178,12 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     return _outwait_text_file_busy(lambda: subprocess.run(*args, **kwargs))
 
 
+def after_sh(setup: str, cmd) -> list[str]:
+    """`cmd` as run by a shell that first ran `setup`: its limits, traps and descriptors
+    (POSIX). preexec_fn would run Python in a fork of the threaded runner."""
+    return ["/bin/sh", "-c", f'{setup}; exec "$@"', "sh", *map(str, cmd)]
+
+
 def serve_in_thread(server: socketserver.BaseServer) -> threading.Thread:
     """Run `server.serve_forever` on a started daemon thread and return the thread.
 

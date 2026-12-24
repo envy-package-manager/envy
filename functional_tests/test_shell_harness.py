@@ -159,6 +159,19 @@ class TestTargetNewlines(unittest.TestCase):
             EnvyTestCase.assertTargetNewlines(self, exe)
 
 
+@unittest.skipIf(sys.platform == "win32", "nothing forks on Windows")
+class TestNoPythonInAFork(unittest.TestCase):
+    def test_the_runner_refuses_preexec_fn(self):
+        ran = test_config.run(
+            [sys.executable, "-c",
+             "import subprocess, sys; from functional_tests.__main__ import _forbid_fork\n"
+             "sys.addaudithook(_forbid_fork); subprocess.run(['true'], check=True)\n"
+             "print('plain'); subprocess.run(['true'], preexec_fn=lambda: None)"],
+            cwd=Path(__file__).resolve().parent.parent, capture_output=True)
+        self.assertEqual("plain\n", ran.stdout, ran.stderr)
+        self.assertIn("preexec_fn in the threaded test runner", ran.stderr)
+
+
 class TestRunTimeoutFloor(unittest.TestCase):
     def test_a_timeout_is_floored_at_the_runners_budget(self):
         self.assertEqual(30, test_config.floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))

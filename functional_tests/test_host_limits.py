@@ -25,8 +25,7 @@ class TestHostLimits(EnvyTestCase):
     def limited(self, limits: str, *args) -> "test_config.subprocess.CompletedProcess":
         """Run envy from a shell that first ran `limits`."""
         return test_config.run(
-            ["/bin/sh", "-c", f'{limits}; exec "$@"', "sh", str(self.envy), "--cache-root",
-             str(self.cache_root), *map(str, args)],
+            test_config.after_sh(limits, [self.envy, "--cache-root", self.cache_root, *args]),
             capture_output=True, cwd=self.work,
         )
 
@@ -98,9 +97,10 @@ class TestHostLimits(EnvyTestCase):
         self.assertEqual({"0022"}, set(masks))
 
     def test_a_deploy_that_runs_out_of_disk_leaves_no_partial_copy(self):
-        """The binary is larger than the file size limit, which stands in for the disk."""
+        """The binary is larger than the file size limit, which stands in for the disk. TSan
+        starts by writing 512 KiB to a temp file, and dies if it cannot."""
         manifest = self.write_manifest("PACKAGES = {}\n")
-        self.limited("trap '' XFSZ; ulimit -f 200", "install", "--manifest", manifest)
+        self.limited("trap '' XFSZ; ulimit -f 2048", "install", "--manifest", manifest)
         deployed = [p.name for p in (self.cache_root / "envy").glob("*/*")]
         self.assertEqual(["envy.lua"], deployed)
 

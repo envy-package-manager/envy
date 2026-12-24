@@ -113,16 +113,14 @@ class TestEnvyWriteMkdir(EnvyTestCase):
     @POSIX_MODES
     def test_a_failed_write_keeps_the_old_file(self):
         """A file-size limit fails the write at flush; the old content must survive."""
-        if test_config.sanitizer() == "tsan":
-            self.skipTest("TSan's runtime dies (SIGBUS) under a file-size limit")
         target = self.work / "kept.txt"
         t = self.lua_path(target)
         self.assertEqual(0, self.run_lua(f'envy.write("{t}", "old")\n').returncode)
         script = self.work / "big.lua"
-        script.write_text(f'envy.write("{t}", string.rep("x", 3000))\n', encoding="utf-8")
-        run = test_config.run(  # ulimit -f is 1–2 KB; SIGXFSZ ignored so write() fails
-            ["/bin/sh", "-c", "trap '' XFSZ; ulimit -f 2; exec \"$@\"", "sh",
-             self.envy, "--cache-root", self.cache_root, "lua", script],
+        script.write_text(f'envy.write("{t}", string.rep("x", 3 << 20))\n', encoding="utf-8")
+        run = test_config.run(  # 1-2 MiB, as TSan must write 512 KiB of its own to start
+            test_config.after_sh("trap '' XFSZ; ulimit -f 2048", [
+                self.envy, "--cache-root", self.cache_root, "lua", script]),
             capture_output=True,
         )
         self.assertEqual(1, run.returncode, run.stderr)

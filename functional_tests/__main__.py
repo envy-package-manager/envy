@@ -83,10 +83,12 @@ threading.excepthook = _thread_excepthook
 def _forbid_fork(event: str, _args) -> None:
     """Stop a fork before it happens: a child of this thread-pool process inherits locks
     other threads hold, and deadlocks if the Python it runs before exec needs one."""
-    if event in ("os.fork", "os.forkpty"):
+    preexec = event == "subprocess.Popen" and sys._getframe(1).f_locals.get("preexec_fn")
+    if preexec or event in ("os.fork", "os.forkpty"):
         raise RuntimeError(
-            f"{event} in the threaded test runner; spawn with subprocess instead "
-            "(test_config.popen_on_controlling_tty when the child needs a terminal)"
+            f"{'preexec_fn' if preexec else event} in the threaded test runner; spawn with "
+            "subprocess instead (test_config.after_sh to change limits or descriptors first, "
+            "popen_on_controlling_tty when the child needs a terminal)"
         )
 
 

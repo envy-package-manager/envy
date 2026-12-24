@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -12,9 +11,6 @@ from pathlib import Path
 
 from . import test_config
 from .env import EnvyTestCase
-
-if sys.platform != "win32":
-    import resource
 
 # 1x1 red PNG (69 bytes)
 TEST_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQImQEBAP7///8AAAEABQABAAAAAElFTkSuQmCC"
@@ -174,25 +170,24 @@ class TestHash(unittest.TestCase):
 class TestUnwritableStdout(EnvyTestCase):
     """A script must be able to tell that the output it asked for never arrived."""
 
+    def after_sh(self, setup: str, *args, **kwargs):
+        return test_config.run(
+            test_config.after_sh(setup, [self.envy, "--cache-root", self.cache_root, *args]),
+            stderr=subprocess.PIPE, **kwargs)
+
     def closed(self, *args):
         """Run envy with fd 1 closed."""
-        return self.run_envy(
-            *args, preexec_fn=lambda: os.close(1), capture_output=False, stderr=subprocess.PIPE
-        )
+        return self.after_sh("exec >&-", *args)
 
     def full(self, *args):
-        """Run envy with stdout on a file that takes no bytes, as a full disk would."""
-
-        def limit():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-
+        """Run envy with stdout on a full disk."""
+        setup = (
+            "exec > /dev/full"
+            if sys.platform == "linux"  # no file size limit: TSan's runtime dies under one
+            else f"trap '' XFSZ; ulimit -f 0; exec > '{self.work}/full.out'"
+        )
         active = {"ENVY_ACTIVATE_SCHEMA": "1", "ENVY_ACTIVATE_VARS": "FOO", "FOO": "x"}
-        with open(self.work / "full.out", "wb") as out:
-            return test_config.run(
-                [str(self.envy), *args], preexec_fn=limit, stdout=out, stderr=subprocess.PIPE,
-                text=True, env={**os.environ, **active},  # deactivate has FOO to undo
-            )
+        return self.after_sh(setup, *args, env={**os.environ, **active})  # FOO to undo
 
     def setUp(self):
         super().setUp()

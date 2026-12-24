@@ -1284,11 +1284,10 @@ PACKAGES = {{
 
         # Writes past the limit fail with EFBIG, as on a full disk.
         run = test_config.run(
-            [
-                "sh", "-c", """trap '' XFSZ; ulimit -f 2048; exec "$@\"""", "sh",
-                str(self.envy), "--cache-root", str(self.cache_root),
-                "export", identity, "-o", str(self.output_dir), "--manifest", str(manifest),
-            ],
+            test_config.after_sh("trap '' XFSZ; ulimit -f 2048", [
+                self.envy, "--cache-root", self.cache_root,
+                "export", identity, "-o", self.output_dir, "--manifest", manifest,
+            ]),
             cwd=self.project_root,
             capture_output=True,
             text=True,

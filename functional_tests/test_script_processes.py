@@ -196,7 +196,7 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
             f"INSTALL = [==[touch '{self.started}'; while [ ! -e '{go}' ]; do sleep 0.05; done;"
             " echo x > f]==]")
         proc = subprocess.Popen(
-            [BASH, "-c", 'trap "" HUP; exec "$@"', "bash", *self.argv(manifest)],
+            test_config.after_sh("trap '' HUP", self.argv(manifest)),
             env=self.env(), stderr=subprocess.PIPE)
         self.addCleanup(proc.stderr.close)
         self.addCleanup(proc.kill)
@@ -248,8 +248,8 @@ class TestWhatAScriptInherits(ScriptProcessCase):
         script = self.work / "s.lua"
         script.write_text('print(envy.run("ulimit -S -n", { capture = true }).stdout)\n')
         run = test_config.run(
-            ["/bin/sh", "-c", 'ulimit -S -n 300; exec "$@"', "sh", str(self.envy), "lua",
-             str(script)], capture_output=True, env=self.env())
+            test_config.after_sh("ulimit -S -n 300", [self.envy, "lua", script]),
+            capture_output=True, env=self.env())
         self.assertEqual("300", run.stderr.strip())
 
     def test_a_missing_directory_or_shell_is_named(self):
