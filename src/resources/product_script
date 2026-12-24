@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # envy-managed schema "@@ENVY_PRODUCT_SCRIPT_VERSION@@"
 set -Eeuo pipefail
-# The launcher is beside this script, not beside a link to it.
+# The launcher is beside this script, not beside a link to it. The system's readlink first:
+# a product's own may be such a link.
 ENVY_SCRIPT="${BASH_SOURCE[0]}"
 [[ "$ENVY_SCRIPT" == */* ]] || ENVY_SCRIPT="./$ENVY_SCRIPT"
 while [[ -L "$ENVY_SCRIPT" ]]; do
-    ENVY_LINK="$(readlink "$ENVY_SCRIPT")"
+    ENVY_LINK="$(PATH="/usr/bin:/bin:$PATH" readlink "$ENVY_SCRIPT")"
     [[ "$ENVY_LINK" == /* ]] || ENVY_LINK="${ENVY_SCRIPT%/*}/$ENVY_LINK"
     ENVY_SCRIPT="$ENVY_LINK"
 done

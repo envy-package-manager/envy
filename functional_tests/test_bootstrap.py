@@ -879,6 +879,34 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 archives = [p for p in self._server.request_paths if p.endswith(_EXT)]
                 self.assertEqual(1, len(archives), self._server.request_paths)
 
+    @unittest.skipIf(sys.platform == "win32", "the bash launcher")
+    def test_a_linked_script_the_launcher_runs_ends_the_launch(self) -> None:
+        """~/bin/curl, a link to the project's `curl` script, is no bin dir to leave out: it
+        starts the launcher the launcher waits on. That one stops, saying which link did it."""
+        script = (self._project_root / "src/resources/product_script").read_text("utf-8")
+        bootstrap = self._stamp_bootstrap(
+            self._write_project_with_header('-- @envy version "1.2.3"\n-- @envy bin "tools"'))
+        links, ran = self._temp_dir / "links", self._temp_dir / "ran"
+        links.mkdir()
+        note = (f'echo x >> "{ran}"\n'  # ends a launch that does start over
+                f'if [ "$(/usr/bin/wc -l < "{ran}")" -gt 20 ]; then exit 1; fi\n')
+        for name in ("curl", "tool"):
+            text = script.replace("@@PRODUCT_NAME@@", name)
+            self._write_verbatim(bootstrap.parent / name,
+                                 text.replace("set -Eeuo pipefail\n", note, 1))
+            (bootstrap.parent / name).chmod(0o755)
+            (links / name).symlink_to(bootstrap.parent / name)
+        path = os.pathsep.join((str(links), os.environ["PATH"]))
+        for first in (bootstrap.parent / "tool", links / "tool"):
+            with self.subTest(first=first):
+                ran.unlink(missing_ok=True)
+                result = self._run_bootstrap(first, ["x"], env_overrides={"PATH": path})
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertEqual(2, len(ran.read_text().splitlines()), "scripts started")
+                self.assertIn(f"{links / 'curl'} starts envy", result.stderr)
+                self.assertIn("Failed to download envy", result.stderr)
+                self.assertEqual([], self._server.request_paths)
+
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's PowerShell fallback")
     def test_the_powershell_fallbacks_run_system32s(self) -> None:
         """curl failing, envy.bat falls back to PowerShell -- System32's, never a namesake

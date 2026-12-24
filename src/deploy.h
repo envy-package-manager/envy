@@ -14,10 +14,10 @@ namespace envy {
 class engine;
 struct product_info;
 
-// 10 follows a symlink to itself; 9 is `envy bin <name>`, a command or product; 8 is a
-// native shim on Windows (src/resources/product_shim.c); 7 sources the launcher; 6 finds
-// it without a subshell; 5 is one `envy product --run` line owning PATH,
-// ENVY_PROJECT_ROOT and activation; 4 strict bash; 3 prefixed ENVY_.
+// 10 follows a symlink to itself by the system's readlink; 9 is `envy bin <name>`, a
+// command or product; 8 is a native shim on Windows (src/resources/product_shim.c); 7
+// sources the launcher; 6 finds it without a subshell; 5 is one `envy product --run` line
+// owning PATH, ENVY_PROJECT_ROOT and activation; 4 strict bash; 3 prefixed ENVY_.
 inline constexpr int kProductScriptVersion = 10;
 
 // The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
