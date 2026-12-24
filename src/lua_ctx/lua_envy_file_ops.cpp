@@ -73,15 +73,10 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
       dst = dst / src.filename();
     }
 
-    // Both branches: std::filesystem::copy creates only dst itself, so a directory
-    // destination needs its ancestors too.
     if (dst.has_parent_path()) { std::filesystem::create_directories(dst.parent_path()); }
 
     if (tree) {
-      std::filesystem::copy(src,
-                            dst,
-                            std::filesystem::copy_options::recursive |
-                                std::filesystem::copy_options::overwrite_existing);
+      tree_copy(src, dst, tree_list(src), "envy.copy");
     } else {
       std::filesystem::copy_file(src,
                                  dst,
@@ -96,12 +91,13 @@ void lua_envy_file_ops_install(sol::table &envy_table) {
     std::filesystem::path const src{ lua_phase_context_resolve(L, src_str, "envy.move") };
     std::filesystem::path dst{ lua_phase_context_resolve(L, dst_str, "envy.move") };
 
-    if (!std::filesystem::exists(src)) {
+    auto const moved{ std::filesystem::symlink_status(src) };  // a link moves as itself
+    if (!std::filesystem::exists(moved)) {
       throw_runtime_error({ "envy.move: source not found: ", src });
     }
 
-    // If moving file to directory, append filename
-    if (std::filesystem::is_regular_file(src) && std::filesystem::is_directory(dst)) {
+    // If moving a file or link to a directory, append filename
+    if (!std::filesystem::is_directory(moved) && std::filesystem::is_directory(dst)) {
       dst = dst / src.filename();
     }
 

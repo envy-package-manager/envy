@@ -45,6 +45,7 @@ void run_declarative_stage(extract_options options,
 
   refuse_if(!options.selectors.empty(), "only");
   options.newest = &lock.source_date();
+  options.directories = true;
   auto const unpacked{ extract_all_archives(lock.fetch_dir(),
                                             lock.stage_dir(),
                                             options,

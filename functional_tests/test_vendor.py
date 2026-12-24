@@ -505,6 +505,23 @@ class TestVendorRefresh(VendorTestCase):
         self.assertVendored(run, "local.nanocobs@r4", "redeployed", "mismatch")
         self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
 
+    def test_vendored_files_are_dated_when_they_were_copied(self):
+        """A build compares dates: a new version bearing upstream's old ones would look
+        older than the objects compiled from the version it replaced."""
+        for file in self.payload.rglob("*"):
+            os.utime(file, (1_500_000_000, 1_500_000_000))
+        dated = 'envy.run("touch -t 201707140240 " .. install_dir .. "/LICENSE")'
+        manifest = self.manifest(
+            self.entry(
+                "local.nanocobs@r3",
+                self.spec("local.nanocobs@r3", install_extra="" if sys.platform == "win32" else dated),
+            )
+        )
+        before = int(time.time())
+        self.assertVendored(self.install(manifest), "local.nanocobs@r3", "copied", "absent")
+        for file in (self.project / "vendor" / "nanocobs").rglob("*"):
+            self.assertGreaterEqual(int(file.stat().st_mtime), before, file)
+
     @POSIX_ONLY
     def test_an_executable_payload_file_stays_executable(self):
         """A clone carries the mode; a copy_file fallback has to be told to. Either way
@@ -731,8 +748,6 @@ class TestVendorRedeployMatrix(VendorTestCase):
 
     @POSIX_ONLY
     def test_repointed_symlink_is_a_mismatch(self):
-        # envy.copy follows symlinks, so the payload cannot carry one into the cache --
-        # INSTALL makes it there, which is also how a real spec would.
         self.write_payload("real.txt", "target\n")
         dest = self.install_once(
             install_extra='envy.run("ln -s real.txt " .. install_dir .. "/link.txt")'

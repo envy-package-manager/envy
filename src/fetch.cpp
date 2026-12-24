@@ -93,28 +93,7 @@ fetch_result fetch_local_file(std::string const &canonical_path,
   auto const dest{ prepare_destination(destination) };
 
   if (is_directory) {
-    // Links land as links. copy() replaces files but not links, so clear their places.
-    for (std::filesystem::recursive_directory_iterator it{ source, ec }, end;
-         !ec && it != end;
-         it.increment(ec)) {
-      if (std::error_code link_ec; it->is_symlink(link_ec)) {
-        std::filesystem::remove(dest / it->path().lexically_relative(source), link_ec);
-      }
-    }
-    std::filesystem::copy(source,
-                          dest,
-                          std::filesystem::copy_options::recursive |
-                              std::filesystem::copy_options::copy_symlinks |
-                              std::filesystem::copy_options::overwrite_existing,
-                          ec);
-    if (ec) {
-      throw_runtime_error({ "fetch: failed to copy directory: ",
-                            source,
-                            " -> ",
-                            dest,
-                            ": ",
-                            ec.message() });
-    }
+    tree_copy(source, dest, tree_list(source), "fetch");
   } else {
     std::filesystem::copy_file(source,
                                dest,

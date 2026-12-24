@@ -864,6 +864,36 @@ class TestStageOfAnyFetch(EnvyTestCase):
             self.failure(f'FETCH = {{ source = "{self.lua_path(tree)}" }}\nSTAGE = "exit 7"'),
         )
 
+    def test_fetched_directories_are_staged_whole(self):
+        """They were dropped in silence, whether FETCH named one or committed it."""
+        tree = self.make_temp_dir("tree")
+        (tree / "sub" / "empty").mkdir(parents=True)
+        (tree / "sub" / "f.txt").write_text("f\n", encoding="utf-8")
+        copied = f"{tree.name}/sub/f.txt"
+        named = f'FETCH = {{ source = "{self.lua_path(tree)}" }}'
+        self.assertEqual({copied}, self.payload(named))
+        pkg = self.pkg_entries("local.s@v1")[0] / "pkg"
+        self.assertTrue((pkg / tree.name / "sub" / "empty").is_dir())
+
+        committed = (
+            "FETCH = function(tmp_dir)\n"
+            '  envy.write(tmp_dir .. "/made/a.txt", "a")\n'
+            '  envy.write(tmp_dir .. "/loose.txt", "l")\n'
+            f'  envy.fetch({self.fetch_archive()}, {{ dest = tmp_dir }})\n'
+            '  envy.commit_fetch({ "made", "loose.txt", "arc.tar.gz" })\nend\n'
+        )
+        rest = {n.removeprefix("root/") for n in TEST_ARCHIVE_FILES} | {"loose.txt"}
+        self.assertEqual({"made/a.txt", *rest}, self.payload(committed + "STAGE = { strip = 1 }"))
+        for only, expected in (
+            ('"made"', {"made/a.txt"}),
+            ('"**", "!made"', rest),
+            ('"m*", "loose.txt"', {"made/a.txt", "loose.txt"}),
+        ):
+            with self.subTest(only):
+                stage = f"STAGE = {{ strip = 1, only = {{ {only} }} }}"
+                self.assertEqual(expected, self.payload(committed + stage))
+        self.assertIn('"mad"', self.failure(committed + 'STAGE = { only = { "mad" } }'))
+
     def test_stage_function_generates_a_payload_nothing_was_fetched_for(self):
         self.assertEqual(
             {"gen.txt"},

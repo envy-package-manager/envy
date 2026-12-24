@@ -47,6 +47,9 @@ struct extract_options {
   // '!' match is copied whole. Includes must each match a file; extract() ignores these.
   std::vector<std::string> archives;
 
+  // extract_all_archives: copy fetch_dir's directories too, whole, 'only' matching a name.
+  bool directories{ false };
+
   // Null: throw when an include matched nothing. Set: OR matches in, one flag per parsed
   // include, and leave the check to a caller spreading one list across several archives.
   glob_match_flags *selector_matched{ nullptr };

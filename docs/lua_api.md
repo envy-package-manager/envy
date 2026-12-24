@@ -161,10 +161,10 @@ scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interac
 All relative paths resolve against phase's run_dir. An empty path (`nil` included) is an error, `envy.exists` too—never the run_dir itself; write `"."` for that.
 
 ### envy.copy(src, dst)
-Copy file or directory recursively; creates parent directories. A directory never copies into itself.
+Copy file or directory recursively, as `cp -R` does; creates parent directories. A tree's symlinks stay links—even dangling, or pointing outside it—while a link named as `src` is followed. Merges into an existing directory, replacing files and links. A directory never copies into itself.
 
 ### envy.move(src, dst)
-Move/rename file or directory.
+Move/rename file, link or directory; a file or link moves into an existing directory.
 
 ### envy.remove(path)
 Delete file or directory recursively.
@@ -246,8 +246,9 @@ envy.extract(fetch_dir .. "/sdk.tar.gz", ".", { only = { "**", "!docs/**", "!**/
 
 ### envy.extract_all(src_dir, dest_dir, [opts])
 
-Extract all archives in directory; loose (non-archive) files are copied. Files go in name
-order, a later one overwriting an earlier one's paths. Archives are known by extension
+Extract all archives in directory; loose (non-archive) files are copied, directories left
+(a default or table `STAGE` copies those too, whole; `only` matches their names). Files go
+in name order, a later one overwriting an earlier one's paths. Archives are known by extension
 (`.zip`, `.7z`, `.tar.*`, bare `.gz`, …), not content, so a `.jar` or `.whl` payload stays
 whole. Same options as `envy.extract`, plus `archives`: filename globs that unpack whatever
 the extension (`"*.pack"`), or with `!` keep an archive whole (`"!docs.zip"`); an inclusion

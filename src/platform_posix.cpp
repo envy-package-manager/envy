@@ -519,11 +519,6 @@ bool remove_empty_dir(std::filesystem::path const &path) {
   return ::rmdir(path.c_str()) == 0;
 }
 
-bool make_dir(std::filesystem::path const &path) {
-  // 0777 is the mode before the umask, which is what mkdir -p and create_directory use.
-  return ::mkdir(path.c_str(), 0777) == 0 || errno == EEXIST;
-}
-
 bool clone_file(std::filesystem::path const &src, std::filesystem::path const &dst) {
 #if defined(__APPLE__)
   // Carries the mode, the times and the xattrs with it, which a copy_file does not; none

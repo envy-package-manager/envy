@@ -3,6 +3,7 @@
 #include "glob.h"
 #include "platform.h"
 #include "trace.h"
+#include "tree_hash.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "util.h"
@@ -815,6 +816,20 @@ std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
 
   std::uint64_t total_files_extracted{ 0 };
   std::uint64_t total_files_copied{ 0 };
+
+  if (options.directories) {  // before the archives and files, which land over them
+    std::unordered_set<std::string> files;
+    for (auto const &item : items) {
+      files.insert(util_path_to_utf8(item.path.filename()));
+    }
+    auto entries{ tree_list(fetch_dir) };
+    std::erase_if(entries, [&](tree_entry const &e) {
+      std::string const top{ e.relpath.substr(0, e.relpath.find('/')) };
+      return files.contains(top) ||
+             (!selectors.empty() && !selectors.selects(top, selector_matched));
+    });
+    total_files_copied += tree_copy(fetch_dir, dest_dir, entries, "extract");
+  }
 
   for (std::size_t i{ 0 }; i < items.size(); ++i) {
     auto const &[path, archive, size]{ items[i] };

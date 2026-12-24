@@ -1,7 +1,6 @@
 #include "phase_vendor.h"
 
 #include "engine.h"
-#include "parallel.h"
 #include "pkg.h"
 #include "platform.h"
 #include "trace.h"
@@ -11,7 +10,6 @@
 #include "vendor.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -65,85 +63,6 @@ void bar(pkg *p,
           .label = label,
           .content = tui::progress_data{ .percent = percent, .status = std::move(status) },
           .terminal = terminal });
-}
-
-// Recreate one payload entry under `dest`. A selection carries the ancestors of its
-// entries (tree_list guarantees it), so every parent directory is an entry of its own
-// and was created by the pass before this one -- nothing here creates a parent, which
-// is what lets the file pass run on many threads at once.
-void materialize(fs::path const &src_root, fs::path const &dest, tree_entry const &e) {
-  fs::path const to{ dest / fs::path{ e.relpath } };
-
-  std::error_code ec;
-  switch (e.kind) {
-    case tree_entry_kind::DIRECTORY:
-      // The pass that calls this runs in sorted order, so `to`'s parent already exists:
-      // one mkdir, not create_directories' stat per path component. The slow call is
-      // reached only on failure, where it fails the same way and says why.
-      if (platform::make_dir(to)) { return; }
-      fs::create_directories(to, ec);
-      break;
-    case tree_entry_kind::SYMLINK: fs::create_symlink(e.symlink_target, to, ec); break;
-    case tree_entry_kind::FILE: {
-      fs::path const from{ src_root / fs::path{ e.relpath } };
-      // Sharing the payload's blocks beats copying them by two orders of magnitude on a
-      // large file, and the destination was just wiped, so nothing is in the way. False
-      // means this filesystem or this pair of volumes cannot, not that anything failed.
-      if (platform::clone_file(from, to)) { return; }
-      fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
-      break;
-    }
-  }
-
-  if (ec) { throw_runtime_error({ "vendor: cannot write ", to, ": ", ec.message() }); }
-}
-
-// Copy `entries` into `dest` with `threads` workers, reporting progress as files land.
-//
-// Two passes, because they have different shapes: directories are created in sorted
-// order on this thread (a parent before its children, which is the ordering guarantee a
-// parallel pass would have to rebuild), then every file and symlink is handed to a pool.
-// Per-file work is a syscall or two, so the pool takes a contiguous slice each rather
-// than one entry at a time -- an index atomic per file costs more than the copy.
-std::uint64_t copy_entries(fs::path const &src_root,
-                           fs::path const &dest,
-                           std::vector<tree_entry> const &entries,
-                           unsigned threads,
-                           function_ref<void(std::uint64_t)> on_file) {
-  // Symlinks are work items too, but they are not what the row counts: the caller's
-  // denominator is the file count, and a numerator that also ticked for links would
-  // walk the bar past 100%.
-  std::vector<tree_entry const *> work;
-  work.reserve(entries.size());
-  for (auto const &e : entries) {
-    if (e.kind == tree_entry_kind::DIRECTORY) {
-      materialize(src_root, dest, e);
-    } else {
-      work.push_back(&e);
-    }
-  }
-
-  constexpr std::size_t kSlice{ 32 };
-  std::atomic<std::uint64_t> done{ 0 };
-  parallel_for((work.size() + kSlice - 1) / kSlice, threads, [&](std::size_t slice) {
-    for (std::size_t i{ slice * kSlice }, last{ std::min(i + kSlice, work.size()) };
-         i < last;
-         ++i) {
-      materialize(src_root, dest, *work[i]);
-      if (work[i]->kind == tree_entry_kind::FILE) { done.fetch_add(1); }
-    }
-    on_file(done.load());  // per slice, or 50,000 files would spend their time rendering
-  });
-
-  // Made in parallel, so a link may have landed before its target: typed only now.
-  std::vector<fs::path> links;
-  for (auto const *e : work) {
-    if (e->kind == tree_entry_kind::SYMLINK) {
-      links.push_back(dest / fs::path{ e->relpath });
-    }
-  }
-  platform::retype_symlinks(links);
-  return done.load();
 }
 
 }  // namespace
@@ -264,11 +183,6 @@ void run_vendor_phase(pkg *p, engine &eng) {
           clear_staged();
         }
       }
-      std::error_code mk;
-      fs::create_directories(staged, mk);
-      if (mk) {
-        throw_runtime_error({ "vendor: cannot create ", staged, ": ", mk.message() });
-      }
       wipe_ms = elapsed_ms(wipe_start);
     }
 
@@ -285,18 +199,19 @@ void run_vendor_phase(pkg *p, engine &eng) {
 
     if (!dry) {
       thread_budget const budget{ plan->threads };
-      copy_entries(p->pkg_path,
-                   staged,
-                   entries,
-                   budget.threads(),
-                   [&](std::uint64_t done) {
-                     bar(p,
-                         label,
-                         100.0 * static_cast<double>(done) /
-                             static_cast<double>(std::max<std::int64_t>(total, 1)),
-                         std::to_string(done) + "/" + std::to_string(total) + " files",
-                         false);
-                   });
+      tree_copy(p->pkg_path,
+                staged,
+                entries,
+                "vendor",
+                budget.threads(),
+                [&](std::uint64_t done) {
+                  bar(p,
+                      label,
+                      100.0 * static_cast<double>(done) /
+                          static_cast<double>(std::max<std::int64_t>(total, 1)),
+                      std::to_string(done) + "/" + std::to_string(total) + " files",
+                      false);
+                });
       platform::atomic_rename(staged, dest);
     }
 

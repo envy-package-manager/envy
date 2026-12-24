@@ -292,5 +292,86 @@ class TestCopyIntoItself(EnvyTestCase):
         self.assertTrue((tree / "sub2" / "f").is_file())
 
 
+@POSIX_ONLY
+class TestLinksAreKept(EnvyTestCase):
+    """A tree's symlinks copy as links, as `cp -R` and vendoring do: following them turned
+    versioned libraries into triplicates, missed dangling ones and never ended on a loop."""
+
+    LINKS = {
+        "lib/libz.so": "libz.so.1.3",
+        "lib/current": "../share",
+        "lib/dangling": "not/here",
+        "lib/loop": ".",
+    }
+
+    def tree(self) -> Path:
+        root = self.make_temp_dir("tree")
+        (root / "lib").mkdir()
+        (root / "share").mkdir()
+        (root / "lib" / "libz.so.1.3").write_text("z", encoding="utf-8")
+        (root / "share" / "doc").write_text("doc", encoding="utf-8")
+        for name, target in self.LINKS.items():
+            (root / name).symlink_to(target)
+        return root
+
+    def assertCopied(self, dst: Path):
+        self.assertEqual(self.LINKS, {n: os.readlink(dst / n) for n in self.LINKS})
+        self.assertEqual("z", (dst / "lib" / "libz.so.1.3").read_text(encoding="utf-8"))
+        self.assertEqual("doc", (dst / "share" / "doc").read_text(encoding="utf-8"))
+
+    def copy(self, src: Path, dst: Path):
+        run = self.run_lua(
+            f'envy.copy("{self.lua_path(src)}", "{self.lua_path(dst)}")\n', timeout=20
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_a_copied_tree_keeps_its_links_and_merges_over_what_is_there(self):
+        src, dst = self.tree(), self.work / "out"
+        self.copy(src, dst)
+        self.assertCopied(dst)
+
+        # Again, over files where links go, links where files go, and a stranger.
+        (dst / "lib" / "libz.so").unlink()
+        (dst / "lib" / "libz.so").write_text("a file", encoding="utf-8")
+        elsewhere = self.work / "elsewhere"
+        elsewhere.write_text("untouched", encoding="utf-8")
+        (dst / "share" / "doc").unlink()
+        (dst / "share" / "doc").symlink_to(elsewhere)
+        (dst / "mine").write_text("mine", encoding="utf-8")
+        self.copy(src, dst)
+        self.assertCopied(dst)
+        self.assertEqual("mine", (dst / "mine").read_text(encoding="utf-8"))
+        self.assertEqual("untouched", elsewhere.read_text(encoding="utf-8"))
+
+    def test_a_link_named_as_the_source_is_followed(self):
+        src, link = self.tree(), self.work / "link"
+        link.symlink_to(src)
+        self.copy(link, self.work / "out")
+        self.assertFalse((self.work / "out").is_symlink())
+        self.assertCopied(self.work / "out")
+
+    @unittest.skipIf(RUNNING_AS_ROOT, "root writes anywhere")
+    def test_read_only_directories_fill_before_they_close(self):
+        src = self.tree()
+        (src / "share").chmod(0o555)
+        self.addCleanup((src / "share").chmod, 0o755)
+        dst = self.work / "out"
+        self.copy(src, dst)
+        self.addCleanup((dst / "share").chmod, 0o755)
+        self.assertCopied(dst)
+        self.assertEqual(0o555, stat.S_IMODE((dst / "share").stat().st_mode))
+
+    def test_a_link_moves_as_itself(self):
+        src, into = self.tree(), self.make_temp_dir("into")
+        for name in self.LINKS:
+            with self.subTest(name):
+                run = self.run_lua(
+                    f'envy.move("{self.lua_path(src / name)}", "{self.lua_path(into)}")\n'
+                )
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertFalse((src / name).is_symlink())
+                self.assertEqual(self.LINKS[name], os.readlink(into / Path(name).name))
+
+
 if __name__ == "__main__":
     unittest.main()

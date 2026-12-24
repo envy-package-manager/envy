@@ -661,11 +661,6 @@ bool remove_empty_dir(std::filesystem::path const &path) {
   return ::RemoveDirectoryW(path.c_str()) != 0;
 }
 
-bool make_dir(std::filesystem::path const &path) {
-  return ::CreateDirectoryW(path.c_str(), nullptr) ||
-         ::GetLastError() == ERROR_ALREADY_EXISTS;
-}
-
 bool clone_file(std::filesystem::path const &, std::filesystem::path const &) {
   // NTFS has no reflink. ReFS does (FSCTL_DUPLICATE_EXTENTS_TO_FILE), but it is not what
   // a developer machine formats with, and the caller's fallback is the ordinary copy.
