@@ -13,10 +13,11 @@ import tarfile
 import threading
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 
 from . import test_config
-from .env import EnvyTestCase
+from .env import EnvyTestCase, QuietHTTPHandler
 from .trace_parser import TraceParser
 
 USER_MANAGED = (  # no payload, so a spec lock is its only lock; the pair never runs
@@ -322,6 +323,204 @@ class TestCacheLockContention(EnvyTestCase):
                 for t in ("aws", "jf")
             ),
         )
+
+
+    # -- an EXPORTABLE package whose depot archive is no good ----------------
+
+    def exportable(self, tools, verbs: str) -> tuple[Path, dict[str, Path]]:
+        """A depot index of local.<tool>@v1 and its archives, out of an emptied cache."""
+        for tool in tools:
+            self.write_spec(f"{tool}.lua", f'IDENTITY = "local.{tool}@v1"\n{verbs}\n')
+        m = self.write_manifest("PACKAGES = { " + ", ".join(
+            f'{{ spec = "local.{t}@v1", source = "{t}.lua" }}' for t in tools) + " }\n")
+        out = self.make_temp_dir("depot")
+        exported = self.run_envy("export", "-o", out, "--manifest", m)
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        index = out / "depot.txt"
+        index.write_text(exported.stdout, encoding="utf-8")
+        test_config.rmtree(self.cache_root / "packages")
+        archives = {t: next(out.glob(f"local.{t}@*")) for t in tools}
+        return index, archives
+
+    @staticmethod
+    def spoil(index: Path, archives: dict[str, Path], how: str) -> None:
+        """Every way an archive an index names turns out to be unusable."""
+        for archive in archives.values():
+            whole = archive.read_bytes()
+            old = hashlib.sha256(whole).hexdigest()
+            if how == "gone":
+                archive.unlink()
+                continue
+            if how == "cut short":
+                archive.write_bytes(whole[: len(whole) // 2])
+            elif how == "of something else":
+                with tarfile.open(archive, "w:gz") as tar:
+                    tar.addfile(tarfile.TarInfo("neither-pkg-nor-fetch"))
+            if how == "wrong bytes":
+                archive.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+            else:  # the index vouches for it, so only unpacking finds out
+                new = hashlib.sha256(archive.read_bytes()).hexdigest()
+                index.write_text(index.read_text("utf-8").replace(old, new), encoding="utf-8")
+
+    SPOILED = ("wrong bytes", "cut short", "of something else", "gone")
+
+    def test_crossed_shell_tools_whose_depot_archive_is_no_good_do_not_deadlock(self):
+        """The archive needed no shell; the source build it falls back to waits for one."""
+        done = self.make_temp_dir("done")
+        for tool in ("aws", "jf"):  # a pair asks for the shell once both entries are locked
+            self.write_spec(
+                f"{tool}_dep.lua",
+                f'IDENTITY = "local.{tool}_dep@v1"\nUSER_MANAGED = true\n'
+                "SETUP = { main = { CHECK = function()\n"
+                f'  while not envy.exists("{done}/both") do end\n'
+                f'  return envy.exists("{done}/{tool}")\n'
+                f'end, INSTALL = "touch {done}/{tool}" }} }}\n',
+            )
+        verbs = (
+            f'EXPORTABLE = true\nFETCH = {{ source = "{self.lua_path(self.archive)}" }}\n'
+            'local dep = IDENTITY:match("%.(%a+)") .. "_dep"\n'
+            'DEPENDENCIES = { { spec = "local." .. dep .. "@v1",'
+            f' source = "{self.lua_path(self.work)}/" .. dep .. ".lua" }} }}')
+        rows = "".join(
+            f', {{ spec = "local.{t}_dep@v1", source = "{self.work}/{t}_dep.lua",'
+            ' setup = { "main" } }' for t in ("aws", "jf"))
+        for how in ("nothing", *self.SPOILED):
+            with self.subTest(spoiled=how):
+                test_config.rmtree(self.cache_root / "packages")
+                index, archives = self.exportable(("aws", "jf"), verbs)
+                if how != "nothing":
+                    self.spoil(index, archives, how)
+                for f in done.iterdir():
+                    f.unlink()
+                url = self.serve_once_both_ask(index.parent, done / "both")
+                index.write_text(
+                    index.read_text("utf-8").replace(str(index.parent), url), "utf-8")
+                self.crossed(
+                    lambda tool: self.shell_from(tool)
+                    + f'\nPACKAGE_DEPOTS = {{ "{index.as_posix()}" }}',
+                    verbs, rows=rows)
+                for tool in ("aws", "jf"):
+                    entry, = self.pkg_entries(f"local.{tool}@v1")
+                    self.assertEqual("payload\n", (entry / "pkg/root/file.txt").read_text())
+
+    def serve_once_both_ask(self, directory: Path, both: Path) -> str:
+        """Serves `directory`, but nothing until two files of it are asked for, and then
+        makes `both`. An asker holds its entry's lock, so by then each holds its own."""
+        asked = set()
+
+        class Handler(QuietHTTPHandler):
+            def do_GET(self):
+                asked.add(self.path)
+                if len(asked) == 2:
+                    both.touch()
+                for _ in range(500):
+                    if both.exists():
+                        break
+                    time.sleep(0.02)
+                super().do_GET()
+
+        return self.serve_handler(partial(Handler, directory=str(directory)))
+
+    BUILT = 'EXPORTABLE = true\nFETCH = function() end\nINSTALL = "echo built > f"'
+
+    def shell_held(self, index: Path, asked: Path, go: Path) -> Path:
+        """local.tool@v1 behind `index`, its shell a function that, under HOLD, says it was
+        asked and then waits for `go`."""
+        return self.write_manifest(
+            f'PACKAGE_DEPOTS = {{ "{index.as_posix()}" }}\n'
+            "DEFAULT_SHELL = function()\n"
+            '  if os.getenv("HOLD") then\n'
+            f'    io.open("{asked}", "w"):close()\n'
+            f'    while not io.open("{go}") do end\n'
+            "  end\n"
+            "  return ENVY_SHELL.SH\nend\n"
+            'PACKAGES = { { spec = "local.tool@v1", source = "tool.lua" } }\n')
+
+    def held_run(self, how: str):
+        """An envy whose archive was no good, now waiting for its shell: (proc, go, m, trace)."""
+        asked, go = self.work / "asked", self.work / "shell-go"
+        for f in (asked, go):
+            f.unlink(missing_ok=True)
+        index = self.make_temp_dir("index") / "depot.txt"
+        index.touch()
+        self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{self.BUILT}\n')
+        m = self.shell_held(index, asked, go)  # exported under its own shell: that is its key
+        out = self.make_temp_dir("depot")
+        exported = self.run_envy("export", "-o", out, "--manifest", m)
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        index.write_text(exported.stdout, encoding="utf-8")
+        test_config.rmtree(self.cache_root / "packages")
+        self.spoil(index, {"tool": next(out.glob("local.tool@*"))}, how)
+        trace = self.make_temp_dir("trace") / "t.jsonl"
+        proc = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), f"--trace=file:{trace}",
+             "install", "--manifest", str(m)],
+            env={**test_config.get_test_env(), "HOLD": "1"},
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.await_condition(asked.exists, "the shell being asked for", proc)
+        return proc, go, m, trace
+
+    def outcome(self, proc, trace: Path) -> str:
+        _, err = proc.communicate(timeout=30)
+        self.assertEqual(0, proc.returncode, err)
+        return next(e.raw["outcome"] for e in TraceParser(trace).parse()
+                    if e.event == "pkg_outcome" and e.spec == "local.tool@v1")
+
+    def test_an_entry_is_free_while_its_builder_waits_for_the_shell(self):
+        """Whoever else needs the package builds it, and the one that waited takes that."""
+        proc, go, m, trace = self.held_run("wrong bytes")
+        other = self.make_temp_dir("other") / "envy.lua"  # else it waits for m's install lock
+        other.write_text(m.read_text("utf-8"), encoding="utf-8")
+        (other.parent / "tool.lua").write_text((self.work / "tool.lua").read_text("utf-8"))
+        run = self.run_envy("install", "--manifest", other, "--ignore-depot", timeout=15)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"local.tool@v1": "installed"}, run.outcomes())
+        entry, = self.pkg_entries("local.tool@v1")
+        built = (entry / "pkg" / "f").stat()
+        go.touch()
+        self.assertEqual("cache_hit", self.outcome(proc, trace))
+        self.assertEqual(built, (entry / "pkg" / "f").stat())
+
+    def test_a_package_is_built_after_its_archive_was_no_good(self):
+        for how in self.SPOILED:
+            with self.subTest(spoiled=how):
+                test_config.rmtree(self.cache_root / "packages")
+                proc, go, _, trace = self.held_run(how)
+                go.touch()
+                self.assertEqual("installed", self.outcome(proc, trace))
+                entry, = self.pkg_entries("local.tool@v1")
+                self.assertEqual("built\n", (entry / "pkg" / "f").read_text())
+                self.assertTrue((entry / "envy-complete").exists())
+                self.assertEqual([], list((self.cache_root / "locks").iterdir()))
+
+    def test_a_shell_that_fails_after_the_archive_did_fails_the_package(self):
+        index = self.make_temp_dir("index") / "depot.txt"
+        index.touch()
+        self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{self.BUILT}\n')
+        m = self.write_manifest(
+            f'PACKAGE_DEPOTS = {{ "{index.as_posix()}" }}\n'
+            'DEFAULT_SHELL = function() if os.getenv("BAD") then error("no shell today") end\n'
+            "  return ENVY_SHELL.SH end\n"
+            'PACKAGES = { { spec = "local.tool@v1", source = "tool.lua" } }\n')
+        out = self.make_temp_dir("depot")
+        exported = self.run_envy("export", "-o", out, "--manifest", m)
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        index.write_text(exported.stdout, encoding="utf-8")
+        env = {**test_config.get_test_env(), "BAD": "1"}
+        test_config.rmtree(self.cache_root / "packages")
+        whole = self.install(m, env=env, timeout=30)
+        self.assertEqual({"local.tool@v1": "imported"}, whole.outcomes(), whole.stderr)
+
+        test_config.rmtree(self.cache_root / "packages")
+        self.spoil(index, {"tool": next(out.glob("local.tool@*"))}, "wrong bytes")
+        run = self.install(m, env=env, timeout=30)
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertIn("no shell today", run.stderr)
+        self.assertFalse(self.pkg_complete("local.tool@v1"))
+        self.assertEqual([], list((self.cache_root / "locks").iterdir()))
 
 
 if __name__ == "__main__":

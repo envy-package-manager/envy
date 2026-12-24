@@ -5,6 +5,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -12,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -1059,4 +1061,31 @@ TEST_CASE("cache::key round-trips with util_parse_archive_filename") {
   CHECK(parsed->platform == "darwin");
   CHECK(parsed->arch == "arm64");
   CHECK(parsed->hash_prefix == "abcdef");
+}
+
+TEST_CASE("cache_write_refused: only a want of the right to write") {
+  for (auto const refused : { std::errc::permission_denied,
+                              std::errc::operation_not_permitted,
+                              std::errc::read_only_file_system }) {
+    CHECK(envy::cache_write_refused(std::make_error_code(refused)));
+    std::error_code const os{ static_cast<int>(refused), std::generic_category() };
+    CHECK(envy::cache_write_refused(os));
+  }
+  for (auto const broken : { std::errc::no_space_on_device,
+                             std::errc::not_a_directory,
+                             std::errc::no_such_file_or_directory,
+                             std::errc::io_error,
+                             std::errc::too_many_files_open,
+                             std::errc::device_or_resource_busy }) {
+    CHECK_FALSE(envy::cache_write_refused(std::make_error_code(broken)));
+  }
+  CHECK_FALSE(envy::cache_write_refused({}));
+#ifdef _WIN32
+  constexpr int kAccessDenied{ 5 }, kWriteProtect{ 19 }, kSharingViolation{ 32 };
+  CHECK(envy::cache_write_refused({ kAccessDenied, std::system_category() }));
+  CHECK_FALSE(envy::cache_write_refused({ kSharingViolation, std::system_category() }));
+#else
+  CHECK(envy::cache_write_refused({ EROFS, std::system_category() }));
+  CHECK(envy::cache_write_refused({ EACCES, std::system_category() }));
+#endif
 }

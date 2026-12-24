@@ -84,6 +84,7 @@ struct shell_run_cfg {
   resolved_shell shell{ shell_resolve_default(nullptr) };
   bool check{ true };
   shell_terminal terminal{ shell_terminal::DETACHED };
+  bool payload{ false };  // it makes a payload's files: platform::payload_umask, on POSIX
 };
 
 shell_choice shell_parse_choice(std::optional<std::string_view> value);

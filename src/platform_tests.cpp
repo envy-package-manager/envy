@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -14,6 +15,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace envy {
 
@@ -432,6 +437,66 @@ TEST_CASE(
         std::string::npos);
   CHECK(units() == 32766);  // a refusal leaves the value as it was
   platform::env_var_unset(kName);
+}
+
+#endif  // _WIN32
+
+TEST_CASE("payload_umask: gives readers back what a umask takes, and writers nothing") {
+  using platform::payload_umask;
+  static_assert(payload_umask(0) == 0);
+  static_assert(payload_umask(002) == 002);  // a group's shared cache
+  static_assert(payload_umask(007) == 002);
+  static_assert(payload_umask(022) == 022);
+  static_assert(payload_umask(027) == 022);
+  static_assert(payload_umask(077) == 022);
+  static_assert(payload_umask(0777) == 0722);  // the owner's own bits are left alone
+  for (unsigned mask{ 0 }; mask <= 0777; ++mask) {
+    CHECK((payload_umask(mask) & ~mask) == 0);  // never takes more
+    CHECK(payload_umask(payload_umask(mask)) == payload_umask(mask));
+  }
+}
+
+#ifndef _WIN32
+
+TEST_CASE("payload_umask_scope: the first sets the umask and the last puts it back") {
+  auto const current{ [] {
+    mode_t const mask{ ::umask(0) };
+    ::umask(mask);
+    return mask;
+  } };
+  constexpr mode_t kOther{ 0135 };  // no umask of ours: whether a scope set one shows
+  mode_t const inherited{ current() };
+  auto const payload{ static_cast<mode_t>(platform::payload_umask(inherited)) };
+
+  SUBCASE("nested, or ending in the order they began") {
+    ::umask(kOther);
+    std::optional<platform::payload_umask_scope> first{ std::in_place };
+    CHECK(current() == payload);
+    ::umask(kOther);
+    std::optional<platform::payload_umask_scope> second{ std::in_place };
+    CHECK(current() == kOther);
+    first.reset();
+    CHECK(current() == kOther);
+    second.reset();
+    CHECK(current() == inherited);
+    { platform::payload_umask_scope const again; }
+    CHECK(current() == inherited);
+  }
+
+  SUBCASE("on many threads") {
+    ::umask(kOther);
+    {
+      std::vector<std::jthread> threads;
+      for (int i{ 0 }; i < 8; ++i) {
+        threads.emplace_back([] {
+          for (int n{ 0 }; n < 200; ++n) { platform::payload_umask_scope const scope; }
+        });
+      }
+    }
+    CHECK(current() == inherited);
+  }
+
+  ::umask(inherited);
 }
 
 #endif  // _WIN32

@@ -369,12 +369,24 @@ struct cache_impl {
   path packages_dir() const { return root_ / "packages"; }
   path locks_dir() const { return root_ / "locks"; }
 
-  // The lock file for `key`, in a locks/ that exists.
   path keyed_lock(std::string_view kind, std::string_view key) const {
     auto const digest{ blake3_hash(key.data(), key.size()) };
-    std::filesystem::create_directories(locks_dir());
     return locks_dir() /
            (std::string{ kind } + "." + util_bytes_to_hex(digest.data(), 8) + ".lock");
+  }
+
+  // Waits for `lock`, which work that writes takes; `why` says what does, for a cache that
+  // can't be written.
+  platform::file_lock lock_to_write(path const &lock,
+                                    platform::file_lock::contended_cb_t on_contended,
+                                    std::string const &why) const {
+    try {
+      std::filesystem::create_directories(locks_dir());
+      return platform::file_lock{ lock, std::move(on_contended) };
+    } catch (std::system_error const &e) {
+      if (!cache_write_refused(e.code())) { throw; }
+      throw_runtime_error({ why, ", and the cache is read-only: ", e.what() });
+    }
   }
 };
 
@@ -390,6 +402,7 @@ struct cache::scoped_entry_lock::impl {
   bool preserve_fetch_{ false };
   std::optional<std::int64_t> source_date_;
   std::set<fetched_item> fetched_;  // empty when FETCH left something outside fetch/
+  platform::payload_umask_scope const modes_;
 
   impl(path entry_dir,
        platform::file_lock lock,
@@ -430,10 +443,11 @@ envy::cache::ensure_result ensure_entry(
     throw envy::cache_read_only_miss{ std::string{ pkg_identity } };
   }
 
-  std::filesystem::create_directories(impl.locks_dir());
-
   auto const lock_wait_start{ std::chrono::steady_clock::now() };
-  envy::platform::file_lock lock{ lock_path, on_lock_contended };
+  auto lock{ impl.lock_to_write(lock_path,
+                                on_lock_contended,
+                                "'" + std::string{ pkg_identity } + "' " +
+                                    envy::kCacheReadOnlyMissText) };
   auto const lock_acquired_at{ std::chrono::steady_clock::now() };
   auto const wait_duration_ms{ std::chrono::duration_cast<std::chrono::milliseconds>(
                                    lock_acquired_at - lock_wait_start)
@@ -666,6 +680,14 @@ void cache::set_root_overridden(bool overridden) { m->root_overridden_ = overrid
 
 bool cache::root_overridden() const { return m->root_overridden_; }
 
+bool cache_write_refused(std::error_code const &ec) {
+  // Windows: open elsewhere for now, which MSVC also calls permission_denied. POSIX: EPIPE.
+  constexpr int kSharingViolation{ 32 };
+  if (ec == std::error_code{ kSharingViolation, std::system_category() }) { return false; }
+  return ec == std::errc::permission_denied || ec == std::errc::operation_not_permitted ||
+         ec == std::errc::read_only_file_system;
+}
+
 cache_read_only_miss::cache_read_only_miss(std::string identity)
     : std::runtime_error{ "'" + identity + "' " + kCacheReadOnlyMissText },
       identity_{ std::move(identity) } {}
@@ -766,18 +788,28 @@ cache::ensure_result cache::ensure_spec(
                       on_lock_contended);
 }
 
-platform::file_lock cache::lock_install(path const &manifest,
-                                        bool wait,
-                                        platform::file_lock::contended_cb_t on_contended) {
+std::optional<platform::file_lock> cache::lock_install(
+    path const &manifest,
+    bool wait,
+    platform::file_lock::contended_cb_t on_contended) {
   path const lock{ m->keyed_lock("install",
                                  util_normalized_path(util_canonical_path(manifest))) };
-  return wait ? platform::file_lock{ lock, std::move(on_contended) }
-              : platform::file_lock::try_acquire(lock);
+  try {
+    std::filesystem::create_directories(m->locks_dir());
+    return wait ? platform::file_lock{ lock, std::move(on_contended) }
+                : platform::file_lock::try_acquire(lock);
+  } catch (std::system_error const &e) {
+    if (!cache_write_refused(e.code())) { throw; }
+    tui::debug("cache: read-only, so no install lock: %s", e.what());
+    return std::nullopt;
+  }
 }
 
 platform::file_lock cache::lock_setup(std::string_view key,
                                       platform::file_lock::contended_cb_t on_contended) {
-  return platform::file_lock{ m->keyed_lock("setup", key), std::move(on_contended) };
+  return m->lock_to_write(m->keyed_lock("setup", key),
+                          std::move(on_contended),
+                          std::string{ key } + " has to run");
 }
 
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {

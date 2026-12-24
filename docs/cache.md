@@ -91,6 +91,12 @@ This uses the same locking strategy as spec and package installation (see Lockin
   2. Exclusive creation: grab lock, re-check marker (someone else may have finished), proceed if still missing.
 - Lock files (`locks/...`) exist only while holding the lock—`cache::scoped_entry_lock` destroys them on destruction.
 
+### Read-Only Caches
+A cache envy may not write—baked into an image, mounted read-only, another user's—serves all it holds. `install` and `vendor` then run without `install.{hash16}.lock`, and only `ENVY_INSTALLING` refuses one below itself. The first thing that must write—a missing package or spec, a SETUP pair whose CHECK says no—fails, naming itself and the cache. Only a refused write counts (`EACCES`, `EPERM`, `EROFS`); any other lock failure is an error.
+
+### Modes
+Modes are payload, so a umask's effect on readers is undone while an entry's lock is held: 027 and 077 build what 022 does. Its effect on writers stands—002 keeps a shared cache group-writable. SETUP pairs, `COMMANDS`, tools and files outside the cache keep the caller's umask, but for one thing: a umask is process-wide, so what a SETUP *function* writes itself (`io.open`, `envy.write`) while another package builds gets the payload's.
+
 ### Cache-Managed Packages (Standard)
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.
 - Workspace separates `fetch/` and `fetched-before/` (persist across failures) and `work/` (ephemeral, wiped each attempt).

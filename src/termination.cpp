@@ -540,6 +540,7 @@ pid_t live_script::fork(bool detached) {
   pid_t const child{ ::fork() };
   if (child == 0) {
     termination_restore_inherited();  // before any signal: envy's handler is not for here
+    ::signal(SIGINT, SIG_DFL);  // or termination_in_background sees envy's own `&` below
 #if defined(__linux__)
     // Reaches a script when envy is SIGKILLed; nothing does on macOS.
     ::prctl(PR_SET_PDEATHSIG, SIGKILL);

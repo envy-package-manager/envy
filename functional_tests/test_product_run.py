@@ -717,6 +717,47 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
+    def test_a_link_beside_its_own_launcher_runs(self) -> None:
+        """An alias in the bin dir, a bin dir linked whole, and one linked file by file."""
+        tools = self.a / "tools"
+        (tools / "alias").symlink_to("tool")
+        (tools / "alias2").symlink_to(tools / "alias")
+        (self.tree / "linked").symlink_to(tools)
+        farm = self.tree / "a farm"
+        farm.mkdir()
+        (farm / "tool").symlink_to(tools / "tool")
+        (farm / "envy").symlink_to(os.path.relpath(tools / "envy", farm))
+        for argv, cwd in (([tools / "alias"], self.tree), (["./alias"], tools),
+                          (["bash", "alias"], tools), ([tools / "alias2"], self.tree),
+                          ([self.tree / "linked" / "tool"], self.tree),
+                          ([farm / "tool"], self.tree), (["./tool"], farm)):
+            with self.subTest(argv=argv):
+                self.assertRanA(self.call([*argv, "x y"], cwd=cwd), ["x y"])
+
+    def test_a_link_away_from_its_launcher_says_what_to_run(self) -> None:
+        """~/bin/tool finds no launcher, or, in another project's bin dir, that project's."""
+        b = self.simple("b", "B", _env_a())
+        real = self.wrapper(self.a).resolve()
+        links = self.tree / "my links"
+        links.mkdir()
+        (links / "abs").symlink_to(real)
+        (links / "rel").symlink_to(os.path.relpath(real, links))
+        (links / "chain").symlink_to("abs")
+        (b / "tools" / "theirs").symlink_to(real)
+        path = dict(self.env, PATH=f"{links}{os.pathsep}{self.env['PATH']}")
+        for argv, cwd, env in (([links / "abs"], self.tree, None), (["./rel"], links, None),
+                               (["bash", "rel"], links, None),
+                               ([links / "chain"], self.tree, None),
+                               (["bash", "-c", "abs x"], self.tree, path),
+                               ([b / "tools" / "theirs"], self.tree, None)):
+            with self.subTest(argv=argv):
+                r = self.call([*argv, "x"], cwd=cwd, env=env)
+                self.assertEqual((1, ""), (r.returncode, r.stdout), r.stderr)
+                self.assertIn("is a link", r.stderr)
+                self.assertIn(str(real), r.stderr)
+                self.assertNotIn("No such file", r.stderr)
+        self.assertRanA(self.call([real, "x"]), ["x"])
+
     def test_the_launcher_hands_envy_the_callers_path(self) -> None:
         """It drops its own directory for the programs it runs, and only for those."""
         mine = str(self.a / "tools")

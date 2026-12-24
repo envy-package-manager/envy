@@ -132,13 +132,14 @@ install_lock_scope::install_lock_scope(char const *cmd,
         auto const *const v{ env_get(env_pristine(), kEnvInstalling) };
         return v ? *v : std::string{};
       }() },
-      lock_{ c.lock_install(m.manifest_path, !run_chain_installing(above_, key_), [&] {
+      below_{ run_chain_installing(above_, key_) },
+      lock_{ c.lock_install(m.manifest_path, !below_, [&] {
         tui::info("%s: waiting for another envy installing %s",
                   cmd,
                   m.manifest_path.string().c_str());
         return false;
       }) } {
-  if (lock_) {
+  if (lock_ ? static_cast<bool>(*lock_) : !below_) {
     installing_.emplace(run_chain_with_installing(above_, key_));
   } else if (required) {
     throw_runtime_error({ cmd,

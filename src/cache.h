@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace envy {
@@ -152,6 +153,10 @@ class cache_read_only_miss : public std::runtime_error {
   std::string identity_;
 };
 
+// Whether `ec` is what a cache its user may only read answers a write with: one baked into
+// an image, mounted read-only, or another user's. A full or broken disk is none of these.
+bool cache_write_refused(std::error_code const &ec);
+
 class cache : unmovable {
  public:
   using path = std::filesystem::path;
@@ -260,9 +265,11 @@ class cache : unmovable {
 
   // Held by an install of `manifest` for its run; one per manifest, whatever the cache
   // entries. With `wait` false it never waits: empty while another install holds it.
-  platform::file_lock lock_install(path const &manifest,
-                                   bool wait,
-                                   platform::file_lock::contended_cb_t on_contended = {});
+  // nullopt when the cache can't be written: what it holds whole installs all the same.
+  std::optional<platform::file_lock> lock_install(
+      path const &manifest,
+      bool wait,
+      platform::file_lock::contended_cb_t on_contended = {});
 
   // Held while a SETUP pair runs; `key` names the package and the pair.
   platform::file_lock lock_setup(std::string_view key,

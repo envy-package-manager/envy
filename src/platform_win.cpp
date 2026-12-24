@@ -799,6 +799,10 @@ int spawn_and_wait(std::filesystem::path const &binary,
 
 }  // namespace
 
+payload_umask_scope::payload_umask_scope() {}
+payload_umask_scope::~payload_umask_scope() {}
+void set_script_umask(bool) noexcept {}
+
 int exec_process(std::filesystem::path const &binary,
                  char **argv,
                  std::vector<std::string> env) {

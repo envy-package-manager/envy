@@ -43,8 +43,8 @@ class live_script : unmovable {
   live_script();
   ~live_script();  // kills a child not waited for, and all it started
 
-  // fork(), with no moment at which a signal could miss the child. The child has envy's
-  // inherited dispositions; a detached one leads a session of its own, with no terminal.
+  // fork(), with no moment at which a signal could miss the child. It has the dispositions
+  // envy inherited, but SIGINT's default; a detached one leads a session, with no terminal.
   pid_t fork(bool detached);
 
   // The child's waitpid status, or nullopt while it runs and `block` is false. A detached

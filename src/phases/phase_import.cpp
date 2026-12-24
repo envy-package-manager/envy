@@ -5,6 +5,7 @@
 #include "extract.h"
 #include "fetch.h"
 #include "package_depot.h"
+#include "phase_check.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "platform.h"
@@ -87,7 +88,7 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   }
 }
 
-void run_import_phase(pkg *p, engine &) {
+void run_import_phase(pkg *p, engine &eng) {
   phase_trace_scope const phase_scope{ p->cfg->identity,
                                        pkg_phase::pkg_import,
                                        std::chrono::steady_clock::now() };
@@ -198,7 +199,7 @@ void run_import_phase(pkg *p, engine &) {
       return std::nullopt;
     }
   }() };
-  if (!imported) { return; }
+  if (!imported) { return check_again_without_depot(p, eng); }
 
   std::string const label{ "[" + p->cfg->identity + "]" };
   switch (*imported) {
@@ -223,6 +224,7 @@ void run_import_phase(pkg *p, engine &) {
     case depot_import::NOTHING:
       tui::warn("depot: archive %s did not populate pkg/ or fetch/ directories",
                 location->url.c_str());
+      check_again_without_depot(p, eng);
       return;
   }
 }
