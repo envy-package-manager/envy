@@ -223,7 +223,14 @@ std::string shell_cmd_script(std::string_view script, bool check) {
            (s.size() == word.size() || !util_ascii_is_alnum(s[word.size()]));
   } };
 
+  // A bare `exit /b` ends `cmd /c` with 0, and %errorlevel% on the failing line itself
+  // would be the one before it: a line of its own reads the right one.
   std::string out{ "@echo off\r\n" };
+  if (check) {
+    out +=
+        "goto :__envy_script\r\n:__envy_failed\r\n@exit /b %errorlevel%\r\n"
+        ":__envy_script\r\n";
+  }
   bool listing{ false };    // between a `for`'s `in (` and its `)`
   bool continued{ false };  // the line before ended in `^`
   for (std::size_t at{ 0 }; at < script.size();) {
@@ -231,41 +238,38 @@ std::string shell_cmd_script(std::string_view script, bool check) {
     std::string_view const line{ script.substr(at, end - at) };
     at = end + (script.substr(end, 2) == "\r\n" ? 2 : 1);
 
-    bool quoted{ false }, escaped{ false }, closes{ false }, opens{ false };
-    std::size_t opened{ 0 };
-    for (std::size_t i{ 0 }; i < line.size(); ++i) {
+    auto const text{ past(line, " \t@") };
+    bool const inert{ !continued &&
+                      (text.empty() || text.front() == ':' || leads(text, "rem")) };
+
+    bool quoted{ false }, escaped{ false }, opens{ false }, chained{ false };
+    for (std::size_t i{ 0 }; i < line.size() && !inert; ++i) {
       char const c{ line[i] };
       if (std::exchange(escaped, !escaped && !quoted && c == '^')) {
         opens = false;
         continue;
       }
       if (c == '"') { quoted = !quoted; }
-      if (!quoted && c == ')') { closes = true; }
-      if (c != ' ' && c != '\t') {
-        opens = !quoted && c == '(';
-        opened = i;
-      }
+      if (c != ' ' && c != '\t') { opens = !quoted && c == '('; }
+      if (quoted) { continue; }
+      chained = chained || c == '&' || c == '|';
+      if (c == ')') { listing = false; }
+      if (c != '(') { continue; }
+      auto const head{ line.substr(0, i) };  // does a word `in` come before the `(`?
+      auto const last{ head.find_last_not_of(" \t") };
+      listing = listing || (last != std::string_view::npos && last >= 2 &&
+                            leads(head.substr(last - 1), "in") &&
+                            !util_ascii_is_alnum(head[last - 2]));
     }
 
-    auto const text{ past(line, " \t@") };
-    bool const inert{ !continued &&
-                      (text.empty() || text.front() == ':' || leads(text, "rem")) };
     auto const after{ past(text, ") \t") };  // `) else x` and `) do x` check their x
-    bool const closing{ text.starts_with(')') && !leads(after, "else") &&
+    bool const closing{ text.starts_with(')') && !chained && !leads(after, "else") &&
                         !leads(after, "do") };
-    listing = listing && !closes;
     out += line;
     if (check && !(inert || closing || listing || opens || quoted || escaped)) {
-      out += "|| exit /b";  // no space before it: `set X=v` would keep that
+      out += "|| goto :__envy_failed";  // no space first: `set X=v` would keep it
     }
     out += "\r\n";
-
-    if (opens) {  // a word `in` before the `(`?
-      auto const head{ line.substr(0, opened) };
-      auto const last{ head.find_last_not_of(" \t") };
-      listing = last != std::string_view::npos && last >= 2 &&
-                leads(head.substr(last - 1), "in") && !util_ascii_is_alnum(head[last - 2]);
-    }
     continued = escaped;
   }
   return out;

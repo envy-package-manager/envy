@@ -614,7 +614,7 @@ std::wstring build_command_line_builtin(shell_choice shell,
   // By full path: a bare name would search the cwd, which may be a project's bin dir.
   std::wstring const quoted{ L"\"" + script_path.wstring() + L"\"" };
   if (shell != shell_choice::powershell) {
-    return L"\"" + system_dir() + L"\\cmd.exe\" /D /V:ON /S /C \"" + quoted + L"\"";
+    return L"\"" + system_dir() + L"\\cmd.exe\" /D /V:OFF /S /C \"" + quoted + L"\"";
   }
   std::wstring line{ L"\"" + powershell_exe() + L"\"" };
   for (std::string_view const flag : kPowershellFlags) {

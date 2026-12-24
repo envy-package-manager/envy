@@ -37,15 +37,19 @@ TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longe
     "for %%i in (\n  1\n  2\n) do echo %%i{}\necho c{}\n",
     "for %%i IN (\n  1\n  2) do (\n  echo %%i{}\n)\n",
     "(\n  echo begin (\n  echo a{}\n) > out.txt\n",
+    "for %%i in (1 2\n  3) do echo %%i{}\necho c{}\n",
+    "rem which to look in (\necho a{}\n",
+    "if exist x (\n  echo a{}\n) & tool.exe{}\n(\n  echo \"&\"{}\n) > out.txt\n",
     "tool.exe --a ^\n  --b ^\n  rem{}\necho c{}\n",
     "echo a^^{}\necho a^({}\necho \"^\"{}\necho \"(\"{}\necho it's 5\"\n",
   };
   for (std::string const marked : kScripts) {
     CAPTURE(marked);
-    std::string plain, unchecked{ "@echo off\r\n" }, checked{ unchecked };
+    std::string plain, unchecked{ "@echo off\r\n" };
+    std::string checked{ shell_cmd_script("", true) };
     for (std::size_t i{ 0 }; i < marked.size(); ++i) {
       if (marked.compare(i, 2, "{}") == 0) {
-        checked += "|| exit /b";
+        checked += "|| goto :__envy_failed";
         ++i;
         continue;
       }
@@ -58,7 +62,10 @@ TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longe
     CHECK(shell_cmd_script(plain, false) == unchecked);
     CHECK(shell_cmd_script(unchecked.substr(11), true) == checked);  // CRLF in, too
   }
-  CHECK(shell_cmd_script("echo a", true) == "@echo off\r\necho a|| exit /b\r\n");
+  CHECK(shell_cmd_script("echo a", true) ==
+        "@echo off\r\ngoto :__envy_script\r\n:__envy_failed\r\n"
+        "@exit /b %errorlevel%\r\n:__envy_script\r\n"
+        "echo a|| goto :__envy_failed\r\n");
 }
 
 #ifndef _WIN32
