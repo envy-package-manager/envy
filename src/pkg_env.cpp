@@ -35,6 +35,11 @@ namespace {
 
 constexpr char kWorkShell[]{ "DEFAULT_SHELL" };  // no package's: identities hold a '.'
 
+// What a mark is one of: the same package in another cache is other work.
+std::string runs_above_key(manifest const &m, std::filesystem::path const &cache_root) {
+  return run_chain_key(cache_root) + '\n' + run_chain_key(m.manifest_path);
+}
+
 bool runs_above(engine const *eng, std::string const &mark) {
   // As inherited: env_pristine throws on another envy's activation, which this outlives.
   static std::string const above{ [] {
@@ -44,7 +49,7 @@ bool runs_above(engine const *eng, std::string const &mark) {
   }() };
   manifest const *const m{ eng ? eng->get_manifest() : nullptr };
   return m && !above.empty() &&
-         run_chain_running(above, run_chain_key(m->manifest_path), mark);
+         run_chain_running(above, runs_above_key(*m, eng->cache_root()), mark);
 }
 
 }  // namespace
@@ -199,7 +204,7 @@ shell_env_t pkg_env_for_phase(pkg *p,
     }
   }
   if (m) {
-    std::string const key{ run_chain_key(m->manifest_path) };
+    std::string const key{ runs_above_key(*m, p->cache_ptr->root()) };
     auto const add{ [&](std::string const &mark) {
       auto const *const above{ env_get(env, kEnvRunsAbove) };
       env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));

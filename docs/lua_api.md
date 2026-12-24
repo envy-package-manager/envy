@@ -166,7 +166,7 @@ scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interac
 All relative paths resolve against phase's run_dir. An empty path (`nil` included) is an error, `envy.exists` too—never the run_dir itself; write `"."` for that.
 
 ### envy.copy(src, dst)
-Copy file or directory recursively, as `cp -R` does; creates parent directories. A tree's symlinks stay links—even dangling, or pointing outside it—while a link named as `src` is followed. Merges into an existing directory, replacing files and links. A directory never copies into itself.
+Copy file or directory recursively, as `cp -R` does; creates parent directories. A tree's symlinks stay links—even dangling, or pointing outside it—while a link named as `src` is followed. Merges into an existing directory, replacing files and links in the way. Copies are dated now: Python bytecode stays valid through `envy.move`, not a copy. A directory never copies into itself.
 
 ### envy.move(src, dst)
 Move/rename file, link or directory; a file or link moves into an existing directory.

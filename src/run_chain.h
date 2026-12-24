@@ -11,7 +11,8 @@
 namespace envy {
 
 // What runs above this call, as the environment carries it down a call chain, each a JSON
-// value keyed by run_chain_key; a malformed or too deeply nested value counts as absent:
+// value keyed by run_chain_key (the last also by cache); a malformed or too deeply nested
+// value counts as absent:
 // - kEnvRunInstalled: { key: { "digest": hex, "installed": true | [query...] } }, the
 //   COMMANDS install passes that covered a manifest, valid while its inputs still digest
 //   the same;

@@ -343,6 +343,14 @@ class TestLinksAreKept(EnvyTestCase):
         self.assertEqual("mine", (dst / "mine").read_text(encoding="utf-8"))
         self.assertEqual("untouched", elsewhere.read_text(encoding="utf-8"))
 
+    def test_a_directory_replaces_a_link_or_file_of_its_name(self):
+        src, dst, outside = self.tree(), self.make_temp_dir("out"), self.make_temp_dir("outside")
+        (dst / "lib").symlink_to(outside, target_is_directory=True)
+        (dst / "share").write_text("a file", encoding="utf-8")
+        self.copy(src, dst)
+        self.assertCopied(dst)
+        self.assertEqual([], list(outside.iterdir()), "written through the link")
+
     def test_a_link_named_as_the_source_is_followed(self):
         src, link = self.tree(), self.work / "link"
         link.symlink_to(src)

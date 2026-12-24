@@ -991,6 +991,29 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertIn("local.own@v1 started this call and is waiting for it", r.stderr)
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_the_same_package_in_another_cache_is_no_caller(self):
+        """Another envy building local.own in another cache ends, so waiting for it is fine."""
+        other, err = self.make_temp_dir("other"), self.work / "err"
+        ask = (f"'{self.envy}' --cache-root '{other}'"
+               f" package local.own@v1 --manifest '{self.work / 'envy.lua'}'")
+        until = "for i in $(seq 200); do {} && break; sleep 0.05; done"
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\nBUILD = [==[\n'
+            f"cd '{self.work}'\n"
+            "if mkdir outer 2>/dev/null; then\n"
+            f"  {ask} >/dev/null 2>&1 &\n"
+            f"  {until.format('test -e held')}\n"
+            f"  ({until.format('grep -q release err')}; touch freed) &\n"
+            f"  {ask} 2>err\n"
+            f"else touch held; {until.format('test -e freed')}; fi\n]==]\n"
+            + NOTHING_TO_INSTALL)
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own)))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("release", err.read_text("utf-8"))
+        self.assertNotIn("started this call", err.read_text("utf-8"))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_call_left_behind_waits_for_its_caller(self):
         """The same call in the background is no deadlock: it runs once the pair is done."""
         err, waited = self.work / "err", self.work / "waited"

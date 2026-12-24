@@ -397,6 +397,12 @@ std::uint64_t tree_copy(std::filesystem::path const &src,
     if (fs::create_directory(to, ec)) { made.emplace_back(from, to); }
     check(to, ec);
   } };
+  auto const clear{ [](fs::path const &to, std::error_code &ec) {  // but a directory
+    if (auto const there{ fs::symlink_status(to, ec) };
+        fs::exists(there) && !fs::is_directory(there)) {
+      fs::remove(to, ec);
+    }
+  } };
   std::vector<tree_entry const *> work;
   std::vector<fs::path> links;
   work.reserve(entries.size());
@@ -404,7 +410,9 @@ std::uint64_t tree_copy(std::filesystem::path const &src,
   make(src, dst);
   for (auto const &e : entries) {
     if (e.kind == tree_entry_kind::DIRECTORY) {
-      make(src / fs::path{ e.relpath }, dst / fs::path{ e.relpath });
+      fs::path const to{ dst / fs::path{ e.relpath } };
+      clear(to, ec);
+      make(src / fs::path{ e.relpath }, to);
       continue;
     }
     work.push_back(&e);
@@ -425,21 +433,15 @@ std::uint64_t tree_copy(std::filesystem::path const &src,
     fs::path const from{ src / fs::path{ e.relpath } };
     fs::path const to{ dst / fs::path{ e.relpath } };
     std::error_code ec;
-    auto const clear{ [&] {
-      if (auto const there{ fs::symlink_status(to, ec) };
-          fs::exists(there) && !fs::is_directory(there)) {
-        fs::remove(to, ec);
-      }
-    } };
     if (e.kind == tree_entry_kind::SYMLINK) {
-      clear();
+      clear(to, ec);
       fs::create_symlink(e.symlink_target, to, ec);
       return check(to, ec);
     }
     // Sharing blocks beats copying a large file by two orders of magnitude. False means
     // something is in the way, or the volume or pair of them cannot.
     if (!platform::clone_file(from, to)) {
-      clear();
+      clear(to, ec);
       fs::copy_file(from, to, ec);
       check(to, ec);
     }
