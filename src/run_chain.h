@@ -18,8 +18,8 @@ namespace envy {
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
 // - kEnvInstalling: [key...], the installs holding a manifest's install lock;
 // - kEnvRunHost: { key: [name...] }, the names that are the host's tools, or kRunChainAny,
-//   and the keys of the packages whose SETUP pairs run, kRunChainAgain on one below
-//   itself.
+//   and what is running (pkg_runs_above): the keys of bootstrap members building, and
+//   "<key>#setup:<pair>", kRunChainAgain on one below itself.
 inline constexpr char kRunChainAny[]{ "*" };
 inline constexpr char kRunChainAgain[]{ "+" };
 

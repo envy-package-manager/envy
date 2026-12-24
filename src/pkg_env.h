@@ -39,8 +39,15 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
 // The pre-activation env plus the ENV of p's `phase` closure, deepest first (ties by key);
 // payload phases under deploy_active also get the bin dir behind it, and kEnvPhase, when
 // its launcher finds a manifest (deploy_launcher_finds_manifest). Spec fetches, bootstrap
-// members and SETUP pairs get kEnvRunHost: scripts they find elsewhere can't serve them.
-shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root);
+// members and SETUP pairs -- `pair` names which -- get a mark in kEnvRunHost instead.
+shell_env_t pkg_env_for_phase(pkg *p,
+                              pkg_phase phase,
+                              std::filesystem::path const &root,
+                              std::string_view pair = {});
+
+// Whether a kEnvRunHost mark says that `p`'s SETUP pair `pair` -- if empty, the build of
+// bootstrap member `p` -- started this process: waiting for it here would never end.
+bool pkg_runs_above(pkg const *p, std::string_view pair = {});
 
 // envy.run's base env: pkg_env_for_phase at the context's phase and root (builtin_shell
 // or not), or the pre-activation env when the context names no package or no root.

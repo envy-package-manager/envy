@@ -735,8 +735,7 @@ void engine::wait_for_completion(std::vector<pkg_key> const &keys) {
 }
 
 void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pair_names) {
-  // Pair name → task key; the selection closure guarantees every DEPENDS
-  // target of a selected pair is itself selected.
+  // Pair name → task key. A DEPENDS target without one is done: it runs above this call.
   std::unordered_map<std::string, std::string> key_of;
   for (auto const &name : pair_names) {
     key_of.emplace(name, parent->key.canonical() + std::string{ kSetupPairInfix } + name);
@@ -747,7 +746,9 @@ void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pa
 
     std::vector<task_engine::edge> sibling_edges;
     for (auto const &dep : parent->setup_pairs.at(name).depends) {
-      sibling_edges.push_back({ key_of.at(dep), 1 });
+      if (auto const it{ key_of.find(dep) }; it != key_of.end()) {
+        sibling_edges.push_back({ it->second, 1 });
+      }
     }
 
     // A pair's row is its package's row: `key` spells out options and pair, DISPLAY

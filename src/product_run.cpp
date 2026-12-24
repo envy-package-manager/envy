@@ -4,10 +4,12 @@
 #include "env_ops.h"
 #include "manifest.h"
 #include "pkg.h"
+#include "pkg_env.h"
 #include "platform.h"
 #include "product_util.h"
 #include "util.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <system_error>
 #include <variant>
@@ -32,7 +34,12 @@ std::string product_run_program(std::string const &value,
                                         anchor.root,
                                         path_list ? *path_list : std::string{},
                                         std::filesystem::current_path()) };
-  if (!found) { throw_runtime_error({ what, " runs '", value, "', not found on PATH" }); }
+  if (!found) {
+    bool const itself{ std::ranges::find(owners, value) != owners.end() };  // `what` says it
+    throw_runtime_error({ what,
+                          itself ? std::string{} : " runs '" + value + "',",
+                          " not found on PATH" });
+  }
   return std::move(*found);
 }
 
@@ -57,7 +64,11 @@ tool_plan product_run_plan(engine &eng,
   auto const anchor{ activation_anchor_read(eng.cache_root(), m.manifest_path) };
   shell_env_t to{ activation_for_tool(eng, m, anchor, live, { provider }) };
   std::string program;
-  auto argv{ product_util_run_argv(provider, name, anchor.root, &program) };
+  auto const dir{ [](pkg *q) { return pkg_predicted_path(q); } };  // installed there
+  auto argv{ product_util_argv(provider,
+                               name,
+                               { .pkg_path = dir, .state_root = anchor.root },
+                               &program) };
   argv.front() = product_run_program(argv.front(),
                                      { program },
                                      std::string{ verb } + ": '" + name + "'",

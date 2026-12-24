@@ -2,6 +2,7 @@
 
 #include "activation.h"
 #include "blake3_util.h"
+#include "cache.h"
 #include "cli.h"
 #include "cmd_install.h"
 #include "deploy.h"
@@ -11,6 +12,7 @@
 #include "phases/phase_check.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
+#include "pkg_env.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
 #include "platform.h"
@@ -158,6 +160,15 @@ tool_plan plan_phase_tool(engine &eng,
     throw_runtime_error({ "bin: '", argv.front(), "' not found on PATH", command });
   }
   return { .argv = std::move(argv), .live = live, .to = std::move(live) };
+}
+
+// Whether a SETUP pair of `p`, whose payload is in place, started this process.
+bool setup_pair_above(pkg &p) {
+  return std::ranges::any_of(p.setup_pairs, [&](auto const &pair) {
+           return pkg_runs_above(&p, pair.first);
+         }) &&
+         (p.type == pkg_type::USER_MANAGED ||
+          cache::is_entry_complete(pkg_predicted_path(&p).parent_path()));
 }
 
 // `envy install [query...]` as typed here, env defaults and all, anchored where this run
@@ -338,8 +349,8 @@ tool_plan plan_command(engine &eng,
 // one runs above this call, then its product; else the product. --product skips COMMANDS;
 // --command fails where the unqualified name would run a product. A command's `install`
 // goes first, once per call chain while the manifest is unchanged. Under a phase, that
-// phase's roots and its products alone: commands never reach a cache entry. A name that
-// means running again what runs above (kEnvRunHost) is the host's tool.
+// phase's roots and its products alone: commands never reach a cache entry. Under a spec
+// fetch, or the Lua of its own load (kEnvRunHost), no graph can say: the host's tool runs.
 std::optional<exec_request> plan_run(
     cmd_bin::cfg const &cfg,
     std::optional<std::filesystem::path> const &cli_cache_root) {
@@ -359,9 +370,11 @@ std::optional<exec_request> plan_run(
   std::string const host_above{ env_text(live, kEnvRunHost) };
   if (!at && (run_chain_running(host_above, key, name) ||
               run_chain_running(host_above, key, kRunChainAny))) {
-    std::string const why{ "'" + name + "' would run again what runs above this call" };
+    std::string const why{ "the project's '" + name +
+                           "' cannot run until what started this call is done" };
     if (cfg.product || cfg.command) { throw_runtime_error({ "bin: ", why }); }
-    std::vector<std::string> argv{ host_program(name, live, ", and envy's " + why) };
+    std::vector<std::string> argv{ host_program(name, live, ", and " + why) };
+    tui::warn("bin: running %s: %s", argv.front().c_str(), why.c_str());
     argv.insert(argv.end(), args.begin(), args.end());
     return exec_request{ .argv = std::move(argv), .from = live, .to = live };
   }
@@ -458,7 +471,8 @@ std::optional<exec_request> plan_run(
                             "'",
                             cfg.product ? product_run_command_hint(*m, name) : "" });
     }
-    product_run_install(eng, { provider });
+    // Below its own SETUP pair it is installed, and runs without those pairs again.
+    if (!setup_pair_above(*provider)) { product_run_install(eng, { provider }); }
     return product_run_plan(eng, *m, provider, name, "bin");
   }() };
   if (!command) { plan.argv.insert(plan.argv.end(), args.begin(), args.end()); }

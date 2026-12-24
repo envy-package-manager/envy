@@ -62,12 +62,13 @@ class TestPhaseProducts(EnvyTestCase):
             "FETCH = function() end\n" + body,
         )
 
-    def manifest(self, *specs: tuple[str, Path], setup: list[str] | None = None,
+    def manifest(self, *specs: tuple, setup: list[str] | None = None,
                  header: str = "") -> Path:
+        """(identity, path) entries, with `setup` or a pair list of their own as a third."""
         entries = [("local.py@v1", self.py_spec), ("local.tool@v1", self.tool_spec)]
         lines = [test_config.spec_entry(*e) for e in entries]
-        for identity, path in specs:
-            lines.append(test_config.spec_entry(identity, path, setup=setup))
+        for identity, path, *own in specs:
+            lines.append(test_config.spec_entry(identity, path, setup=own[0] if own else setup))
         m = test_config.write_spec_manifest(self.work, lines)
         if header:
             m.write_text(m.read_text(encoding="utf-8") + header, encoding="utf-8")
@@ -1008,6 +1009,160 @@ class TestPhaseProducts(EnvyTestCase):
                 self.assertIn("CHECK is still not satisfied", r.stderr)
                 self.assertEqual(ran, len(checks.read_text().splitlines()), "CHECKs run")
                 checks.unlink()
+
+    def printer(self, name: str, tool: str, *lines: str) -> Path:
+        """local.<name>@v1: installs `tool`, a script that prints "pinned"."""
+        return self.write_spec(
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\nFETCH = function() end\n'
+            f"INSTALL = [==[printf '#!/bin/sh\\necho pinned\\n' >{tool}; chmod +x {tool}]==]\n"
+            f'PRODUCTS = {{ {tool} = "{tool}" }}\n' + "".join(lines),
+        )
+
+    def install_beside(self, manifest: Path, host: str | None = "zz"):
+        """Installs with a host tool `host` on PATH, and scripts that find this cache."""
+        env = self.host_tool(host) if host else test_config.get_test_env()
+        return self.install(manifest, env={**env, "ENVY_CACHE_ROOT": str(self.cache_root)},
+                            timeout=TIMEOUT)
+
+    def ran(self, manifest: Path, host: str | None = "zz") -> str:
+        """Installs in a project with nothing done yet; what the `out` a pair wrote holds."""
+        for name in ("out", "done"):
+            (self.work / name).unlink(missing_ok=True)
+        r = self.install_beside(manifest, host)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return (self.work / "out").read_text()
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_runs_its_packages_own_product(self):
+        """bin/zz is this package's `zz` under its own pair -- never the host's, which would
+        differ silently, nor the pair again, which would wait on itself."""
+        for install in ("touch done; envy-bin/zz >out", "envy-bin/zz >out; touch done",
+                        "envy-bin/envy bin --product zz >out; touch done"):
+            with self.subTest(install=install):
+                p = self.printer("p", "zz", 'SETUP = { main = { CHECK = "test -e done",'
+                                            f" INSTALL = [==[{install}]==] }} }}\n")
+                m = self.manifest(("local.p@v1", p), setup=["main"])
+                self.assertEqual("pinned\n", self.ran(m))
+                self.assertEqual("pinned\n", self.ran(m, host=None))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_runs_a_tool_that_runs_its_packages_product(self):
+        """`lint` finds `zz` by name in the activation it runs in: still the project's."""
+        p = self.printer("p", "zz", 'SETUP = { main = { CHECK = "test -e done",'
+                                    ' INSTALL = "touch done; envy-bin/lint >out" } }\n')
+        lint = self.write_spec(
+            "lint.lua",
+            'IDENTITY = "local.lint@v1"\nFETCH = function() end\n'
+            'DEPENDENCIES = { { product = "zz" } }\n'
+            "INSTALL = [==[printf '#!/bin/sh\\nexec zz\\n' >lint; chmod +x lint]==]\n"
+            'PRODUCTS = { lint = "lint" }\n',
+        )
+        m = self.manifest(("local.p@v1", p, ["main"]), ("local.lint@v1", lint))
+        (self.work / "done").touch()
+        self.assertEqual(0, self.install_beside(m).returncode)
+        self.assertEqual("pinned\n", self.ran(m))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_manifest_that_runs_its_own_tool_is_told(self):
+        """bin/zz loads the manifest, which runs bin/zz, which no graph can answer yet: that
+        one is the host's, and says so, or fails."""
+        m = self.manifest(("local.z@v1", self.printer("z", "zz")))
+        self.assertEqual(0, self.install_beside(m).returncode)
+        err = self.work / "err"
+        m.write_text(m.read_text("utf-8") + "envy.run([==["
+                     f"{self.work}/envy-bin/zz {self.work}/out 2>>{err}]==])\n", encoding="utf-8")
+        for host in (None, "zz"):
+            with self.subTest(host=host):
+                r = self.install_beside(m, host)
+                self.assertEqual(host is not None, r.returncode == 0, r.stderr)
+                self.assertIn("the project's 'zz' cannot run until what started this call is "
+                              "done", err.read_text("utf-8"))
+                err.unlink()
+
+    SHELL_FROM_P = ('DEFAULT_SHELL = { DEPENDS = { "local.p@v1" },\n'
+                    "  SHELL = function() return ENVY_SHELL.BASH end }\n")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_the_shells_dependency_runs_the_projects_tools(self):
+        """What supplies the shell runs before anything else, yet `zz` needs none of it."""
+        z = self.printer("z", "zz")
+        for verb in ('SETUP = { main = { CHECK = "test -e done",'
+                     ' INSTALL = "envy-bin/zz >out; touch done" } }\n',
+                     "BUILD = function()\n"
+                     '  envy.run(envy.PROJECT_ROOT .. "/envy-bin/zz >" .. envy.PROJECT_ROOT .. "/out")\n'
+                     "end\n" + NOTHING_TO_INSTALL):
+            with self.subTest(verb=verb):
+                pair = "SETUP" in verb
+                p = self.write_spec("p.lua", 'IDENTITY = "local.p@v1"\n' + verb + (
+                    "USER_MANAGED = true\n" if pair else "FETCH = function() end\n"))
+                self.install_ok(self.manifest(("local.z@v1", z)))
+                m = self.manifest(("local.z@v1", z),
+                                  ("local.p@v1", p, ["main"] if pair else None),
+                                  header=self.SHELL_FROM_P)
+                self.assertEqual("pinned\n", self.ran(m))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_tool_that_needs_the_shell_cannot_supply_it(self):
+        """`zz` is not built yet and its verbs need the shell, so what runs it: a cycle, which
+        fails saying so instead of hanging or finding the host's."""
+        z = self.printer("z", "zz")
+        for verb, says in (
+                ('SETUP = { main = { CHECK = "test -e done",'
+                 ' INSTALL = "envy-bin/zz >out && touch done" } }\nUSER_MANAGED = true\n',
+                 "a SETUP pair of local.p@v1 runs above this call, which would wait on it"),
+                ("BUILD = function() envy.run(envy.PROJECT_ROOT .. '/envy-bin/zz') end\n"
+                 "FETCH = function() end\n" + NOTHING_TO_INSTALL,
+                 "local.p@v1 is being built above this call, which would wait on it")):
+            with self.subTest(says=says):
+                p = self.write_spec("p.lua", 'IDENTITY = "local.p@v1"\n' + verb)
+                m = self.manifest(("local.z@v1", z),
+                                  ("local.p@v1", p, ["main"] if "SETUP" in verb else None),
+                                  header=self.SHELL_FROM_P)
+                r = self.install_beside(m)
+                self.assertNotEqual(0, r.returncode)
+                self.assertIn(says, r.stderr)
+
+    def siblings(self, a: str, b: str) -> Path:
+        """A manifest with pairs `a` and `b` of local.u@v1, whose `uown` `wrap` runs."""
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\n'
+            'PRODUCTS = { uown = "/bin/echo" }\n'
+            f"SETUP = {{ a = {{ {a} }}, b = {{ {b} }} }}\n",
+        )
+        w = self.write_spec("w.lua", self.wrap_spec())
+        return self.manifest(("local.u@v1", u, ["a", "b"]), ("local.w@v1", w))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_may_run_a_tool_that_needs_its_sibling(self):
+        """`wrap` needs every pair of u. The one above it is satisfied; the other runs, or is
+        waited for, as it would be from anywhere else."""
+        a = 'CHECK = "test -e done", INSTALL = "touch done; envy-bin/wrap hi >out"'
+        for b in ('CHECK = "false", INSTALL = "echo b >>runs"',
+                  'CHECK = "test -e b", INSTALL = "sleep 1; echo b >>runs; touch b"'):
+            for order in ("", 'DEPENDS = { "b" }, '):
+                with self.subTest(b=b, order=order):
+                    for name in ("runs", "b"):
+                        (self.work / name).unlink(missing_ok=True)
+                    self.assertEqual("hi\n", self.ran(self.siblings(order + a, b)))
+                    self.assertEqual(2 if "false" in b else 1,
+                                     len((self.work / "runs").read_text().splitlines()))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_sibling_pairs_that_need_themselves_fail(self):
+        """Each runs `wrap` before its own CHECK passes, so `wrap` would wait on both: each
+        on its caller, and on the other, whose `wrap` waits on it."""
+        def pair(name: str) -> str:  # each starts `wrap` once both hold their locks
+            other = "b" if name == "a" else "a"
+            return (f'CHECK = "test -e {name}.done", INSTALL = "touch {name}.up; '
+                    f"for i in $(seq 100); do test -e {other}.up && break; sleep 0.1; done; "
+                    f'envy-bin/wrap hi && touch {name}.done"')
+        r = self.install_beside(self.siblings(pair("a"), pair("b")))
+        self.assertNotEqual(0, r.returncode)
+        for name in ("a", "b"):
+            self.assertIn(f"SETUP.{name}: a SETUP pair of local.u@v1 runs above this call",
+                          r.stderr)
 
     @unittest.skipIf(WINDOWS, "POSIX symlinks")
     def test_a_manifest_may_run_a_linked_tool_by_name(self):

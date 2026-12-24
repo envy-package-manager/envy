@@ -46,8 +46,8 @@ inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 // its own to the children it starts meanwhile, so a command they run skips its install
 // pass rather than wait on that lock.
 inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
-// The names whose bin-dir scripts would run again, without end, what runs above, per
-// manifest: each is the host's tool (cmd_bin). All four are JSON (run_chain.h).
+// What a bin-dir script must not start again or wait on, per manifest: the names only the
+// host can answer (cmd_bin), SETUP pairs, builds. All four are JSON (run_chain.h).
 inline constexpr char kEnvRunHost[]{ "ENVY_RUN_HOST" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
