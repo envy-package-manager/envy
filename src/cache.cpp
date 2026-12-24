@@ -375,8 +375,8 @@ struct cache_impl {
            (std::string{ kind } + "." + util_bytes_to_hex(digest.data(), 8) + ".lock");
   }
 
-  // Whether `e`, from taking `lock`, says locks/ can't be written: another user's lock file
-  // in one that can be is theirs to end.
+  // Whether `e`, from taking `lock`, says locks/ can't be written: another user's lock
+  // file in one that can be is theirs to end.
   static bool unwritable(std::system_error const &e, path const &lock) {
     if (!cache_write_refused(e.code())) { return false; }
     if (std::error_code ec; !std::filesystem::exists(lock, ec)) { return true; }
@@ -817,10 +817,9 @@ std::optional<platform::file_lock> cache::lock_install(
 platform::file_lock cache::lock_setup(std::string const &package,
                                       std::string const &pair,
                                       platform::file_lock::contended_cb_t on_contended) {
-  return m->lock_to_write(
-      m->keyed_lock("setup", package + "|setup:" + pair),
-      std::move(on_contended),
-      "SETUP." + pair + " of " + package + " has to run");
+  return m->lock_to_write(m->keyed_lock("setup", package + "|setup:" + pair),
+                          std::move(on_contended),
+                          "SETUP." + pair + " of " + package + " has to run");
 }
 
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {
