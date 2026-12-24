@@ -48,12 +48,18 @@ void await_other_builds(pkg *p,
   bool const pair_below{ std::ranges::any_of(closure, [p](auto const &member) {
     pkg const &q{ *member.first };
     std::lock_guard const deps_lock(q.deps_mutex);
-    return &q != p && !q.setup_selected.empty() &&
-           std::ranges::any_of(q.setup_pairs, [](auto const &pair) {
-             return util_platform_matches(pair.second.platforms,
-                                          platform::os_name(),
-                                          platform::arch_name());
-           });
+    auto const runs{ [&](auto const &self, std::string const &name) -> bool {
+      auto const it{ q.setup_pairs.find(name) };
+      return it != q.setup_pairs.end() &&
+             (util_platform_matches(it->second.platforms,
+                                    platform::os_name(),
+                                    platform::arch_name()) ||
+              std::ranges::any_of(it->second.depends,
+                                  [&](auto const &dep) { return self(self, dep); }));
+    } };
+    return &q != p && std::ranges::any_of(q.setup_selected, [&](auto const &name) {
+      return runs(runs, name);
+    });
   }) };
   auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };

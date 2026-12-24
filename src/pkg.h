@@ -108,6 +108,7 @@ struct pkg {
     bool is_product{ false };
     std::string constraint_identity;
     std::vector<std::string> setup;
+    bool deferred{ false };  // unanswered by a pass that had just started its spec
   };
 
   // Immutable after construction. eng is null only in unit tests, which then get

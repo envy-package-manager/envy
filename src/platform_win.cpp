@@ -170,14 +170,7 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
       ::CloseHandle(h);
       return nullptr;
     }
-    if (held && on_contended) {
-      try {
-        on_contended();
-      } catch (...) {  // refused to wait
-        ::CloseHandle(h);
-        throw;
-      }
-    }
+    if (held && on_contended) { on_contended(); }
 
     OVERLAPPED ovlp{};
     if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ovlp)) {

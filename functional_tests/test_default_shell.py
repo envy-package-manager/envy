@@ -434,6 +434,7 @@ USER_MANAGED = true
 SETUP = {
   there = { PLATFORMS = { envy.PLATFORM == "windows" and "linux" or "windows" },
             CHECK = "exit 0", INSTALL = "exit 0" },
+  here = { CHECK = "exit 0", INSTALL = "exit 0" },
 }
 """)
         top = self._spec("top", """IDENTITY = "local.top@v1"

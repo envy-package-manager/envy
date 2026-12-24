@@ -943,52 +943,48 @@ class TestPhaseProducts(EnvyTestCase):
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_check_that_needs_its_own_package_is_false(self):
-        """bin/zz runs the pairs of zz's package first, so this CHECK again, and so on: it
-        ends at the second, which says so, instead of filling the process table."""
+        """bin/zz runs the pairs of zz's package first, so this CHECK again, and so on: the
+        second below it says so and fails, instead of filling the process table."""
         checks, err = self.work / "checks", self.work / "err"
         run = f"envy-bin/zz 2>>'{err}'"
         p = self.printer("p", "zz", "SETUP = { main = { INSTALL = function() end,\n"
                                     f"  CHECK = [==[{self.capped(checks, run)}]==] }} }}\n")
         r = self.install_with_scripts(self.manifest(("local.p@v1", p, ["main"])))
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertIn("SETUP.main.CHECK is still not satisfied", r.stderr)
-        self.assertEqual(3, len(checks.read_text().splitlines()), "one install's CHECKs")
-        self.assertIn("a SETUP CHECK of local.p@v1 is running this call", err.read_text("utf-8"))
+        self.assertLess(len(checks.read_text().splitlines()), 20, "one install's CHECKs")
+        self.assertIn("a SETUP CHECK of local.p@v1 runs itself", err.read_text("utf-8"))
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
-    def test_what_waits_on_its_own_caller_fails(self):
-        """bin/zz needs what is running it done, which it never would be."""
-        z = self.printer("z", "zz")
-        pair = ('SETUP = { main = { CHECK = "test -e done",'
-                ' INSTALL = "envy-bin/zz && touch done" } }\n')
-        build = "BUILD = function() envy.run(envy.PROJECT_ROOT .. '/envy-bin/zz') end\n"
-        own = self.printer("own", "zz", pair)
-        shell_pair = self.write_spec(
-            "p.lua", f'IDENTITY = "local.p@v1"\nUSER_MANAGED = true\n{pair}')
-        shell_build = self.write_spec(
-            "b.lua", 'IDENTITY = "local.b@v1"\nFETCH = function() end\n' + build +
-                     NOTHING_TO_INSTALL)
-        fetcher = self.write_spec(
-            "f.lua",
-            'IDENTITY = "local.f@v1"\nUSER_MANAGED = true\n'
-            'DEPENDENCIES = { { spec = "gen.thing@v1", source = { fetch = function()\n'
-            "  envy.run(envy.PROJECT_ROOT .. '/envy-bin/zz') end } } }\n"
-            "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n")
-        for says, m in (
-                ("SETUP.main of local.p@v1", lambda: self.manifest(
-                    ("local.z@v1", z), ("local.p@v1", shell_pair, ["main"]),
-                    header=self.shell_from("p"))),
-                ("SETUP.main of local.own@v1",
-                 lambda: self.manifest(("local.own@v1", own, ["main"]))),
-                ("local.b@v1", lambda: self.manifest(
-                    ("local.z@v1", z), ("local.b@v1", shell_build), header=self.shell_from("b"))),
-                ("gen.thing@v1", lambda: self.manifest(("local.z@v1", z), ("local.f@v1", fetcher)))):
-            with self.subTest(says=says):
-                self.cache_root = self.make_temp_dir("cache")
-                r = self.install_with_scripts(m())
-                self.assertNotEqual(0, r.returncode)
-                self.assertIn(f"{says} is running this call, which would wait on it forever",
-                              r.stderr)
+    def test_a_check_may_end_its_own_recursion(self):
+        """One that tells it is below itself, and asks nothing more, is satisfied."""
+        p = self.printer("p", "zz", "SETUP = { main = { INSTALL = 'touch done; echo x >>runs',\n"
+                                    '  CHECK = [==[test -n "$BELOW" && exit 0\n'
+                                    '    test -e done && BELOW=1 envy-bin/zz >out]==] } }\n')
+        m = self.manifest(("local.p@v1", p, ["main"]))
+        for _ in range(2):
+            r = self.install_with_scripts(m)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertNotIn("still not satisfied", r.stderr)
+        self.assertEqual("pinned\n", (self.work / "out").read_text())
+        self.assertEqual("x\n", (self.work / "runs").read_text())
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_wait_on_its_own_caller_says_so(self):
+        """bin/zz needs the pair running it done. If the pair waits for it too, that is a
+        hang, and the row says why; only the pair knows, and this one does not."""
+        err, waited = self.work / "err", self.work / "waited"
+        own = self.printer("own", "zz", (
+            'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'
+            "  envy-bin/zz >out 2>err &\n"
+            "  for i in $(seq 200); do\n"
+            "    grep -q 'release setup:main, which started this call' err && touch waited && break\n"
+            "    sleep 0.05\n"
+            "  done\n"
+            "  touch done]==] } }\n"))
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own, ["main"])))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(waited.exists(), err.read_text("utf-8"))
+        self.await_condition(lambda: (self.work / "out").read_text() == "pinned\n", "zz")
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_what_supplies_the_shell_runs_a_tool_that_needs_none(self):

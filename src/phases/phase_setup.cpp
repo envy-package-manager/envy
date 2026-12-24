@@ -341,10 +341,10 @@ void run_setup_phase(pkg *p, engine &eng) {
   auto const selected{ compute_selected_pairs(p) };
   if (selected.empty()) { return; }  // Explicit-only: no selection, nothing to do
 
-  if (pkg_runs_above(p, kWorkCheck)) {  // it would run again, and this call with it
+  if (pkg_runs_above(p, kWorkCheckAgain)) {  // one may tell, and end it; this one did not
     throw_runtime_error({ "a SETUP CHECK of ",
                           p->cfg->identity,
-                          " is running this call, which would run it again without end" });
+                          " runs itself, by a tool that needs this package" });
   }
 
   // Check selected, on-platform pairs' {{ }} before any pair runs.

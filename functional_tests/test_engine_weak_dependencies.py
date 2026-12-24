@@ -757,6 +757,24 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                     run = self.install(self.manifest(*rows))
                     self.assertEqual(0, run.returncode, run.stderr)
 
+    def test_a_reference_found_late_sees_every_variant_started_before_it(self):
+        """`lib`, brought in by a fallback, wants what a variant of `chain` provides: that one
+        has loaded by then, though the first variant's products had to be known first."""
+        self.spec("chain", "PRODUCTS = function(o) return o.with == 'gcc' and"
+                           " { gcc = '/bin/sh' } or { gdb = '/bin/sh', dump = '/bin/sh' } end")
+        self.spec("binutils", "PRODUCTS = { dump = '/bin/sh' }")
+        self.spec("lib", f'DEPENDENCIES = {{ {{ product = "dump", weak = {self.entry("binutils")} }} }}')
+        self.spec("ninja", f'PRODUCTS = {{ ninja = "/bin/sh" }}\nDEPENDENCIES = {{ {self.entry("lib")} }}')
+        chain = lambda w: self.entry("chain")[:-2] + f', options = {{ with = "{w}" }} }}'
+        for user, product, weak in (("app", "gcc", chain("gcc")), ("board", "gdb", chain("gdb")),
+                                    ("cfg", "ninja", self.entry("ninja"))):
+            self.spec(user, f'DEPENDENCIES = {{ {{ product = "{product}", weak = {weak} }} }}')
+        for rows in (("app", "board", "cfg"), ("cfg", "board", "app")):
+            with self.subTest(rows=rows):
+                run = self.install(self.manifest(*rows))
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual([], run.events("spec_registered", "local.binutils@v1"))
+
     def test_two_products_of_one_missing_spec_share_its_fallback(self):
         """The same product from two variants of one spec: the first variant serves both."""
         self.spec("node", 'PRODUCTS = { node = "/bin/sh", npm = "/bin/sh" }')

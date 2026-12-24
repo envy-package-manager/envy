@@ -67,7 +67,7 @@ seeing the fallbacks before it: of two consumers of a missing package, the first
 fallback and the second shares it. The winner is in the hash, so consumers go in package-key
 order, never in the order their specs loaded. A fallback answers a name at once but a product
 only once loaded, so a reference by product whose fallback is a spec this pass started, in any
-variant, waits for the next. Fallbacks of two specs that provide one product collide. A
+variant, waits for the next, which takes up nothing newer. Fallbacks of two specs that provide one product collide. A
 reference never matches its own package, a bundle where a spec or its fallback answers, or a package only a depot's
 `DEPENDS` brought in: whether those load is up to the cache. Progress is "something resolved
 or a fallback was spawned"; no progress with references left is an error listing them.
@@ -77,8 +77,8 @@ Finally `validate_product_fallbacks`, `validate_product_commands` and
 Another platform's graph (`engine_visit_foreign`, for its products' scripts) is a guess: its
 specs load as this host's. It leaves out `DEFAULT_SHELL`'s `DEPENDS`, skips the validators,
 and fails nothing: a spec that will not load is a warning. It fetches under
-`fetch_once_scope`: 5s to connect, 10s of silence, no retry, and a server out of reach is not
-asked again by any such graph, so one that only other platforms need cannot hold up this host.
+`fetch_once_scope`: 5s to connect, 10s of silence, no retry, and a URL that failed is not asked
+again by any such graph, so a server only other platforms need holds up this host briefly.
 
 `run_full` adds the rest: extend every task to completion, join, then throw
 `run_failures` with *all* failures, deduplicated and sorted (a dependent stores its

@@ -55,7 +55,7 @@ TEST_CASE("a fetch_once_scope asks a source that is down once, and briefly") {
         },
         {},
         {},
-        "http://a/x");
+        "http://a");
   } };
   {
     envy::fetch_once_scope const once;
@@ -63,34 +63,16 @@ TEST_CASE("a fetch_once_scope asks a source that is down once, and briefly") {
     CHECK(envy::fetch_current_patience().silence < usual.silence);
 
     CHECK_THROWS_WITH(ask(envy::fetch_error_kind::PROTOCOL), "down");
-    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::TRANSFER), "down");
+    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::CONNECT), "down");
     CHECK(asked == 2);  // an answer that no retry changes says nothing about the server
-    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::TRANSFER), "down");
+    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::CONNECT), "down");
     CHECK(asked == 2);
-    auto const reach{ [&](char const *url) {
-      envy::fetch_retrying([&] { ++asked; }, {}, {}, url);
-    } };
-    reach("http://a/y");  // it answers, if not for x
+    envy::fetch_retrying([&] { ++asked; }, {}, {}, "http://b");
     CHECK(asked == 3);
-
-    CHECK_THROWS_WITH(envy::fetch_retrying(
-                          [&] {
-                            ++asked;
-                            throw envy::fetch_error{ envy::fetch_error_kind::TIMEOUT,
-                                                     "silent" };
-                          },
-                          {},
-                          {},
-                          "http://a:81/x"),
-                      "silent");
-    CHECK_THROWS_WITH(reach("http://a:81/y"), "silent");  // out of reach for every URL
-    CHECK(asked == 4);
-    reach("http://b/x");
-    CHECK(asked == 5);
   }
   CHECK(envy::fetch_current_patience().connect == usual.connect);
-  envy::fetch_retrying([&] { ++asked; }, {}, {}, "http://a/x");
-  CHECK(asked == 6);
+  envy::fetch_retrying([&] { ++asked; }, {}, {}, "http://a");
+  CHECK(asked == 4);
 }
 
 TEST_CASE("fetch batch download multiple files") {

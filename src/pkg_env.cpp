@@ -32,9 +32,15 @@ namespace {
 constexpr char kWorkShell[]{ "DEFAULT_SHELL" };  // no package's: identities hold a '.'
 
 bool runs_above(engine const *eng, std::string const &mark) {
-  auto const *const above{ env_get(env_pristine(), kEnvRunsAbove) };
+  // As inherited: env_pristine throws on another envy's activation, which this outlives.
+  static std::string const above{ [] {
+    auto const live{ shell_getenv() };
+    auto const *const v{ env_get(live, kEnvRunsAbove) };
+    return v ? *v : std::string{};
+  }() };
   manifest const *const m{ eng ? eng->get_manifest() : nullptr };
-  return above && m && run_chain_running(*above, run_chain_key(m->manifest_path), mark);
+  return m && !above.empty() &&
+         run_chain_running(above, run_chain_key(m->manifest_path), mark);
 }
 
 }  // namespace
@@ -53,15 +59,10 @@ platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
                                                   std::string_view work,
                                                   tui::section_handle section,
                                                   std::string what) {
-  auto spin{ tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what)) };
-  return [p, work = std::string{ work }, spin = std::move(spin)] {
-    if (pkg_runs_above(p, work)) {
-      throw_runtime_error({ work.empty() ? "" : work.substr(1) + " of ",
-                            p->cfg->identity,
-                            " is running this call, which would wait on it forever" });
-    }
-    if (spin) { spin(); }
-  };
+  if (pkg_runs_above(p, work)) {
+    what += ", which started this call: if it waits for this too, neither will end";
+  }
+  return tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what));
 }
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
@@ -181,7 +182,8 @@ shell_env_t pkg_env_for_phase(pkg *p,
       auto const *const above{ env_get(env, kEnvRunsAbove) };
       env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));
     } };
-    add(p->key.canonical() + std::string{ work });
+    bool const again{ work == kWorkCheck && pkg_runs_above(p, kWorkCheck) };
+    add(p->key.canonical() + std::string{ again ? kWorkCheckAgain : work });
     if (p->in_closure(pkg_closure::default_shell)) { add(kWorkShell); }
   }
 

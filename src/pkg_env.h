@@ -52,16 +52,17 @@ shell_env_t pkg_env_for_phase(pkg *p,
                               std::string_view work = {});
 
 // What of a package runs above a call, beside its build or spec fetch ("").
-inline constexpr char kWorkCheck[]{ " CHECK" };    // any pair's
+inline constexpr char kWorkCheck[]{ " CHECK" };             // any pair's
+inline constexpr char kWorkCheckAgain[]{ " CHECK again" };  // one below a CHECK
 std::string pkg_work_pair(std::string_view pair);  // a pair, holding its lock
 
-// Whether `p`'s `work` started this process and, unless it left it behind, waits for it.
+// Whether `p`'s `work` started this process, which it may be waiting for, or not.
 bool pkg_runs_above(pkg const *p, std::string_view work);
 
 // Whether what supplies DEFAULT_SHELL did.
 bool pkg_shell_above(engine const &eng);
 
-// For cache::ensure_*: lock_wait_spinner, but throws if the holder is `p`'s `work` above.
+// For cache::ensure_*, a lock_wait_spinner that says when `p`'s `work` started this call.
 platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
                                                   std::string_view work,
                                                   tui::section_handle section,

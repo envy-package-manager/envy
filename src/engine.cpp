@@ -1741,6 +1741,9 @@ engine::weak_pass engine::resolve_weak_references() {
         out.push_back({ p, &wr, q && weak_scope_.contains(q) ? q : nullptr });
       }
     }
+    // Before any a later spec brought in, which may want what these have yet to start.
+    auto const waited{ [](reference const &r) { return r.wr->deferred; } };
+    if (std::ranges::any_of(out, waited)) { std::erase_if(out, std::not_fn(waited)); }
     return out;
   }() };
 
@@ -1782,6 +1785,7 @@ engine::weak_pass engine::resolve_weak_references() {
         std::ranges::any_of(weak_started_, [&](pkg const *q) {
           return q->cfg->identity == wr->fallback->identity;
         })) {
+      wr->deferred = true;
       continue;
     }
     if (!matches.empty() && !wr->constraint_identity.empty() &&
