@@ -64,11 +64,12 @@ void mark_running(shell_env_t &env,
     auto const *const v{ env_get(env, kEnvRunsAbove) };
     return !v ? std::string{} : termination_in_background() ? run_chain_with_left(*v) : *v;
   }() };
-  env_put(env,
-          kEnvRunsAbove,
-          std::accumulate(marks.begin(), marks.end(), above, [&](auto const &raw, auto &m) {
-            return m.empty() ? raw : run_chain_with_running(raw, key, m);
-          }));
+  env_put(
+      env,
+      kEnvRunsAbove,
+      std::accumulate(marks.begin(), marks.end(), above, [&](auto const &raw, auto &m) {
+        return m.empty() ? raw : run_chain_with_running(raw, key, m);
+      }));
 }
 
 }  // namespace

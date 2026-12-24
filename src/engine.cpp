@@ -1252,8 +1252,9 @@ void engine::start_shared_task(char const *key) {
 
 void engine::run_default_shell_step() {
   if (pkg_shell_above(*this)) {
-    throw_runtime_error({ "DEFAULT_SHELL's function runs an envy that needs DEFAULT_SHELL: "
-                          "to use a package there, name it in DEPENDS" });
+    throw_runtime_error(
+        { "DEFAULT_SHELL's function runs an envy that needs DEFAULT_SHELL: "
+          "to use a package there, name it in DEPENDS" });
   }
 
   // A manifest-wide shell has no package of its own to authorize against, so it gets
@@ -1291,11 +1292,10 @@ void engine::run_default_shell_step() {
   default_shell_ = manifest_->run_default_shell_fn(&ctx);
   default_shell_state_ = task_state::READY;
 
-  ENVY_TRACE(
-      default_shell_resolved,
-      kDefaultShellConsumerIdentity,
-      .shell =
-          std::string{ shell_kind_name(shell_resolve_default(&default_shell_.value)) });
+  ENVY_TRACE(default_shell_resolved,
+             kDefaultShellConsumerIdentity,
+             .shell = std::string{
+                 shell_kind_name(shell_resolve_default(&default_shell_.value)) });
 
   if (default_shell_decl_.depends.empty()) { return; }  // keyed by what it returned
   std::vector<std::string> unseen;
@@ -1306,9 +1306,10 @@ void engine::run_default_shell_step() {
     }
   }
   if (unseen.empty()) { return; }
-  tui::warn("DEFAULT_SHELL reads %s in a function with DEPENDS, which no package's hash "
-            "sees: a change rebuilds nothing. Read it outside the function instead.",
-            util_join(unseen).c_str());
+  tui::warn(
+      "DEFAULT_SHELL reads %s in a function with DEPENDS, which no package's hash "
+      "sees: a change rebuilds nothing. Read it outside the function instead.",
+      util_join(unseen).c_str());
 }
 
 resolved_shell pkg_default_shell(pkg *p) {

@@ -259,8 +259,8 @@ struct script_tree {
 
   bool find(process_table const &table) {  // true if anything is new
     pid_t const envy{ ::getpid() };
-    auto const [session, group]{ s_watched.session ? s_watched
-                                                   : kin{ ::getsid(0), ::getpgrp() } };
+    auto const [session,
+                group]{ s_watched.session ? s_watched : kin{ ::getsid(0), ::getpgrp() } };
     bool grew{ false };
     for (bool again{ true }; again; grew = grew || again) {
       again = false;
@@ -454,7 +454,7 @@ void end_tree(script_tree &tree, process_table &table) {
 // its own, all signals blocked, waits for envy to end, then kills what the slots name.
 [[noreturn]] void watch(pid_t envy) {
   s_watched = { ::getsid(0), ::getpgrp() };  // not a script's, though one may share them
-  ::setsid();  // a kill of envy's group or session misses it
+  ::setsid();                                // a kill of envy's group or session misses it
   ::chdir("/");
   proc_fdinfo fds[1024];  // envy's: a reader of its output waits for every copy to close
   for (int i{ 0 }, bytes{ 1 }; i < 64 && bytes > 0; ++i) {
@@ -606,7 +606,7 @@ pid_t live_script::fork(bool detached) {
     termination_restore_inherited();  // before any signal: envy's handler is not for here
     ::signal(SIGINT, SIG_DFL);  // or termination_in_background sees envy's own `&` below
 #if defined(__linux__)
-    ::prctl(PR_SET_PDEATHSIG, SIGKILL);  // reaches it when envy is SIGKILLed
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);         // reaches it when envy is SIGKILLed
     if (::getppid() != envy) { ::_exit(127); }  // it died before the line above
 #elif defined(__APPLE__)
     slot_.child.store(::getpid());  // for the watcher, should envy die before it does

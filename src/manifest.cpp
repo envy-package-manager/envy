@@ -1201,12 +1201,11 @@ default_shell_decl manifest::run_default_shell_fn(void *phase_ctx) const {
 
   std::vector<std::filesystem::path> keyed;
   sol_util_fingerprint(shell_func, project_root, &keyed);
-  std::erase_if(files, [&](auto const &f) {
-    return std::ranges::find(keyed, f) != keyed.end();
-  });
-  auto decl{ shell_value_decl(result.get<sol::object>(),
-                              "DEFAULT_SHELL function",
-                              project_root) };
+  std::erase_if(files,
+                [&](auto const &f) { return std::ranges::find(keyed, f) != keyed.end(); });
+  auto decl{
+    shell_value_decl(result.get<sol::object>(), "DEFAULT_SHELL function", project_root)
+  };
   decl.unkeyed_env = std::move(env);
   decl.unkeyed_files = std::move(files);
   return decl;
