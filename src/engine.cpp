@@ -1720,15 +1720,18 @@ engine::weak_pass engine::resolve_weak_references() {
 
     std::vector<reference> out;
     std::lock_guard const lock(mutex_);
-    for (pkg *p : by_key) {
-      std::lock_guard const deps_lock(p->deps_mutex);
-      for (auto &wr : p->weak_references) {
-        if (wr.resolved) { continue; }
-        auto const it{ wr.is_product ? product_registry_.find(wr.query)
-                                     : product_registry_.end() };
-        // Whatever the entry's platforms: they pick no edge.
-        pkg *const q{ it == product_registry_.end() ? nullptr : it->second.p };
-        out.push_back({ p, &wr, q && weak_scope_.contains(q) ? q : nullptr });
+    // Products first: a fallback this pass starts answers a name, a product once loaded.
+    for (bool const by_product : { true, false }) {
+      for (pkg *p : by_key) {
+        std::lock_guard const deps_lock(p->deps_mutex);
+        for (auto &wr : p->weak_references) {
+          if (wr.resolved || wr.is_product != by_product) { continue; }
+          auto const it{ by_product ? product_registry_.find(wr.query)
+                                    : product_registry_.end() };
+          // Whatever the entry's platforms: they pick no edge.
+          pkg *const q{ it == product_registry_.end() ? nullptr : it->second.p };
+          out.push_back({ p, &wr, q && weak_scope_.contains(q) ? q : nullptr });
+        }
       }
     }
     return out;

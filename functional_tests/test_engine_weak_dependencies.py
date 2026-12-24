@@ -720,6 +720,28 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                             for e in run.events("spec_registered", f"local.node@{rev}")}
                     self.assertEqual(1, len(keys), keys)
 
+    def test_a_by_name_reference_shares_a_products_fallback(self):
+        """Its fallback answers a name at once, a product only when loaded, so the product
+        goes first: neither consumer's key nor its row makes a second copy."""
+        self.spec("node", 'PRODUCTS = { node = "/bin/sh" }')
+        weak = lambda v: self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
+        for by_name, by_product in (("lint", "yarn"), ("yarn", "lint")):
+            self.spec(
+                by_name,
+                f'DEPENDENCIES = {{ {{ spec = "local.node", weak = {weak("name")} }} }}',
+            )
+            self.spec(
+                by_product,
+                f'DEPENDENCIES = {{ {{ product = "node", weak = {weak("product")} }} }}',
+            )
+            for rows in ((by_name, by_product), (by_product, by_name)):
+                with self.subTest(by_name=by_name, rows=rows):
+                    run = self.install(self.manifest(*rows))
+                    self.assertEqual(0, run.returncode, run.stderr)
+                    keys = [e.raw["key"]
+                            for e in run.events("spec_registered", "local.node@v1")]
+                    self.assertEqual(['local.node@v1{["v"]="product"}'], keys)
+
     def test_colliding_variants_of_one_spec_are_told_apart(self):
         self.spec("node", 'PRODUCTS = { node = "/bin/sh" }')
         for user, v in (("yarn", "a"), ("npm", "b")):
