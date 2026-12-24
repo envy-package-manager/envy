@@ -9,6 +9,7 @@ to the process output (via tui::error) — not silently swallowed by the
 import hashlib
 import io
 import os
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -491,8 +492,10 @@ class TestFailureReports(EnvyTestCase):
         return self.write_manifest(f"{header}\nPACKAGES = {{\n{entries}}}\n")
 
     def errors(self, run) -> list[str]:
-        """stderr's `error:` blocks, each with the lines that follow it."""
-        return ("\n" + run.stderr).split("\nerror: ")[1:]
+        """stderr's `error:` blocks, each with the lines that follow it; a package's row,
+        `[identity] ...`, may be drawn between any two of those."""
+        lines = [line for line in run.stderr.splitlines() if not line.startswith("[")]
+        return "\n".join(["", *lines]).split("\nerror: ")[1:]
 
     def fail_install(self, manifest: Path, *extra, **kwargs):
         run = self.install(manifest, *extra, **kwargs)
@@ -639,28 +642,34 @@ class TestFailureReports(EnvyTestCase):
                 self.assertIn("local.a@v1", run.stderr)
 
     def test_a_failure_is_reported_before_its_siblings_finish(self):
-        """`a` fails at once, `b` takes a while, `d` needs `a`."""
+        """`a` fails at once, `d` needs `a`, and `b` builds until `a` is reported."""
+        release = self.work / "release"
         specs = {
             "a": f'BUILD = "{_stderr_line("BOOM")}; exit 2"',
-            "b": 'BUILD = "sleep 1.5; echo x > x.txt"',
+            "b": f"BUILD = [[{self.wait_for_file_cmd(release)}; echo x > x.txt]]",
             "d": self.dependency("a"),
         }
-        env = {**os.environ, "ENVY_TEST_FALLBACK_THROTTLE_MS": "100"}
-        run = self.fail_install(self.write_project(specs), env=env)
+        err = self.work / "stderr.txt"
+        said = lambda: err.read_text(encoding="utf-8", errors="replace")
+        after = lambda: said().partition("failed for local.a@v1 (exit code 2)")[2]
+        with open(err, "w", encoding="utf-8") as out:
+            proc = test_config.popen(
+                [str(self.envy), "--cache-root", str(self.cache_root), "install",
+                 "--manifest", str(self.write_project(specs))],
+                stdout=subprocess.DEVNULL, stderr=out,
+                env={**os.environ, "ENVY_TEST_FALLBACK_THROTTLE_MS": "100"})
+        try:
+            self.await_condition(  # some more rounds of rows, none of them a's
+                lambda: after().count("[local.b@v1]") > 3, "a's failure beside b's rows", proc)
+        finally:
+            release.touch()
+            proc.wait(test_config.floored_timeout(30))
 
-        lines = run.stderr.splitlines()
-
-        def first(needle: str) -> int:
-            return next((i for i, l in enumerate(lines) if needle in l), len(lines))
-
-        failed = first("failed for local.a@v1 (exit code 2)")
-        self.assertLess(failed, first("[local.b@v1] installed"), run.stderr)
-        self.assertEqual(
-            [], [l for l in lines[failed:] if l.startswith("[local.a@v1]")], run.stderr
-        )
-        self.assertEqual(1, run.stderr.count("failed for local.a@v1"), run.stderr)
-        skipped = [l for l in lines if l.startswith("[local.d@v1] skipped")]
-        self.assertEqual(1, len(skipped), run.stderr)
+        self.assertNotEqual(0, proc.returncode, said())
+        self.assertNotIn("\n[local.a@v1]", after(), said())
+        self.assertEqual(1, said().count("failed for local.a@v1"), said())
+        skipped = [l for l in said().splitlines() if l.startswith("[local.d@v1] skipped")]
+        self.assertEqual(1, len(skipped), said())
         self.assertIn("local.a@v1", skipped[0])
 
     def test_a_string_verb_failure_shows_its_command(self):

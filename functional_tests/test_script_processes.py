@@ -152,7 +152,7 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         manifest = self.pair("trap '' TERM\n" + self.lingering("while :; do sleep 1; done"))
         code, stderr, took = self.signal_mid_script(manifest, "SIGTERM")
         self.assertEqual(128 + signal.SIGTERM, code, stderr)
-        self.assertLess(took, 10.0)
+        self.assertLess(took, test_config.floored_timeout(10.0))
 
     def test_a_stalled_git_fetch(self):
         """macOS hands libgit2 the system's certificates through a file in TMPDIR."""
@@ -240,9 +240,10 @@ class TestWhatAScriptInherits(ScriptProcessCase):
         self.assertEqual(["141", "y\n", ""], self.lua("set -o pipefail; yes | head -1"))
 
     def test_a_producer_that_ignores_write_errors_still_stops(self):
-        started = time.monotonic()
-        self.lua("perl -e 'alarm 8; print \"y\\n\" while 1' | head -1")
-        self.assertLess(time.monotonic() - started, 6.0, "spun until its alarm")
+        spun = self.work / "spun"
+        self.lua(f"""perl -e '$SIG{{ALRM}} = sub {{ open F, ">{spun}"; exit }}; alarm 8;"""
+                 """ print "y\\n" while 1' | head -1""")
+        self.assertFalse(spun.exists(), "spun until its alarm")
 
     def test_the_callers_descriptor_limit(self):
         script = self.work / "s.lua"

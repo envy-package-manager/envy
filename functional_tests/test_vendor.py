@@ -919,6 +919,8 @@ class TestVendorAutoSyncExemption(VendorTestCase):
         self.assertTrue(want == got, f"{len(got)} of {len(want)} files")
         self.assertEqual(["nanocobs"], os.listdir(self.project / "vendor"))
 
+    test_a_killed_copy_is_finished_by_the_next_run.envy_watchdog_timeout = 60
+
     def test_deleted_file_is_not_restored(self):
         dest = self.exempt_install()
         (dest / "LICENSE").unlink()

@@ -103,7 +103,7 @@ class TestCacheLockContention(EnvyTestCase):
         return next((e.seq for e in events if e.event == event and e.spec == spec), None)
 
     def await_seq(self, trace: Path, event: str, spec: str, timeout: float = 10):
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + test_config.floored_timeout(timeout)
         while (seq := self.first_seq(trace, event, spec)) is None:
             if time.monotonic() > deadline:
                 return None
@@ -194,11 +194,13 @@ class TestCacheLockContention(EnvyTestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        self.await_condition(  # deployed before `latest` is looked at
+            lambda: any(latest.parent.glob("*/envy")), "the binary deployed", proc)
         with self.assertRaises(subprocess.TimeoutExpired, msg="it did not take the lock"):
             proc.communicate(timeout=1)
         latest.write_text("999.0.0", encoding="utf-8")
         os.close(fd)
-        _, err = proc.communicate(timeout=30)
+        _, err = proc.communicate(timeout=test_config.floored_timeout(30))
         self.assertEqual(0, proc.returncode, err)
         self.assertEqual("999.0.0", latest.read_text(encoding="utf-8"))
 
@@ -217,7 +219,6 @@ class TestCacheLockContention(EnvyTestCase):
         released = seq_of("lock_released", "local.fails@v1")
         self.assertIsNotNone(released, "the failed package never released its lock")
         self.assertLess(released, seq_of("pkg_outcome", "local.slow@v1"))
-
 
     def crossed(self, header) -> None:
         """Two projects on one cold cache: a installs aws and its bootstrap needs jf, b the
@@ -247,7 +248,7 @@ class TestCacheLockContention(EnvyTestCase):
                 + ["install", f"local.{wants}", "--manifest", str(m)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             ))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + test_config.floored_timeout(10)
         try:
             for proc in procs:
                 _, err = proc.communicate(timeout=max(0.1, deadline - time.monotonic()))
