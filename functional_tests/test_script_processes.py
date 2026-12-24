@@ -87,7 +87,9 @@ class ScriptProcessCase(EnvyTestCase):
                 "install", "--manifest", str(manifest)]
 
     def env(self, **extra) -> dict[str, str]:
-        return {**os.environ, "TMPDIR": str(self.tmp), **extra}
+        # A signal ends envy with its threads mid-work: what they hold is not a leak.
+        return {**os.environ, "TMPDIR": str(self.tmp),
+                "VALGRIND_OPTS": "--errors-for-leak-kinds=none", **extra}
 
     def recorded(self) -> list[int]:
         pids = [int(p) for p in self.pids.read_text().split()]

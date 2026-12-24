@@ -869,7 +869,8 @@ class BootstrapIntegrationTest(EnvyTestCase):
                 result = self._run_bootstrap(
                     bootstrap,
                     ["run", sys.executable, "-c", "import os; print(os.environ['PATH'])"],
-                    env_overrides={"PATH": path},
+                    # A version-stamped envy would go on to download the pin itself.
+                    env_overrides={"PATH": path, "ENVY_NO_REEXEC": "1"},
                     cache_dir=self.make_temp_dir("cache"),
                 )
                 self.assertFalse(ran.exists(), "a product ran for the launcher")
