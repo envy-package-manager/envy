@@ -50,8 +50,7 @@ bool runs_above(engine const *eng,
     return v ? *v : std::string{};
   }() };
   manifest const *const m{ eng ? eng->get_manifest() : nullptr };
-  return m && !above.empty() &&
-         is(above, runs_above_key(*m, eng->cache_root()), mark);
+  return m && !above.empty() && is(above, runs_above_key(*m, eng->cache_root()), mark);
 }
 
 }  // namespace

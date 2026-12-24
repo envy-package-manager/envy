@@ -93,7 +93,7 @@ void run_import_phase(pkg *p, engine &eng) {
                                        pkg_phase::pkg_import,
                                        std::chrono::steady_clock::now() };
 
-  if (!p->lock) { return; }  // Cache hit or user-managed (never locks) — no work
+  if (!p->lock) { return; }            // Cache hit or user-managed (never locks) — no work
   if (p->lock->is_fetch_imported()) {  // `envy import <archive>` already did it
     return check_again_to_build(p, eng);
   }
