@@ -818,9 +818,8 @@ std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
                                     .count());
     } else if (selectors.empty() || selectors.selects(filename, selector_matched)) {
       std::filesystem::path const dest_path{ dest_dir / filename };
-      std::filesystem::copy_file(path,
-                                 dest_path,
-                                 std::filesystem::copy_options::overwrite_existing);
+      std::filesystem::remove(dest_path);  // replaced, never written through a link
+      std::filesystem::copy_file(path, dest_path);
       ++total_files_copied;
       if (tracker) {
         (*tracker)({ .bytes_processed = size,

@@ -176,6 +176,20 @@ FETCH = {{
                 self.run_spec(f"stage_overlap{i}", identity)
                 self.assertEqual("zz", (self.get_pkg_path(identity) / "common").read_text())
 
+    def test_a_loose_file_replaces_one_name_of_a_hard_linked_file(self):
+        """The later file name wins at its own path, not at every name linked to it."""
+        data, link = tarfile.TarInfo("data.txt"), tarfile.TarInfo("notes.txt")
+        link.type, link.linkname = tarfile.LNKTYPE, "data.txt"
+        (self.test_dir / "notes.txt").write_text("loose")
+        identity = self._write_tar_spec("stage_loose", {"a.tar": [(data, b"data"), (link, b"")]}, "")
+        spec = self.test_dir / "stage_loose.lua"
+        loose = (self.test_dir / "notes.txt").as_posix()
+        spec.write_text(spec.read_text().replace(" }\n", f', {{ source = "{loose}" }} }}\n', 1))
+        self.run_spec("stage_loose", identity)
+        pkg = self.get_pkg_path(identity)
+        self.assertEqual("data", (pkg / "data.txt").read_text())
+        self.assertEqual("loose", (pkg / "notes.txt").read_text())
+
     @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_a_read_only_archive_root_leaves_the_stage_writable(self):
         """stage/ is envy's directory; an archive's "./" entry, always 0555 in an .iso,

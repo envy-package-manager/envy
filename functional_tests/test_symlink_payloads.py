@@ -455,6 +455,28 @@ class TestLinksInEveryFormat(_SymlinkCase):
 
 @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
 class TestExtractThroughALink(_SymlinkCase):
+    def test_a_loose_file_replaces_an_archives_link(self):
+        """The later name wins at that path; what a link there points at is not its own."""
+        victim = self.make_temp_dir("outside") / "victim.txt"
+        victim.write_text("precious\n", encoding="utf-8")
+        with tarfile.open(self.work / "a.tar", "w") as tar:
+            link = tarfile.TarInfo("notes.txt")
+            link.type, link.linkname = tarfile.SYMTYPE, victim.as_posix()
+            tar.addfile(link)
+        (self.work / "notes.txt").write_text("loose\n", encoding="utf-8")
+        spec = self.write_spec(
+            "loose.lua",
+            'IDENTITY = "local.loose@v1"\n'
+            f'FETCH = {{ "{self.lua_path(self.work / "a.tar")}", '
+            f'"{self.lua_path(self.work / "notes.txt")}" }}\n',
+        )
+        run = self.install(test_config.write_spec_manifest(self.work, [("local.loose@v1", spec)]))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("precious\n", victim.read_text(encoding="utf-8"))
+        notes = self.pkg_entries("local.loose@v1")[0] / "pkg" / "notes.txt"
+        self.assertFalse(notes.is_symlink())
+        self.assertEqual("loose\n", notes.read_text(encoding="utf-8"))
+
     def test_no_directory_is_made_through_the_archives_own_link(self):
         """create_directories follows a link: `d -> <outside>` then `d/sub/f.txt` once
         made <outside>/sub before libarchive refused the entry."""
