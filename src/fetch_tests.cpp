@@ -76,7 +76,8 @@ TEST_CASE("a fetch_once_scope asks a source that is down once, and briefly") {
     CHECK_THROWS_WITH(envy::fetch_retrying(
                           [&] {
                             ++asked;
-                            throw envy::fetch_error{ envy::fetch_error_kind::TIMEOUT, "silent" };
+                            throw envy::fetch_error{ envy::fetch_error_kind::TIMEOUT,
+                                                     "silent" };
                           },
                           {},
                           {},

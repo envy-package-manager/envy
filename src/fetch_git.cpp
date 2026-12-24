@@ -833,7 +833,8 @@ fetch_error_kind git_error_kind(int klass, std::string_view message) {
       message.starts_with("failed to connect to")) {  // however it failed, timeouts too
     return fetch_error_kind::CONNECT;
   }
-  if (message.find("imed out") != std::string_view::npos) {  // a bound we set; ssh's "Timed"
+  if (message.find("imed out") !=
+      std::string_view::npos) {  // a bound we set; ssh's "Timed"
     return fetch_error_kind::TIMEOUT;
   }
   switch (klass) {

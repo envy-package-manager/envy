@@ -39,7 +39,9 @@ bool runs_above(engine const *eng, std::string const &mark) {
 
 }  // namespace
 
-std::string pkg_work_pair(std::string_view pair) { return " SETUP." + std::string{ pair }; }
+std::string pkg_work_pair(std::string_view pair) {
+  return " SETUP." + std::string{ pair };
+}
 
 bool pkg_runs_above(pkg const *p, std::string_view work) {
   return runs_above(p->eng, p->key.canonical() + std::string{ work });

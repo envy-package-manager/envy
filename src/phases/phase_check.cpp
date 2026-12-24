@@ -101,13 +101,12 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
     await_other_builds(p, eng, closure, platform, arch, hash_prefix);
   }
 
-  return c.ensure_pkg(
-      p->cfg->identity,
-      p->display,
-      platform,
-      arch,
-      hash_prefix,
-      pkg_lock_wait(p, {}, p->tui_section, p->cfg->identity));
+  return c.ensure_pkg(p->cfg->identity,
+                      p->display,
+                      platform,
+                      arch,
+                      hash_prefix,
+                      pkg_lock_wait(p, {}, p->tui_section, p->cfg->identity));
 }
 
 // p's dependencies' hashes, a bundle's own dependencies in its place: it carries specs and
