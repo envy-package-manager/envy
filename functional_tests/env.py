@@ -260,7 +260,7 @@ class EnvyTestCase(unittest.TestCase):
         Contents are read per request, so a test can change what a fixed URL returns
         between runs. `requests` logs every path asked.
         """
-        return self.serve(
+        return self.serve_handler(
             partial(QuietHTTPHandler, directory=str(directory), requests=requests)
         )
 
@@ -281,9 +281,9 @@ class EnvyTestCase(unittest.TestCase):
             def log_message(self, *_args):
                 return
 
-        return self.serve(Proxy), seen
+        return self.serve_handler(Proxy), seen
 
-    def serve(self, handler) -> str:
+    def serve_handler(self, handler) -> str:
         """Serve `handler` on a port from the OS until the test ends; returns the base URL."""
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         thread = test_config.serve_in_thread(server)
