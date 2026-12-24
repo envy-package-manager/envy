@@ -478,10 +478,12 @@ void fetch_retrying(function_ref<void()> once,
                     std::string const &url) {
   auto const &policy{ fetch_retry_policy() };
 
+  // A server out of reach is down for every URL on it; an answer is that URL's alone.
+  std::string const server{ url.substr(0, url.find('/', url.find("://") + 3)) };
   if (g_once) {
     std::lock_guard const lock(g_once_mutex);
     for (auto const &[source, error] : g_once_failed) {
-      if (source == url) { throw fetch_error{ error }; }
+      if (source == url || source == server) { throw fetch_error{ error }; }
     }
   }
 
@@ -495,7 +497,9 @@ void fetch_retrying(function_ref<void()> once,
     } catch (fetch_error const &e) {
       if (g_once && fetch_error_retryable(e)) {
         std::lock_guard const lock(g_once_mutex);
-        g_once_failed.emplace_back(url, e);
+        bool const unreachable{ e.kind() == fetch_error_kind::CONNECT ||
+                                e.kind() == fetch_error_kind::TIMEOUT };
+        g_once_failed.emplace_back(unreachable ? server : url, e);
       }
       if (g_once || attempt >= policy.attempts || !fetch_error_retryable(e)) { throw; }
 
