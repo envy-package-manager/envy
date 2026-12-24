@@ -107,7 +107,6 @@ void run_vendor_phase(pkg *p, engine &eng) {
   auto const &filter{ p->vendor_filter };
 
   auto const hash_start{ std::chrono::steady_clock::now() };
-  auto const pristine{ vendor_pristine_hash(p->pkg_path, filter) };
 
   // What the drift check found in the destination. The wipe below deletes exactly this,
   // rather than walking the same tree a second time to rediscover it.
@@ -122,13 +121,12 @@ void run_vendor_phase(pkg *p, engine &eng) {
     }
 
     // Hashed whole, with no selectors: whatever sits in the destination counts, which
-    // is what makes a stray file a mismatch. The payload's own digest is the only thing
-    // worth comparing against -- an edited copy and a moved-on package are both just
-    // "this is not what the package holds", and both want the same repair. So does a file
-    // or a dangling link there, which has no tree to hash.
-    if (fs::is_directory(dest, ec)) {
-      auto const digest{ tree_hash(dest, {}, 0, nullptr, &present).digest };
-      if (util_bytes_to_hex(digest.data(), digest.size()) == pristine) { return kCurrent; }
+    // is what makes a stray file a mismatch. The payload is hashed too, never a digest of
+    // it kept from before: its own tools may write into pkg/, and a copy holds what is
+    // there now. A file or a dangling link there has no tree to hash, and never matches.
+    if (fs::is_directory(dest, ec) && tree_hash(dest, {}, 0, nullptr, &present).digest ==
+                                          tree_hash(p->pkg_path, filter).digest) {
+      return kCurrent;
     }
     return destination->auto_sync ? kMismatch : kKept;
   }() };
@@ -140,11 +138,8 @@ void run_vendor_phase(pkg *p, engine &eng) {
   std::uint64_t files{ 0 }, bytes{ 0 };
 
   // Renames empty and fill the destination, so an interrupted copy never reads as the
-  // project's own edit. One fixed name: the next run clears what a killed one left.
-  fs::path const staged{ [&] {
-    fs::path name{ std::string{ kUtilTempPrefix } };
-    return dest.parent_path() / (name += dest.filename());
-  }() };
+  // project's own edit.
+  fs::path const staged{ vendor_staging_path(dest) };
   scoped_path_cleanup const unfinished{ dry ? fs::path{} : staged };
 
   if (kind == outcome::KEPT) {

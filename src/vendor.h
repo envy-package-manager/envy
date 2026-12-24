@@ -64,6 +64,10 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                            std::filesystem::path const &project_root,
                            std::vector<std::filesystem::path> const &reserved = {});
 
+// Beside `dest`: where its copy is built, and what it replaces is moved to be deleted. One
+// fixed name, so the next run clears what a killed one left.
+std::filesystem::path vendor_staging_path(std::filesystem::path const &dest);
+
 // vendor_resolve checks the path as written; this checks where it resolves to, since a
 // symlinked component would put the wipe-and-recopy outside the project.
 void vendor_validate_destination(std::filesystem::path const &dest,
@@ -74,14 +78,5 @@ void vendor_validate_destination(std::filesystem::path const &dest,
 // naming `context` on an unusable pattern.
 tree_filter vendor_parse_selectors(std::vector<std::string> const &raw,
                                    std::string_view context);
-
-// A stable serialization, so a cache entry's pristine hash can be keyed on the selector
-// set that produced it.
-std::string vendor_filter_key(tree_filter const &filter);
-
-// Read from the cache entry if stamped there, else computed and stamped now (temp+rename,
-// so concurrent backfills are safe). Keyed on the selector set, which no cache key covers.
-std::string vendor_pristine_hash(std::filesystem::path const &pkg_path,
-                                 tree_filter const &filter);
 
 }  // namespace envy

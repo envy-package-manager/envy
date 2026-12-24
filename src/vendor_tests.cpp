@@ -209,6 +209,24 @@ TEST_CASE("vendor_resolve refuses a destination whose wipe would take a reserved
       doctest::Contains("would erase t/bin"));
 }
 
+TEST_CASE("vendor_resolve keeps the place a copy is built apart from everything else") {
+  // Copying to x/y clears x/.envy-tmp-y first.
+  for (auto const *other : { "x/.envy-tmp-y", "x/.envy-tmp-y/z", "X/.Envy-Tmp-Y" }) {
+    CAPTURE(other);
+    CHECK_THROWS_WITH(
+        resolve({ overridden("a.one@r1", "x/y"), overridden("a.two@r1", other) }),
+        doctest::Contains("is built; name another"));
+    CHECK_THROWS_WITH(
+        resolve({ overridden("a.one@r1", other), overridden("a.two@r1", "x/y") }),
+        doctest::Contains("is built; name another"));
+    CHECK_THROWS_WITH(envy::vendor_resolve({ overridden("a.one@r1", "x/y") },
+                                           std::nullopt,
+                                           kRoot,
+                                           { kRoot / other }),
+                      doctest::Contains("would erase"));
+  }
+}
+
 TEST_CASE("vendor_resolve rejects paths that escape or are not project-relative") {
   for (auto const *bad : { "../outside", "/abs/path", "", "a/../../b", "~/home" }) {
     CHECK_THROWS_AS(resolve({ overridden("a.one@r1", bad) }), std::runtime_error);
@@ -256,17 +274,6 @@ TEST_CASE("vendor_parse_selectors on an empty list selects everything") {
   auto const f{ envy::vendor_parse_selectors({}, "ctx") };
   CHECK(f.empty());
   CHECK(f.selects("anything/at/all"));
-}
-
-TEST_CASE("vendor_filter_key separates include from exclude") {
-  // Swapping the lists must change the key, or a spec that flipped a pattern from
-  // include to exclude would keep serving the old pristine hash.
-  auto const a{ envy::vendor_filter_key({ .include = { "a" }, .exclude = { "b" } }) };
-  auto const b{ envy::vendor_filter_key({ .include = { "b" }, .exclude = { "a" } }) };
-  CHECK(a != b);
-  CHECK(a == envy::vendor_filter_key({ .include = { "a" }, .exclude = { "b" } }));
-  CHECK(envy::vendor_filter_key({}) == envy::vendor_filter_key({}));
-  CHECK(envy::vendor_filter_key({}) != a);
 }
 
 TEST_CASE("vendor_resolve records the project root it validated against") {

@@ -182,28 +182,6 @@ class TestCacheLockContention(EnvyTestCase):
         shared_seq = self.first_seq(trace, "lock_acquired", "local.shared@v1")
         self.assertGreater(shared_seq, late_seq)  # late was granted while we held shared
 
-    def test_latest_is_compared_and_written_under_one_lock(self):
-        """Every envy version shares the cache's `latest`. One that found it stale, then was
-        held up, must not write its own over what a newer envy wrote meanwhile."""
-        latest = self.cache_root / "envy" / "latest"
-        latest.parent.mkdir()
-        latest.write_text("0.0.0-alpha", encoding="utf-8")  # older than any build under test
-        fd = test_config.lock_exclusive(self.cache_root / "locks" / "envy.latest.lock")
-        proc = test_config.popen(
-            [str(self.envy), "--cache-root", str(self.cache_root), "cache", "--self-deploy"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        self.await_condition(  # deployed before `latest` is looked at
-            lambda: any(latest.parent.glob("*/envy")), "the binary deployed", proc)
-        with self.assertRaises(subprocess.TimeoutExpired, msg="it did not take the lock"):
-            proc.communicate(timeout=1)
-        latest.write_text("999.0.0", encoding="utf-8")
-        os.close(fd)
-        _, err = proc.communicate(timeout=test_config.floored_timeout(30))
-        self.assertEqual(0, proc.returncode, err)
-        self.assertEqual("999.0.0", latest.read_text(encoding="utf-8"))
-
     def test_failed_package_releases_its_lock_at_once(self):
         """A build failing between check and install releases its entry lock then, not when
         the run ends."""

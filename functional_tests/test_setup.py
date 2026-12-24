@@ -1317,6 +1317,8 @@ SETUP = {{
         waiters = []
         try:
             self.await_condition(in_install.exists, "the holder inside INSTALL", holder)
+            self.assertFalse((self.cache_root / "packages").exists(),
+                             "a pair, which caches nothing, made a cache entry")
 
             # Straight to a file rather than a pipe: this is read while the process runs,
             # and a pipe nobody drains deadlocks once its buffer fills. The renderer

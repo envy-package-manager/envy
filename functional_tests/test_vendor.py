@@ -458,6 +458,20 @@ class TestVendorRefresh(VendorTestCase):
             self.install(self.manifest_path), "local.nanocobs@r3", "up_to_date", "current"
         )
 
+    def test_a_payload_its_tool_wrote_into_still_settles(self):
+        """A tool that writes beside itself (Python's __pycache__) changes pkg/. A digest
+        kept from before then called every new copy dirty, on every install."""
+        dest = self.install_once()
+        [entry] = self.pkg_entries("local.nanocobs@r3")
+        (entry / "pkg" / "src" / "cache.bin").write_text("made by a run\n", encoding="utf-8")
+        shutil.rmtree(dest)
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "copied", "absent"
+        )
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "up_to_date", "current"
+        )
+
     def test_edited_file_is_restored(self):
         dest = self.install_once()
         (dest / "src" / "lib.c").write_text("tampered\n", encoding="utf-8")
@@ -572,9 +586,8 @@ class TestVendorRefresh(VendorTestCase):
 class TestVendorRedeployMatrix(VendorTestCase):
     """The rest of the redeploy decision, case by case.
 
-    The phase compares three things: whether the destination exists, its whole-tree
-    digest against the project stamp, and that stamp against the cache's pristine
-    digest. Every branch and every way to reach it belongs here.
+    The phase asks whether the destination exists, and if so whether its whole-tree digest
+    is what the selectors take out of the package. Every way to reach a branch belongs here.
     """
 
     def install_once(self, vendor_list: str = "", install_extra: str = "") -> Path:
@@ -606,8 +619,7 @@ class TestVendorRedeployMatrix(VendorTestCase):
     # -- stale: the source moved --------------------------------------------
 
     def test_changed_vendor_list_redeploys(self):
-        """Editing a spec's VENDOR list changes nothing about the package's cache key,
-        which is exactly why the pristine stamp is named for the selector set."""
+        """Editing a spec's VENDOR list changes nothing about the package's cache key."""
         dest = self.install_once('VENDOR = { "include/**" }\n')
         self.assertEqual(
             {"include/lib.h", "include/internal/secret.h"}, set(self.tree_of(dest))
@@ -656,8 +668,7 @@ class TestVendorRedeployMatrix(VendorTestCase):
         self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
 
     def test_wiped_cache_alone_does_not_force_a_redeploy(self):
-        """The pristine digest is recomputed from the rebuilt payload. Same bytes, same
-        digest, so an evicted cache costs a hash and not a recopy."""
+        """Same bytes, same digest: an evicted cache costs a hash and not a recopy."""
         dest = self.install_once()
         before = {p: p.stat().st_mtime_ns for p in sorted(dest.rglob("*")) if p.is_file()}
 
@@ -912,16 +923,18 @@ class TestVendorAutoSyncExemption(VendorTestCase):
 
     @POSIX_ONLY
     @unittest.skipIf(RUNNING_AS_ROOT, "root reads any file")
-    def test_a_forced_repair_that_fails_partway_is_finished_by_the_next_run(self):
+    def test_a_forced_repair_from_an_unreadable_package_keeps_the_edits(self):
         dest = self.exempt_install()
         (dest / "LICENSE").write_text("mine\n", encoding="utf-8")
         victim = self.unreadable_payload_file()
-        run = self.run_envy("vendor", "--all", "--force", "--manifest", self.manifest_path)
-        self.assertNotEqual(0, run.returncode)
+        force = ("vendor", "--all", "--force", "--manifest", self.manifest_path)
+        self.assertNotEqual(0, self.run_envy(*force).returncode)
+        self.assertEqual("mine\n", (dest / "LICENSE").read_text(encoding="utf-8"))
         victim.chmod(0o644)
 
-        run = self.install(self.manifest_path)
-        self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
+        self.assertVendored(
+            self.run_envy(*force), "local.nanocobs@r3", "redeployed", "mismatch"
+        )
         self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
 
     def test_a_killed_copy_is_finished_by_the_next_run(self):

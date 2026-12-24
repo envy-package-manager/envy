@@ -5,6 +5,7 @@
 #include "glob.h"
 #include "util.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -63,6 +64,11 @@ bool contains_path(fs::path const &outer, fs::path const &inner) {
 
 }  // namespace
 
+fs::path vendor_staging_path(fs::path const &dest) {
+  fs::path name{ std::string{ kUtilTempPrefix } };
+  return dest.parent_path() / (name += dest.filename());
+}
+
 vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                            std::optional<std::string> const &vendor_root,
                            fs::path const &project_root,
@@ -84,7 +90,8 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
 
   std::vector<int> level(sorted.size(), 0);
   std::vector<fs::path> dest(sorted.size());
-  std::vector<fs::path> key(sorted.size());  // dest, folded: what is compared
+  std::vector<fs::path> key(sorted.size());     // dest, folded: what is compared
+  std::vector<fs::path> staged(sorted.size());  // where each is built, folded
 
   for (size_t i{ 0 }; i < sorted.size(); ++i) {
     auto const &req{ sorted[i] };
@@ -136,9 +143,13 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
 
   // What survived escalation must be unique and non-nested. Two colliding overrides land
   // here, since overrides never escalate.
+  std::ranges::transform(dest, staged.begin(), [](fs::path const &d) {
+    return folded(vendor_staging_path(d));
+  });
   for (size_t i{ 0 }; i < sorted.size(); ++i) {
     for (auto const &kept : reserved) {
-      if (contains_path(key[i], folded(kept))) {  // inside one is fine: '@envy bin "."'
+      if (contains_path(key[i], folded(kept)) ||  // inside one is fine: '@envy bin "."'
+          contains_path(staged[i], folded(kept))) {
         throw_runtime_error({ "vendor: '",
                               sorted[i].key.identity(),
                               "' vendors to ",
@@ -157,6 +168,16 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                               b.identity(),
                               "' both vendor to ",
                               shown(dest[i]) });
+      }
+      if (contains_path(staged[i], key[j]) || contains_path(staged[j], key[i])) {
+        bool const i_builds{ contains_path(staged[i], key[j]) };
+        throw_runtime_error({ "vendor: '",
+                              (i_builds ? b : a).identity(),
+                              "' vendors to ",
+                              shown(dest[i_builds ? j : i]),
+                              ", where the copy of '",
+                              (i_builds ? a : b).identity(),
+                              "' is built; name another directory" });
       }
       // Vendoring wipes before copying, so an outer package would delete an inner one.
       if (contains_path(key[i], key[j]) || contains_path(key[j], key[i])) {
@@ -212,46 +233,6 @@ void vendor_validate_destination(fs::path const &dest,
 tree_filter vendor_parse_selectors(std::vector<std::string> const &raw,
                                    std::string_view context) {
   return glob_parse_filter(raw, context, kVendorEntry);
-}
-
-std::string vendor_filter_key(tree_filter const &filter) {
-  std::string key;
-  for (auto const &p : filter.include) { key += p + "\n"; }
-  key += "!\n";  // the lists are already canonical, so a separator is all they need
-  for (auto const &p : filter.exclude) { key += p + "\n"; }
-  return key;
-}
-
-std::string vendor_pristine_hash(fs::path const &pkg_path, tree_filter const &filter) {
-  auto const key{ vendor_filter_key(filter) };
-  auto const key_digest{ blake3_hash(key.data(), key.size()) };
-  fs::path const stamp{ pkg_path.parent_path() /
-                        ("envy-vendor-" + util_bytes_to_hex(key_digest.data(), 8)) };
-
-  // A completed entry is immutable, so a digest found here was computed over these exact
-  // bytes and needs no revalidation.
-  std::error_code ec;
-  if (fs::is_regular_file(stamp, ec) && !ec) {
-    try {
-      auto const bytes{ util_load_file(stamp) };
-      std::string digest{ bytes.begin(), bytes.end() };
-      if (auto const nl{ digest.find('\n') }; nl != std::string::npos) {
-        digest.resize(nl);
-      }
-      if (digest.size() == 64) { return digest; }
-    } catch (std::exception const &) {
-      // Unreadable or truncated: recompute rather than trust it.
-    }
-  }
-
-  auto const result{ tree_hash(pkg_path, filter) };
-  auto const digest{ util_bytes_to_hex(result.digest.data(), result.digest.size()) };
-  try {
-    util_write_file(stamp, digest + "\n");
-  } catch (std::exception const &) {
-    // Backfilling is an optimization; losing it costs the next run one more walk.
-  }
-  return digest;
 }
 
 }  // namespace envy

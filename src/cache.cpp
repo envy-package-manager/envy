@@ -345,6 +345,14 @@ struct cache_impl {
   path specs_dir() const { return root_ / "specs"; }
   path packages_dir() const { return root_ / "packages"; }
   path locks_dir() const { return root_ / "locks"; }
+
+  // The lock file for `key`, in a locks/ that exists.
+  path keyed_lock(std::string_view kind, std::string_view key) const {
+    auto const digest{ blake3_hash(key.data(), key.size()) };
+    std::filesystem::create_directories(locks_dir());
+    return locks_dir() /
+           (std::string{ kind } + "." + util_bytes_to_hex(digest.data(), 8) + ".lock");
+  }
 };
 
 struct cache::impl : cache_impl {};
@@ -356,7 +364,6 @@ struct cache::scoped_entry_lock::impl {
   std::string pkg_identity_;
   std::chrono::steady_clock::time_point lock_acquired_time{};
   bool completed_{ false };
-  bool user_managed_{ false };
   bool preserve_fetch_{ false };
   std::optional<std::int64_t> source_date_;
   std::set<fetched_item> fetched_;  // empty when FETCH left something outside fetch/
@@ -436,7 +443,7 @@ envy::cache::ensure_result ensure_entry(
   }
 
   ENVY_TRACE(cache_miss, std::string(pkg_identity), .cache_key = std::string(cache_key));
-  std::filesystem::create_directories(entry_dir);  // not sooner: a holder may purge it
+  std::filesystem::create_directories(entry_dir);  // not sooner: a holder may drop it
   // What an earlier attempt left would ride into this payload, or describe it (a vendor
   // digest): clear it or stop. A package keeps what was fetched, for FETCH to pick from.
   auto const fetched{ [](std::filesystem::path const &name) {
@@ -512,9 +519,6 @@ cache::scoped_entry_lock::~scoped_entry_lock() {
 
   if (m->completed_) {
     disposition = "completed";
-  } else if (m->user_managed_) {
-    disposition = "purged_user_managed";
-    drop_dir(m->entry_dir_);
   } else {
     std::error_code ec;  // a directory that cannot be read counts as in use
     bool const unused{ std::filesystem::is_empty(install_dir(), ec) &&
@@ -527,7 +531,7 @@ cache::scoped_entry_lock::~scoped_entry_lock() {
 
     if (unused) {
       disposition = "cleaned_failure";
-      drop_dir(fetch_dir());
+      drop_dir(m->entry_dir_);
     }
   }
 
@@ -573,13 +577,16 @@ void cache::scoped_entry_lock::mark_install_complete() {
     // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
     drop_dir(fetch_dir(), true);
   }
-  platform::touch_file(m->entry_dir_ / "envy-complete",
+  // Renamed in whole: it is believed once it exists, and its date is read without a lock.
+  path const unfinished{ util_temp_sibling(m->entry_dir_ / "envy-complete",
+                                           "envy-complete.") };
+  platform::touch_file(unfinished,
                        m->source_date_ ? std::to_string(*m->source_date_) : "");
+  platform::atomic_rename(unfinished, m->entry_dir_ / "envy-complete");
   m->completed_ = true;
   platform::flush_directory(m->entry_dir_);
 }
 
-void cache::scoped_entry_lock::mark_user_managed() { m->user_managed_ = true; }
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
 
 std::optional<std::int64_t> &cache::scoped_entry_lock::source_date() {
@@ -739,18 +746,15 @@ cache::ensure_result cache::ensure_spec(
 platform::file_lock cache::lock_install(path const &manifest,
                                         bool wait,
                                         platform::file_lock::contended_cb_t on_contended) {
-  std::string const key{ util_normalized_path(util_canonical_path(manifest)) };
-  auto const digest{ blake3_hash(key.data(), key.size()) };
-  std::filesystem::create_directories(m->locks_dir());
-  path const lock{ m->locks_dir() /
-                   ("install." + util_bytes_to_hex(digest.data(), 8) + ".lock") };
+  path const lock{ m->keyed_lock("install",
+                                 util_normalized_path(util_canonical_path(manifest))) };
   return wait ? platform::file_lock{ lock, std::move(on_contended) }
               : platform::file_lock::try_acquire(lock);
 }
 
-platform::file_lock cache::lock_latest() {
-  std::filesystem::create_directories(m->locks_dir());
-  return platform::file_lock{ m->locks_dir() / "envy.latest.lock" };
+platform::file_lock cache::lock_setup(std::string_view key,
+                                      platform::file_lock::contended_cb_t on_contended) {
+  return platform::file_lock{ m->keyed_lock("setup", key), std::move(on_contended) };
 }
 
 cache::envy_ensure_result cache::ensure_envy(std::string_view version) {

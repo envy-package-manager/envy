@@ -78,7 +78,7 @@ class TestFilesystemErrorsReachTheUser(EnvyTestCase):
         self.addCleanup(entry.chmod, 0o755)
         self.assertEqual(1, run.returncode, test_config.describe_exit(run))
         self.assertIn("local.bad@v1", run.stderr)
-        self.assertRegex(run.stderr, r"envy-complete: Permission denied")
+        self.assertRegex(run.stderr, r"envy-complete\S*: Permission denied")
         self.assertTrue(self.pkg_complete("local.slow@v1"), run.stderr)
 
 

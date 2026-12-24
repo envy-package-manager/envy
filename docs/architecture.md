@@ -227,7 +227,7 @@ Payload bytes live in the cache and are keyed by `(identity, options, platform)`
 - Selection is **never** part of `format_key()`/BLAKE3 — one depot artifact serves every selection. Different projects sharing a user-wide cache get their own selections honored on every run because pairs are CHECK-gated, not marker-gated.
 - Execution: each selected pair becomes a first-class single-step `task_engine` task (keyed `<canonical>#setup:<name>`) spawned by the parent's `setup` phase (after `install`, before `export`). Unrelated pairs run in parallel on their own worker threads; `DEPENDS` become ordinary task edges. The parent waits for all its pair tasks and aggregates failures; a failing pair blocks its dependent pairs, unrelated pairs complete. Dependents of the package wait for its setup phase, so host state is ready before they proceed.
 
-**Double-check lock per pair:** pre-lock CHECK (skip if satisfied) → acquire ephemeral cache entry lock keyed `BLAKE3(format_key() + "|setup:" + name)`, marked user-managed → re-CHECK (skip if another process finished) → INSTALL → CHECK again (still unsatisfied: a warning, not an error) → destructor purges entry. Concurrent envy processes run each pair's INSTALL at most once.
+**Double-check lock per pair:** pre-lock CHECK (skip if satisfied) → take a lock keyed `BLAKE3(format_key() + "|setup:" + name)`—no cache entry → re-CHECK (skip if another process finished) → INSTALL → CHECK again (still unsatisfied: a warning, not an error) → release. Concurrent envy processes run each pair's INSTALL at most once.
 
 ### User-Managed vs Cache-Managed Packages
 
@@ -496,12 +496,12 @@ End-to-end, a re-vendor is 1.9–2.2x faster on every shape. `envy vendor --thre
 `tools/bench_vendor.py --wipe` are how these numbers get re-derived.
 
 **Staying in sync.** A vendored tree lives in the repo, so people edit it. Each run hashes
-the destination whole (`tree_hash`, see below) and compares it against the *pristine*
-digest recorded in the package's cache entry, keyed by the selector set and written at
-install time. Equal means the copy is what the package holds; anything else—an edited
-file, a stray one, a package that moved on—is the same fact and wants the same repair, so
-the destination is wiped and recopied. Reconciling two trees entry by entry is the same
-walk plus a way to get it wrong.
+the destination whole (`tree_hash`, see below), and what the selectors take out of `pkg/`.
+Equal means the copy is what the package holds; anything else—an edited file, a stray one,
+a package that moved on—is the same fact and wants the same repair, so the destination is
+wiped and recopied. Reconciling two trees entry by entry is the same walk plus a way to
+get it wrong. No digest is kept to save the second hash (~10–30 µs a file): a tool may write
+into its own `pkg/`, and every copy made after that would be judged dirty, forever.
 
 **Opting out of the repair.** `vendor = { auto_sync = false }` exempts an entry: a
 destination that no longer matches—a file or a dangling link there included—is reported as
@@ -511,8 +511,7 @@ wants to be told when it has diverged, not corrected. `envy vendor --force` is h
 project throws its edits away when it is done with them; the exemption is a manifest
 default, not a lock.
 
-The package's own digest is the only record, so envy keeps no project-side state for
-vendoring. A vendored tree committed to git is adopted as-is on a machine that has never
+envy keeps no record of vendoring, in the project or the cache. A vendored tree committed to git is adopted as-is on a machine that has never
 run envy, provided its contents match the package.
 
 **Hashing.** `src/tree_hash.h` is one entry point over a portable driver and per-platform

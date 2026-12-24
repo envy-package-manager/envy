@@ -900,14 +900,13 @@ class TestWrapperExecsOnlyEnvy(_ProductRunBase):
 
     def test_an_unpinned_project_in_the_user_wide_cache(self) -> None:
         # No ENVY_CACHE_ROOT and no pin: the launcher finds the platform's cache dir and
-        # reads `latest`, which names a version other than the launcher's own fallback.
+        # runs what that holds, a version other than the launcher's own fallback.
         env = test_config.sandbox_home_env(self.tree / "home", self.env)
         root = test_config.sandbox_user_wide_root(env)
         env["OSTYPE"] = "linux-gnu" if sys.platform == "darwin" else "darwin"  # misleads bash
         latest = "999.0.0"
         (root / "envy" / latest).mkdir(parents=True)
         os.symlink(self.envy, root / "envy" / latest / BINARY_NAME)
-        (root / "envy" / "latest").write_text(latest + "\n", encoding="utf-8")
         proj = self.simple("unpinned", "unpinned", "nil")
         manifest = proj / "envy.lua"
         pin = f'-- @envy version "{PINNED_VERSION}"\n'

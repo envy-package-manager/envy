@@ -59,7 +59,8 @@ SPECS = {{
             spec_lua = f"""IDENTITY = "{spec_id}"
 DEPENDENCIES = {{}}
 
-USER_MANAGED = true
+FETCH = function() end
+INSTALL = function() end
 SETUP = {{
   main = {{
     CHECK = function(pkg_dir, options)

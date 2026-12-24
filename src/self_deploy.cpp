@@ -5,7 +5,6 @@
 #include "shell_hooks.h"
 #include "tui.h"
 #include "util.h"
-#include "version.h"
 
 #include <exception>
 #include <filesystem>
@@ -23,17 +22,6 @@ using path = std::filesystem::path;
 namespace envy {
 
 namespace {
-
-void update_latest_if_newer(cache &c, path const &latest_path, std::string_view version) {
-  auto const newer{ [&] {  // an absent or unreadable `latest` is older than anything
-    return version_is_newer(version, util_read_file_or_empty(latest_path));
-  } };
-  if (!newer()) { return; }
-
-  // Asked again under the lock: another version may have written since.
-  auto const lock{ c.lock_latest() };
-  if (newer()) { util_write_file(latest_path, version); }
-}
 
 bool copy_binary(path const &src, path const &dst) {
   std::error_code ec;
@@ -80,14 +68,13 @@ bool copy_binary(path const &src, path const &dst) {
   return true;
 }
 
-// This binary and its types into `c`, `latest` bumped; false (warned) if the copy failed.
+// This binary and its types into `c`; false (warned) if the copy failed.
 bool deploy(cache &c) {
   auto result{ c.ensure_envy(ENVY_VERSION_STR) };
   if (!result.already_cached) {
     util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
     if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
   }
-  update_latest_if_newer(c, result.envy_dir.parent_path() / "latest", ENVY_VERSION_STR);
   return true;
 }
 

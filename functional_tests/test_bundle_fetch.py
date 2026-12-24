@@ -46,7 +46,8 @@ SPECS = {
     spec_a_lua = """IDENTITY = "test.spec_a@v1"
 DEPENDENCIES = {}
 
-USER_MANAGED = true
+FETCH = function() end
+INSTALL = function() end
 SETUP = {
   main = {
     CHECK = function(pkg_dir, options)
@@ -63,7 +64,8 @@ SETUP = {
     spec_b_lua = """IDENTITY = "test.spec_b@v1"
 DEPENDENCIES = {}
 
-USER_MANAGED = true
+FETCH = function() end
+INSTALL = function() end
 SETUP = {
   main = {
     CHECK = function(pkg_dir, options)

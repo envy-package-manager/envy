@@ -42,6 +42,19 @@ leave_bin_dir() {
 run_envy() { PATH="$ENVY_CALLER_PATH"; exec "$ENVY_BIN" "${ENVY_ARGS[@]}" "$@"; }
 
 is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }  # MAJOR.MINOR.PATCH, as envy
+version_lt() {  # $1 < $2, both MAJOR.MINOR.PATCH
+    local IFS=. a b i
+    read -r -a a <<< "$1"
+    read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
+        if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
+    done
+    return 1
+}
+
+# -f and -s too: bare -x passes a directory or a zero-length file, and exec then exits 126.
+usable_envy() { [[ -f "$1" && -s "$1" && -x "$1" ]]; }
 
 # Calls `$2 key value` per `-- @envy key "value"` in $1's header, value verbatim. Exits,
 # before any network, on a directive envy would reject: malformed, bad value, repeated.
@@ -230,12 +243,13 @@ else
 fi
 
 if [[ -z "$ENVY_VERSION" ]]; then
-    if [[ -f "$ENVY_CACHE/envy/latest" ]]; then
-        ENVY_LATEST_VER=""  # first line only; stays empty if the file can't be read
-        { IFS= read -r ENVY_LATEST_VER < "$ENVY_CACHE/envy/latest"; } 2>/dev/null || true
-        ENVY_LATEST_VER="${ENVY_LATEST_VER%%[[:space:]]*}"
-        [[ -n "$ENVY_LATEST_VER" && -x "$ENVY_CACHE/envy/$ENVY_LATEST_VER/envy" ]] && ENVY_VERSION="$ENVY_LATEST_VER"
-    fi
+    for ENVY_HELD in "$ENVY_CACHE"/envy/*/envy; do  # the newest this cache holds
+        ENVY_HELD_VER="${ENVY_HELD%/envy}"; ENVY_HELD_VER="${ENVY_HELD_VER##*/}"
+        if is_version "$ENVY_HELD_VER" && usable_envy "$ENVY_HELD" &&
+           { [[ -z "$ENVY_VERSION" ]] || version_lt "$ENVY_VERSION" "$ENVY_HELD_VER"; }; then
+            ENVY_VERSION="$ENVY_HELD_VER"
+        fi
+    done
     # 'envy mirror-envy' writes `latest` at the mirror root, so a private mirror answers.
     if [[ -z "$ENVY_VERSION" ]]; then
         if ENVY_VERSION="$(mirror_cat "$ENVY_MIRROR/latest" 2>/dev/null)"; then
@@ -262,17 +276,6 @@ fi
 
 # An older envy silently ignores the cache directives below, resolving the *shared* cache
 # for a manifest asking for a hermetic tree and exiting 0. Refuse before downloading it.
-version_lt() {  # $1 < $2, both MAJOR.MINOR.PATCH
-    local IFS=. a b i
-    read -r -a a <<< "$1"
-    read -r -a b <<< "$2"
-    for i in 0 1 2; do
-        if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
-        if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
-    done
-    return 1
-}
-
 # 0.0.0 is a dev build, let through as in reexec_should(). Both shape tests matter: an
 # unstamped template would reach bash arithmetic and die under set -e. A marker counts too.
 if [[ -n "$ENVY_CACHE_LOCAL$ENVY_CACHE_MODE$ENVY_STATE_DIR_REL$ENVY_MODE_FROM_MARKER" \
@@ -290,9 +293,6 @@ fi
 ENVY_ARGS=(--project "$ENVY_SCRIPT_DIR")
 
 ENVY_BIN="$ENVY_CACHE/envy/$ENVY_VERSION/envy"
-
-# -f and -s too: bare -x passes a directory or a zero-length file, and exec then exits 126.
-usable_envy() { [[ -f "$1" && -s "$1" && -x "$1" ]]; }
 
 # Select, then exec once. Skipped under a sums pin (never re-hashed) and under
 # ENVY_CACHE_ROOT, where MODE is empty.

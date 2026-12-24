@@ -267,11 +267,9 @@ std::vector<std::string> compute_selected_pairs(pkg *p) {
   return sorted;
 }
 
-// One pair: double-check lock pattern shared with legacy user-managed packages.
-// The lock entry is ephemeral (mark_user_managed) — purged on release, never
-// marked complete; the CHECK verb is the only re-run gate. `p` is the declaring
-// (parent) package; `section` comes from the pair task so shell output is
-// attributed per-pair.
+// One pair, checked before its lock and again under it; CHECK alone decides whether it
+// runs. `p` is the declaring (parent) package; `section` comes from the pair task so shell
+// output is attributed per-pair.
 void run_setup_pair(pkg *p,
                     engine &eng,
                     std::string const &name,
@@ -292,30 +290,13 @@ void run_setup_pair(pkg *p,
 
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is
   // never held across this acquisition (lock order: cache lock, then p->lua).
-  std::string const lock_key{ p->cfg->format_key() + "|setup:" + name };
-  auto const digest{ blake3_hash(lock_key.data(), lock_key.size()) };
-  std::string const hash_prefix{ util_bytes_to_hex(digest.data(), 8) };
-
-  auto cache_result{ p->cache_ptr->ensure_pkg(
-      p->cfg->identity,
-      p->display,
-      platform::os_name(),
-      platform::arch_name(),
-      hash_prefix,
+  auto const lock{ p->cache_ptr->lock_setup(
+      p->cfg->format_key() + "|setup:" + name,
       pkg_lock_wait(p, pkg_work_pair(name), section, "setup:" + name)) };
-  if (!cache_result.lock) {
-    // Pair entries are always purged on release; a completed entry means a
-    // stale/corrupt cache. Mirror legacy user-managed behavior: warn and skip.
-    tui::warn("setup: unexpected completed cache entry for pair '%s' at %s",
-              name.c_str(),
-              cache_result.pkg_path.string().c_str());
-    return;
-  }
-  cache_result.lock->mark_user_managed();
 
   if (run_pair_check(p, eng, name)) {  // Race: another process completed the work
     tui::debug("setup: pair '%s' satisfied (post-lock)", name.c_str());
-    return;  // Lock destructor purges the ephemeral entry
+    return;
   }
 
   tui::debug("setup: running pair '%s' install (check failed)", name.c_str());

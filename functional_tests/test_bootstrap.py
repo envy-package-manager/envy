@@ -1434,7 +1434,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
     def test_bootstrap_uses_fallback_when_version_missing(self) -> None:
         """Test that bootstrap resolves a version when @envy version is missing.
 
-        Without a latest file or GitHub access, falls through to FALLBACK_VERSION.
+        With no envy held, no mirror `latest` or GitHub, that is FALLBACK_VERSION.
         The mock server serves any .tar.gz path, so whichever version is resolved works.
         """
         bootstrap = self._setup_test_project(
@@ -1445,73 +1445,44 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_uses_latest_file_when_version_missing(self) -> None:
-        """Test that bootstrap reads $CACHE/envy/latest when @envy version is absent."""
-        bootstrap = self._setup_test_project(
-            "missing_version.lua", fallback_version="9.9.9"
-        )
+    def _hold_envy(self, versions: dict[str, bytes | None]) -> Path:
+        """A cache holding each version: the real envy for None, else these bytes."""
         cache_dir = self._temp_dir / "cache"
+        for version, content in versions.items():
+            exe = cache_dir / "envy" / version / ("envy.exe" if sys.platform == "win32" else "envy")
+            exe.parent.mkdir(parents=True)
+            if content is None:
+                shutil.copy(self._envy_binary, exe)
+            else:
+                exe.write_bytes(content)
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        return cache_dir
 
-        # Pre-populate the latest pointer and binary
-        latest_ver = "5.5.5"
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text(latest_ver)
-        cached_binary = (
-            cache_dir
-            / "envy"
-            / latest_ver
-            / ("envy.exe" if sys.platform == "win32" else "envy")
-        )
-        cached_binary.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(self._envy_binary, cached_binary)
-        if sys.platform != "win32":
-            cached_binary.chmod(cached_binary.stat().st_mode | stat.S_IXUSR)
-
+    def test_an_unpinned_project_runs_the_newest_envy_held(self) -> None:
+        # By field, not by text, and past what could not run. The broken ones would fail.
+        cache_dir = self._hold_envy({"5.9.0": b"broken", "5.10.0": None, "5.10.0-rc1": b"broken",
+                                     "6.0.0": b"", "notes": b"broken"})
+        (cache_dir / "envy" / "7.0.0").mkdir()
+        bootstrap = self._setup_test_project("missing_version.lua", fallback_version="9.9.9")
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertNotIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_ignores_latest_when_version_present(self) -> None:
-        """Test that @envy version in manifest takes precedence over latest file."""
+    def test_a_pin_wins_over_a_newer_envy_held(self) -> None:
+        cache_dir = self._hold_envy({"1.2.3": None, "7.7.7": b"broken"})
         bootstrap = self._setup_test_project("simple.lua")
-        cache_dir = self._temp_dir / "cache"
-
-        # Pre-populate latest pointing to a different version
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text("7.7.7")
-
-        # Pre-populate the cache binary at the manifest version (1.2.3)
-        cached_binary = (
-            cache_dir
-            / "envy"
-            / "1.2.3"
-            / ("envy.exe" if sys.platform == "win32" else "envy")
-        )
-        cached_binary.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(self._envy_binary, cached_binary)
-        if sys.platform != "win32":
-            cached_binary.chmod(cached_binary.stat().st_mode | stat.S_IXUSR)
-
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertNotIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_falls_through_stale_latest(self) -> None:
-        """Test that bootstrap falls through when latest points to missing binary."""
-        bootstrap = self._setup_test_project(
-            "missing_version.lua", fallback_version="9.9.9"
-        )
+    def test_a_cache_that_lost_its_envy_downloads_one(self) -> None:
         cache_dir = self._temp_dir / "cache"
-
-        # Write latest pointing to a version whose binary doesn't exist
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text("0.0.1")
-
+        (cache_dir / "envy" / "0.0.1").mkdir(parents=True)
+        bootstrap = self._setup_test_project("missing_version.lua", fallback_version="9.9.9")
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        # Should have fallen through and downloaded
         self.assertIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
@@ -1708,7 +1679,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
     # --- version resolution over the network ---------------------------------------
     #
-    # Priority: `@envy version` > $CACHE/envy/latest > $MIRROR/latest > the GitHub redirect
+    # Priority: `@envy version` > the newest held > $MIRROR/latest > the GitHub redirect
     # > FALLBACK_VERSION. Only the two network tiers can resolve a string that is not a
     # version, and a `v<that>/` URL 404s at download time -- reported as a 403 by any mirror
     # bucket without s3:ListBucket.

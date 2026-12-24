@@ -702,10 +702,11 @@ envy_meta parse_header(std::string_view content) {
       });
 
   // A sums pin names one release's checksum file, so it is meaningless without the version
-  // that selects that release: with the version resolved dynamically (cache `latest`, the
-  // mirror's `latest`, GitHub's redirect, or the script's stamped fallback) the pin would
-  // describe a different release than the one being downloaded. Fail closed rather than
-  // silently skip verification -- a pin that quietly stops verifying is worse than none.
+  // that selects that release: with the version resolved dynamically (the cache's newest,
+  // the mirror's `latest`, GitHub's redirect, or the script's stamped fallback) the pin
+  // would describe a different release than the one being downloaded. Fail closed rather
+  // than silently skip verification -- a pin that quietly stops verifying is worse than
+  // none.
   if (result.sha256sums && !result.version) {
     throw_runtime_error(
         { "'@envy sha256sums' requires '@envy version': a sums pin identifies one "

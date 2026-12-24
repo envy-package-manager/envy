@@ -228,23 +228,24 @@ void util_write_file(std::filesystem::path const &path,
   } };
 
   int err{ 0 };  // the first failure's errno; fclose flushes, so a full disk shows there
-  if (std::fwrite(content.data(), 1, content.size(), file.get()) != content.size()) {
-    err = errno;
-  }
 #ifndef _WIN32
-  // Before the rename: the file never appears with the wrong mode.
-  if (int const fd{ ::fileno(file.get()) }; !err && mode == util_file_mode::EXECUTABLE) {
+  // Before the bytes: a secret is never in a file others can open.
+  if (int const fd{ ::fileno(file.get()) }; mode == util_file_mode::EXECUTABLE) {
     struct stat st{};
     if (::fstat(fd, &st) != 0 ||
         ::fchmod(fd, (st.st_mode & 07777) | S_IXUSR | S_IXGRP | S_IXOTH) != 0) {
       err = errno;
     }
-  } else if (!err && mode == util_file_mode::OWNER_ONLY && ::fchmod(fd, 0600) != 0) {
+  } else if (mode == util_file_mode::OWNER_ONLY && ::fchmod(fd, 0600) != 0) {
     err = errno;
   }
 #else
   static_cast<void>(mode);
 #endif
+  if (!err &&
+      std::fwrite(content.data(), 1, content.size(), file.get()) != content.size()) {
+    err = errno;
+  }
   if (std::fclose(file.release()) != 0 && !err) { err = errno; }
 
   std::error_code ec{ err, std::generic_category() };

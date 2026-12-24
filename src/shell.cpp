@@ -322,15 +322,18 @@ std::filesystem::path shell_script_file(std::string_view content,
   auto const digest{ blake3_hash(keyed.data(), keyed.size()) };
   std::filesystem::path const file{ dir / (util_bytes_to_hex(digest.data(), 8) +
                                            std::string{ ext }) };
-  std::error_code ec;
-  if (std::filesystem::exists(file, ec)) { return file; }
+  auto const whole{ [&] {  // read, not trusted by name: a power loss can empty it
+    std::error_code ec;
+    return std::filesystem::exists(file, ec) && util_read_file_or_empty(file) == content;
+  } };
+  if (whole()) { return file; }
   std::filesystem::create_directories(dir);
   try {
     util_write_file(file, content);
   } catch (std::exception const &) {
     // A concurrent run renamed the same bytes in first, and Windows refuses to replace
     // the copy its shell has open.
-    if (!std::filesystem::exists(file, ec)) { throw; }
+    if (!whole()) { throw; }
   }
   return file;
 }

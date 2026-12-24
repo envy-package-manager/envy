@@ -151,7 +151,6 @@ class cache : unmovable {
     // A finished entry's last use: drops work/ and fetch/, then creates envy-complete.
     // Throws if it cannot, and the destructor treats the entry as failed.
     void mark_install_complete();
-    void mark_user_managed();
     void mark_fetch_imported();  // fetch/ now holds everything FETCH would supply
     bool is_fetch_imported() const;
     bool use_fetch_import();     // is_fetch_imported, once: a failed build fetches again
@@ -246,8 +245,9 @@ class cache : unmovable {
                                    bool wait,
                                    platform::file_lock::contended_cb_t on_contended = {});
 
-  // Held to compare and replace this tree's `latest`, which every envy version shares.
-  platform::file_lock lock_latest();
+  // Held while a SETUP pair runs; `key` names the package and the pair.
+  platform::file_lock lock_setup(std::string_view key,
+                                 platform::file_lock::contended_cb_t on_contended = {});
 
   // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.
   std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
