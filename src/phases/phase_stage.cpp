@@ -21,8 +21,8 @@ namespace {
 
 // STAGE = {...}: fetch/'s archives and loose files. A git checkout, all work/stage/ holds
 // this early, is out of the options' reach, so one meant for it alone must not pass.
-void run_declarative_stage(extract_options const &options,
-                           cache::scoped_entry_lock const &lock,
+void run_declarative_stage(extract_options options,
+                           cache::scoped_entry_lock &lock,
                            pkg *p) {
   std::string const checkout{ [&] {
     std::string first;
@@ -44,6 +44,7 @@ void run_declarative_stage(extract_options const &options,
   } };
 
   refuse_if(!options.selectors.empty(), "only");
+  options.newest = &lock.source_date();
   auto const unpacked{ extract_all_archives(lock.fetch_dir(),
                                             lock.stage_dir(),
                                             options,
@@ -59,7 +60,7 @@ void run_stage_phase(pkg *p, engine &eng) {
                                        pkg_phase::pkg_stage,
                                        std::chrono::steady_clock::now() };
 
-  auto const *const lock{ p->lock.get() };
+  auto *const lock{ p->lock.get() };
   if (!lock) { return; }  // cache hit
 
   // Every file in fetch/ is released before STAGE reads it, whichever path put it there

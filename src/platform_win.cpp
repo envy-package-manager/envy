@@ -336,7 +336,7 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
   throw_runtime_error({ "Failed to create a unique temp directory under ", parent });
 }
 
-void touch_file(std::filesystem::path const &path) {
+void touch_file(std::filesystem::path const &path, std::string_view content) {
   HANDLE const h{ ::CreateFileW(path.c_str(),
                                 GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -354,7 +354,13 @@ void touch_file(std::filesystem::path const &path) {
   // Flush file buffers to ensure file metadata is committed to disk
   // before other processes try to read it. Critical for multi-process
   // cache synchronization on Windows.
-  if (!::FlushFileBuffers(h)) {
+  if (DWORD written{ 0 };
+      (!content.empty() && !::WriteFile(h,
+                                        content.data(),
+                                        static_cast<DWORD>(content.size()),
+                                        &written,
+                                        nullptr)) ||
+      !::FlushFileBuffers(h)) {
     DWORD const err{ ::GetLastError() };
     ::CloseHandle(h);
     ::DeleteFileW(
@@ -369,6 +375,18 @@ void touch_file(std::filesystem::path const &path) {
   // Flush parent directory to ensure file is immediately visible to other processes
   std::filesystem::path const parent{ path.parent_path() };
   if (!parent.empty()) { flush_directory(parent); }
+}
+
+std::int64_t file_date(std::filesystem::path const &path) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "Failed to stat: ", path });
+  }
+  auto const ticks{ static_cast<std::int64_t>(data.ftLastWriteTime.dwHighDateTime) << 32 |
+                    data.ftLastWriteTime.dwLowDateTime };
+  return ticks / 10'000'000 - 11'644'473'600;  // from 100 ns ticks since 1601
 }
 
 void flush_directory(std::filesystem::path const &dir) {

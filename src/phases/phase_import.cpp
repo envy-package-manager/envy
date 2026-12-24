@@ -16,6 +16,7 @@
 #include "util.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -46,7 +47,14 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   tui::log_ctx_scope const log_ctx{ identity };  // `envy import <archive>` sets none
 
   try {
-    tui_actions::extract_tracked(archive, staging, {}, section, identity, name);
+    std::optional<std::int64_t> date;
+    tui_actions::extract_tracked(archive,
+                                 staging,
+                                 { .newest = &date },
+                                 section,
+                                 identity,
+                                 name);
+    lock.source_date() = date;
 
     // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. An
     // earlier import's word goes first: a clear that a held file stops leaves half of it.

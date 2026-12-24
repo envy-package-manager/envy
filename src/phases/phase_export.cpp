@@ -1,5 +1,6 @@
 #include "phase_export.h"
 
+#include "cache.h"
 #include "engine.h"
 #include "extract.h"
 #include "pkg.h"
@@ -122,7 +123,8 @@ void run_export_phase(pkg *p, engine &eng) {
               tui_actions::archive_progress_frame(label, ep, {}, false));
         }
         return true;
-      });
+      },
+      cache::entry_source_date(entry_dir));
   if (p->tui_section) {  // land the bar, as hashing does, so a finished row is not lost
     tui::section_set_content(p->tui_section,
                              tui_actions::archive_progress_frame(label, last, {}, true));

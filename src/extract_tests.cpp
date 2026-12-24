@@ -365,6 +365,31 @@ TEST_CASE("archive_create_tar_zst round-trip with files and directories") {
   std::filesystem::remove_all(archive.parent_path());
 }
 
+TEST_CASE(
+    "archive_create_tar_zst orders entries by name, not as the directory lists them") {
+  auto const source{ make_temp_dir() };
+  std::filesystem::create_directory(source / "m");
+  std::vector<std::string> expected{ "pkg/m" };
+  for (char const c : std::string_view{ "qwertyuiopasdfghjklzxcvbn" }) {
+    std::string const name{ std::string{ "m/" } + c };
+    std::ofstream{ source / name } << c;
+    expected.push_back("pkg/" + name);
+  }
+  std::ranges::sort(expected);
+
+  auto const archive{ make_temp_dir() / "test.tar.zst" };
+  std::vector<std::string> archived;
+  envy::archive_create_tar_zst(archive, source, "pkg", [&](auto const &progress) {
+    auto name{ "pkg/" + progress.current_entry.generic_string() };
+    if (archived.empty() || archived.back() != name) { archived.push_back(name); }
+    return true;
+  });
+  CHECK(archived == expected);
+
+  std::filesystem::remove_all(source);
+  std::filesystem::remove_all(archive.parent_path());
+}
+
 #ifndef _WIN32
 TEST_CASE("archive_create_tar_zst preserves symlinks") {
   auto const source{ make_temp_dir() };

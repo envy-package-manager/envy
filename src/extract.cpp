@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -27,6 +28,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -272,7 +274,8 @@ std::optional<extract_totals> stated_totals(std::vector<extract_item> const &ite
 std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::filesystem::path const &source_dir,
                                      std::string const &prefix,
-                                     extract_progress_cb_t const &progress) {
+                                     extract_progress_cb_t const &progress,
+                                     std::optional<std::int64_t> newest_source) {
   auto const archived{ [&](std::filesystem::path const &p) {
     return p == source_dir
                ? prefix
@@ -289,7 +292,15 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
   std::vector<planned> plan;
   std::unordered_map<std::string, std::string> linked;  // hard_link_key → first name
   extract_totals totals{};
-  for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
+  auto const entries{ [&] {  // sorted: a directory lists them as its file system likes
+    std::vector<std::pair<std::string, std::filesystem::directory_entry>> found;
+    for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
+      found.emplace_back(archived(e.path()), e);
+    }
+    util_sort(found, [](auto const &a, auto const &b) { return a.first < b.first; });
+    return found;
+  }() };
+  for (auto const &[name, e] : entries) {
     if (e.is_symlink()) {
       plan.push_back({ e, AE_IFLNK, 0, {} });
     } else if (e.is_directory()) {
@@ -297,8 +308,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     } else if (e.is_regular_file()) {
       auto const size{ e.file_size() };
       if (auto key{ size > 0 ? platform::hard_link_key(e.path()) : "" }; !key.empty()) {
-        auto const [first,
-                    unseen]{ linked.try_emplace(std::move(key), archived(e.path())) };
+        auto const [first, unseen]{ linked.try_emplace(std::move(key), name) };
         if (!unseen) {  // extract() counts files, not names
           plan.push_back({ e, AE_IFREG, 0, first->second });
           continue;
@@ -356,6 +366,13 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     archive_entry_set_filetype(entry, type);
     archive_entry_set_size(entry, static_cast<la_int64_t>(size));
     if (!hardlink.empty()) { archive_entry_set_hardlink(entry, hardlink.c_str()); }
+    if (newest_source) {
+      archive_entry_set_mtime(entry,
+                              type == AE_IFREG
+                                  ? std::min(platform::file_date(path), *newest_source)
+                                  : *newest_source,
+                              0);
+    }
     if (type == AE_IFLNK) {
       archive_entry_set_symlink(entry,
                                 std::filesystem::read_symlink(path).string().c_str());
@@ -457,7 +474,8 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
-  bool wrote_any{ false };                // links and directories too
+  bool wrote_any{ false };  // links and directories too
+  std::int64_t const now{ std::time(nullptr) };
   std::vector<char> buffer(1024 * 1024);  // once: zeroing it costs more than a small file
   glob_match_flags own_matched;
   glob_match_flags &selector_matched{ options.selector_matched ? *options.selector_matched
@@ -592,6 +610,10 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
       throw_write_error(full_path);
     }
     wrote_any = true;
+    if (std::int64_t const date{ archive_entry_mtime(entry) };
+        options.newest && archive_entry_mtime_is_set(entry) && date <= now) {
+      *options.newest = std::max(options.newest->value_or(date), date);
+    }
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
     // No stated size (raw, streamed zip) is unknown, not empty; a stated 0 must not be
@@ -813,6 +835,7 @@ std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
           { .strip_components = options.strip_components,
             .selectors = options.selectors,
             .selector_matched = &selector_matched,
+            .newest = options.newest,
             .progress = tracker ? extract_progress_cb_t{ std::ref(*tracker) }
                                 : extract_progress_cb_t{} }) };
       total_files_extracted += files;

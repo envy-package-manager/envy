@@ -4,6 +4,7 @@
 #include "util.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -157,6 +158,9 @@ class cache : unmovable {
     void mark_fetched();         // FETCH is done, and fetch/ holds what it holds
     void mark_preserve_fetch();  // before completing: keep that, if it is all still there
 
+    // The newest date upstream gave what was unpacked here; kept with the finished entry.
+    std::optional<std::int64_t> &source_date();
+
     path install_dir() const;
     path stage_dir() const;
     path fetch_dir() const;
@@ -249,6 +253,9 @@ class cache : unmovable {
   std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
 
   static bool is_entry_complete(std::filesystem::path const &entry_dir);
+
+  // The finished entry's scoped_entry_lock::source_date().
+  static std::optional<std::int64_t> entry_source_date(path const &entry_dir);
 
   // DISPLAY text slugged to a path-safe label: runs outside [A-Za-z0-9._-] become one '-',
   // edge '-'/'.' trimmed, 32 bytes max. Idempotent, so an archive's label round-trips.

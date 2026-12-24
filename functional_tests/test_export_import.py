@@ -1339,6 +1339,71 @@ PACKAGES = {{
         self.assertEqual([identity], [p.name for p in (self.cache_root / "packages").iterdir()])
 
 
+class TestExportedDates(EnvyTestCase):
+    """An import dates files as upstream did, since shipped bytecode records its source's
+    date, yet when or where a package was built never shows in its archive."""
+
+    IDENTITY = "local.dated@v1"
+    SHIPPED = {"lib/mod.py": 1_577_923_200, "lib/older.py": 1_500_000_000}
+
+    def setUp(self):
+        super().setUp()
+        archive = self.work / "dated.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, date in self.SHIPPED.items():
+                info = tarfile.TarInfo(f"root/{name}")
+                info.size, info.mtime = 6, date
+                tar.addfile(info, io.BytesIO(b"X = 1\n"))
+        self.archive = archive
+
+    def spec(self, stage: str) -> Path:
+        spec = self.write_spec(
+            "dated.lua",
+            f'IDENTITY = "{self.IDENTITY}"\nEXPORTABLE = true\n'
+            f'FETCH = {{ source = "{self.lua_path(self.archive)}" }}\n{stage}\n'
+            "BUILD = function(install_dir, stage_dir)\n"
+            '  envy.write(stage_dir .. "/lib/built.txt", "B")\nend\n',
+        )
+        return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+
+    def export(self, manifest: Path) -> tuple[Path, bytes]:
+        out = self.make_temp_dir("out")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        return archive, archive.read_bytes()
+
+    def test_upstream_dates_survive_and_build_dates_do_not(self):
+        verbs = {
+            "default": "STAGE = { strip = 1 }",
+            "extract": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.extract(fetch_dir .. "/dated.tar.gz", stage_dir, { strip = 1 })\nend',
+            "extract_all": "STAGE = function(fetch_dir, stage_dir)\n"
+            "  envy.extract_all(fetch_dir, stage_dir, { strip = 1 })\nend",
+        }
+        for verb, stage in verbs.items():
+            with self.subTest(verb):
+                manifest = self.spec(stage)
+                archive, first = self.export(manifest)
+                time.sleep(1.1)  # dates are whole seconds
+                self.cache_root = self.make_temp_dir("rebuilt")
+                self.assertEqual(first, self.export(manifest)[1])
+
+                self.cache_root = self.make_temp_dir("imported")
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                pkg = Path(run.stdout.strip())
+                dates = {
+                    f.relative_to(pkg).as_posix(): int(f.stat().st_mtime)
+                    for f in pkg.rglob("*")
+                    if f.is_file()
+                }
+                newest = max(self.SHIPPED.values())  # never older than what it came from
+                self.assertEqual({**self.SHIPPED, "lib/built.txt": newest}, dates)
+
+                self.assertEqual(first, self.export(manifest)[1])
+
+
 class TestFetchOnlyExport(EnvyTestCase):
     """What a package without EXPORTABLE exports: its fetch/, for another machine to build
     from. The import must be able to finish the build with that and nothing else."""

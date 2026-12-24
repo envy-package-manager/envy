@@ -67,7 +67,10 @@ class file_lock : uncopyable {
 // Files or whole directories. On Windows any open file under `from` blocks a rename, so a
 // scanner's brief hold on a fresh one is waited out.
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to);
-void touch_file(std::filesystem::path const &path);
+void touch_file(std::filesystem::path const &path, std::string_view content = {});
+
+// When the file was last written, in seconds since 1970.
+std::int64_t file_date(std::filesystem::path const &path);
 std::filesystem::path create_unique_temp_file(std::string_view prefix);
 
 // Atomically claim a new private directory under `parent`, named `prefix`-<unique>.

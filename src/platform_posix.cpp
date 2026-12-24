@@ -292,12 +292,27 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
   return std::filesystem::path{ buf.data() };
 }
 
-void touch_file(std::filesystem::path const &path) {
-  int const fd{ ::open(path.c_str(), O_CREAT | O_WRONLY, 0644) };
+void touch_file(std::filesystem::path const &path, std::string_view content) {
+  int const fd{ ::open(path.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644) };
   if (fd == -1) {
     throw_system_error(errno, std::system_category(), { "Failed to touch file: ", path });
   }
+  if (!content.empty() && ::write(fd, content.data(), content.size()) !=
+                              static_cast<ssize_t>(content.size())) {
+    int const err{ errno };
+    ::close(fd);
+    ::unlink(path.c_str());  // the caller fails, and a marker is believed if it exists
+    throw_system_error(err, std::system_category(), { "Failed to write file: ", path });
+  }
   ::close(fd);
+}
+
+std::int64_t file_date(std::filesystem::path const &path) {
+  struct stat st{};
+  if (::stat(path.c_str(), &st) != 0) {
+    throw_system_error(errno, std::system_category(), { "Failed to stat: ", path });
+  }
+  return st.st_mtime;
 }
 
 void flush_directory(std::filesystem::path const &) {

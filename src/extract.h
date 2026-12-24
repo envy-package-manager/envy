@@ -51,6 +51,10 @@ struct extract_options {
   // include, and leave the check to a caller spreading one list across several archives.
   glob_match_flags *selector_matched{ nullptr };
 
+  // Set: raised to the newest date an extracted entry bears, in seconds since 1970; one
+  // still to come is a mistake, and does not count.
+  std::optional<std::int64_t> *newest{ nullptr };
+
   extract_progress_cb_t progress;
 };
 
@@ -70,11 +74,13 @@ std::optional<std::filesystem::path> extract_bare_compressed_output_name(
 
 // Create tar.zst archive from source_dir contents, stored under prefix/ (e.g., "pkg/"),
 // ending in a trailer that states its totals. Returns number of files archived. Progress
-// is called per-header and per-chunk, totals filled.
+// is called per-header and per-chunk, totals filled. A date after `newest_source` tells
+// only when the tree was built, so it becomes that; without one, no entry is dated.
 std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::filesystem::path const &source_dir,
                                      std::string const &prefix,
-                                     extract_progress_cb_t const &progress = {});
+                                     extract_progress_cb_t const &progress = {},
+                                     std::optional<std::int64_t> newest_source = {});
 
 // Extract archives in fetch_dir to dest_dir, returning how many; loose files are copied.
 // Selectors span the set as a union. `section` may be kInvalidSection, for silence.

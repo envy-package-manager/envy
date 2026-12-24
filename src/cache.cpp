@@ -10,6 +10,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -355,6 +358,7 @@ struct cache::scoped_entry_lock::impl {
   bool completed_{ false };
   bool user_managed_{ false };
   bool preserve_fetch_{ false };
+  std::optional<std::int64_t> source_date_;
   std::set<fetched_item> fetched_;  // empty when FETCH left something outside fetch/
 
   impl(path entry_dir,
@@ -569,13 +573,18 @@ void cache::scoped_entry_lock::mark_install_complete() {
     // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
     drop_dir(fetch_dir(), true);
   }
-  platform::touch_file(m->entry_dir_ / "envy-complete");
+  platform::touch_file(m->entry_dir_ / "envy-complete",
+                       m->source_date_ ? std::to_string(*m->source_date_) : "");
   m->completed_ = true;
   platform::flush_directory(m->entry_dir_);
 }
 
 void cache::scoped_entry_lock::mark_user_managed() { m->user_managed_ = true; }
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
+
+std::optional<std::int64_t> &cache::scoped_entry_lock::source_date() {
+  return m->source_date_;
+}
 
 void cache::scoped_entry_lock::mark_fetch_imported() {
   platform::touch_file(m->entry_dir_ / kFetchImportedMarker);
@@ -633,6 +642,12 @@ cache_read_only_miss::cache_read_only_miss(std::string identity)
 
 bool cache::is_entry_complete(path const &entry_dir) {
   return platform::file_exists(entry_dir / "envy-complete");
+}
+
+std::optional<std::int64_t> cache::entry_source_date(path const &entry_dir) {
+  std::ifstream marker{ entry_dir / "envy-complete" };
+  std::int64_t date{};
+  return marker >> date ? std::optional{ date } : std::nullopt;
 }
 
 std::string cache::key(std::string_view identity,

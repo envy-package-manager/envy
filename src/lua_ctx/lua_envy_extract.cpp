@@ -62,6 +62,7 @@ void lua_envy_extract_install(sol::table &envy_table) {
     // A row only in a phase context; elsewhere there is no package to draw it under.
     phase_context const *ctx{ lua_phase_context_get(L) };
     pkg const *p{ ctx ? ctx->p : nullptr };
+    if (p && p->lock) { opts.newest = &p->lock->source_date(); }
     return static_cast<int>(
         tui_actions::extract_tracked(archive_path,
                                      dest_dir,
@@ -76,7 +77,7 @@ void lua_envy_extract_install(sol::table &envy_table) {
                                  std::string const &dest_dir_str,
                                  sol::optional<sol::table> opts_table,
                                  sol::this_state L) {
-    extract_options const opts{ parse_optional_opts(opts_table, "envy.extract_all") };
+    extract_options opts{ parse_optional_opts(opts_table, "envy.extract_all") };
 
     std::filesystem::path const src_dir{
       lua_phase_context_resolve(L, src_dir_str, "envy.extract_all")
@@ -94,6 +95,7 @@ void lua_envy_extract_install(sol::table &envy_table) {
     std::string identity{ ctx && ctx->p ? ctx->p->cfg->identity : "" };
     tui::section_handle section{ ctx && ctx->p ? ctx->p->tui_section
                                                : tui::kInvalidSection };
+    if (ctx && ctx->p && ctx->p->lock) { opts.newest = &ctx->p->lock->source_date(); }
 
     extract_all_archives(src_dir, dest_dir, opts, identity, section);
   };

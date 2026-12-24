@@ -114,7 +114,7 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 - A finished non-`EXPORTABLE` entry keeps `fetch/` for `envy export`, as `FETCH` left it: files verbs added are dropped. If a verb moved or rewrote one, or `FETCH` left its work elsewhere—a git clone in `work/stage/`, files never committed out of `tmp_dir`—`fetch/` is dropped and export refuses.
 - On success (INSTALL returns successfully), `mark_install_complete()`:
   - Deletes `work/`, and `fetch/` unless kept for a fetch-only export
-  - Touches `entry/envy-complete`, then flushes the entry directory; failing to is the package's error
+  - Creates `entry/envy-complete`, holding the newest date envy's extraction gave an entry (seconds since 1970; empty without one), then flushes the entry directory; failing to is the package's error
 - Crash recovery: next locker deletes everything in the entry but `fetch/`, `fetched-before/` and `envy-fetch-imported`—in a spec or bundle entry, everything.
 
 ### SETUP Pair Entries (Ephemeral Cache)
