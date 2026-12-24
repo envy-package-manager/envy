@@ -424,6 +424,21 @@ class TestVendorRefresh(VendorTestCase):
         after = {p: p.stat().st_mtime_ns for p in sorted(dest.rglob("*")) if p.is_file()}
         self.assertEqual(before, after, "an up-to-date vendor copy was rewritten")
 
+    def test_what_a_killed_copy_left_goes_though_nothing_needs_copying(self):
+        """Restored from git, the destination matches; the half-built copy beside it stayed
+        for a `git add` to commit. A dry run still writes nothing."""
+        dest = self.install_once()
+        leftover = dest.with_name(f".envy-tmp-{dest.name}")
+        for args, stays in ((["vendor", "--all", "--dry-run"], True),
+                            (["vendor", "--all"], False), (["install"], False)):
+            with self.subTest(args=args):
+                (leftover / "src").mkdir(parents=True, exist_ok=True)
+                (leftover / "src" / "half.c").write_text("half")
+                run = self.run_envy(*args, "--manifest", self.manifest_path)
+                self.assertVendored(run, "local.nanocobs@r3", "up_to_date", "current",
+                                    dry_run=stays)
+                self.assertEqual(stays, leftover.exists())
+
     def test_a_rebuilt_payload_is_not_judged_by_the_digest_of_the_one_it_replaced(self):
         """A kill before envy-complete left the digest of the payload it threw away, and
         every later install compared the vendored copy with that."""

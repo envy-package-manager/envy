@@ -220,6 +220,14 @@ void run_vendor_phase(pkg *p, engine &eng) {
 
   std::uint64_t files{ 0 }, bytes{ 0 };
 
+  // Renames empty and fill the destination, so an interrupted copy never reads as the
+  // project's own edit. One fixed name: the next run clears what a killed one left.
+  fs::path const staged{ [&] {
+    fs::path name{ std::string{ kUtilTempPrefix } };
+    return dest.parent_path() / (name += dest.filename());
+  }() };
+  scoped_path_cleanup const unfinished{ dry ? fs::path{} : staged };
+
   if (kind == outcome::KEPT) {
     // Exempted by `auto_sync = false`: say so and leave it. A warning, not a log line --
     // the project asked to own this directory, and it is now out of step with the
@@ -234,16 +242,6 @@ void run_vendor_phase(pkg *p, engine &eng) {
     auto const copy_start{ std::chrono::steady_clock::now() };
     auto const entries{ tree_list(p->pkg_path, filter) };
 
-    // The old tree is wiped, and the new one built, under one fixed name beside the
-    // destination, which a rename empties and a rename fills: whatever interrupts this
-    // leaves it absent or whole, never half a copy that reads as the project's own edit.
-    // The name is fixed so the next run clears what a killed one left; the install lock
-    // keeps two runs off it.
-    fs::path const staged{ [&] {
-      fs::path name{ std::string{ kUtilTempPrefix } };
-      return dest.parent_path() / (name += dest.filename());
-    }() };
-    scoped_path_cleanup const unfinished{ dry ? fs::path{} : staged };
     auto const clear_staged{ [&] {
       if (auto const ec{ tree_remove_insisting(staged) }) {
         throw_runtime_error({ "vendor: cannot clear ", staged, ": ", ec.message() });
