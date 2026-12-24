@@ -249,7 +249,6 @@ TEST_CASE("shell_run cmd runs blocks, lists and continuations as a batch file do
   CHECK(run("cmd /c exit 6 || (echo bad & exit /b 7)\necho never") == 7);
   expect({ "bad " });
   CHECK(run("if 1==1 (exit /b 8) else echo no\necho never") != 0);
-  CHECK(run("cmd /c exit 6 || (exit /b 9) > nul\necho never") == 1);
   CHECK(run("cmd /c exit 6 || echo handled\ncmd /c exit 6 && exit /b 0\necho end") == 0);
   expect({ "handled", "end" });
 

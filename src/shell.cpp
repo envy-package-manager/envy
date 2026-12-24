@@ -264,14 +264,17 @@ std::string shell_cmd_script(std::string_view script, bool check) {
                       (text.empty() || text.front() == ':' || cmd_leads(text, "rem")) };
 
     bool quoted{ false }, escaped{ false }, opens{ false }, chained{ false };
-    bool exits{ false }, exits_last{ false };  // a command of the line's; its last one
-    std::size_t begins{ 0 };                   // the command being read
+    bool exits{ false };      // the line's last command is an exit
+    std::size_t begins{ 0 };  // the command being read
     auto const command_ends{ [&](std::size_t i) {
       auto const command{ cmd_past(line.substr(begins, i - begins), " \t@") };
       begins = i + 1;
-      if (command.empty()) { return; }
-      exits_last = cmd_exits(command);
-      exits = exits || exits_last;
+      auto const redirect{ command.find_first_of("<>") };  // `(x) > out`, `(x) 2>nul`
+      if (command.empty() || redirect == 0 ||
+          (redirect == 1 && command[0] >= '0' && command[0] <= '9')) {
+        return;
+      }
+      exits = cmd_exits(command);
     } };
     for (std::size_t i{ 0 }; i < line.size() && !inert; ++i) {
       char const c{ line[i] };
@@ -299,10 +302,9 @@ std::string shell_cmd_script(std::string_view script, bool check) {
     bool const closing{ text.starts_with(')') && !chained && !cmd_leads(after, "else") &&
                         !cmd_leads(after, "do") };
     out += line;
-    if (check &&
-        !(inert || closing || listing || opens || quoted || escaped || exits_last)) {
-      // No space first: `set X=v` would keep it. After an `exit`, a `goto` ends with 0.
-      out += exits ? "|| exit /b 1" : "|| goto :__envy_failed";
+    if (check && !(inert || closing || listing || opens || quoted || escaped || exits)) {
+      // No space first: `set X=v` would keep it. After an exit, a goto ends with 0.
+      out += "|| goto :__envy_failed";
     }
     out += "\r\n";
     continued = escaped;
