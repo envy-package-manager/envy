@@ -737,6 +737,25 @@ class TestFailureReports(EnvyTestCase):
         self.assertIn("[local.user@v1] installed", run.stderr)
         self.assertTrue(done.exists())
 
+    def test_options_that_spell_a_setup_pair_garble_no_failure(self):
+        """A pair's task is named "<package>#setup:<pair>", and options are part of the
+        package's name: envy took such an option for a pair, and crashed."""
+        key = 'local.dep@v1{["doc"]="https://h/x#setup:mac"}'
+        use = ('DEPENDENCIES = { { spec = "local.dep@v1", source = "dep.lua",'
+               ' setup = { "main" }, options = { doc = "https://h/x#setup:mac" } } }')
+        for body, verb in (
+            ('BUILD = "exit 7"\nSETUP = { main = { CHECK = "exit 1", INSTALL = "exit 0" } }',
+             "BUILD"),
+            ('INSTALL = function() end\n'
+             'SETUP = { main = { CHECK = "exit 1", INSTALL = "exit 7" } }', "SETUP.main"),
+        ):
+            with self.subTest(verb=verb):
+                run = self.fail_install(
+                    self.write_project({"dep": body, "user": use}, roots=["user"]))
+                self.assertEqual(1, run.returncode, run.stderr)
+                self.assertIn("(exit code 7)", run.stderr)
+                self.assertIn(f"failed: {key} ({verb}); skipped: local.user@v1", run.stderr)
+
     def test_a_string_verb_failure_shows_its_command(self):
         run = self.fail_install(self.write_project({"quiet": 'BUILD = "exit 7"'}))
         self.assertIn("Command: exit 7", run.stderr)

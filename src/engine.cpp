@@ -88,8 +88,14 @@ constexpr pkg_phase phase_from_watermark(int w) { return static_cast<pkg_phase>(
 
 constexpr std::string_view kSetupPairInfix{ "#setup:" };
 
+// Where a SETUP pair's key leaves its package's; npos for any other task's. A package's
+// options may spell the infix too, but they end in '}', which no pair's name holds.
+constexpr size_t setup_pair_at(std::string_view key) {
+  return key.ends_with('}') ? std::string_view::npos : key.rfind(kSetupPairInfix);
+}
+
 constexpr bool is_setup_pair_key(std::string_view key) {
-  return key.find(kSetupPairInfix) != std::string_view::npos;
+  return setup_pair_at(key) != std::string_view::npos;
 }
 
 // Engine-owned task keys ("#depot", "#default_shell"): not packages, and pkg_key
@@ -1450,7 +1456,7 @@ void engine::throw_if_failed() {
   std::vector<std::string> skipped;
   for (auto const &f : core_.collect_failures()) {
     if (f.error.empty()) { continue; }  // cancelled
-    auto const infix{ f.key.find(kSetupPairInfix) };
+    auto const infix{ setup_pair_at(f.key) };
     std::string const subject{ f.key.substr(0, infix) };
     if (is_engine_task_key(subject)) {
       if (f.origin.empty()) { failed.push_back(subject.substr(1)); }
@@ -1500,7 +1506,7 @@ void engine::run_to_completion() {
 bool engine::only_unused_shell_failed() const {
   auto const roots{ resolved_roots() };
   return std::ranges::all_of(core_.collect_failures(), [&](auto const &f) {
-    std::string const subject{ f.key.substr(0, f.key.find(kSetupPairInfix)) };
+    std::string const subject{ f.key.substr(0, setup_pair_at(f.key)) };
     return subject == kDefaultShellTaskKey ||
            (!is_engine_task_key(subject) &&
             std::ranges::find(roots, subject) == roots.end() &&
