@@ -45,7 +45,7 @@ def snapshot_tree(root: Path) -> dict[str, bytes]:
         for f in filenames:
             full = Path(dirpath) / f
             rel = full.relative_to(root)
-            tree[str(rel)] = full.read_bytes()
+            tree[rel.as_posix()] = full.read_bytes()
     return tree
 
 
