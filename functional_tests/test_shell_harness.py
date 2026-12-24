@@ -161,10 +161,10 @@ class TestTargetNewlines(unittest.TestCase):
 
 class TestRunTimeoutFloor(unittest.TestCase):
     def test_a_timeout_is_floored_at_the_runners_budget(self):
-        self.assertEqual(30, test_config._floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))
+        self.assertEqual(30, test_config.floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))
 
     def test_without_a_budget_a_timeout_stands(self):
-        self.assertEqual(0.05, test_config._floored_timeout(0.05, {}))
+        self.assertEqual(0.05, test_config.floored_timeout(0.05, {}))
 
 
 class TestHungTestReport(unittest.TestCase):

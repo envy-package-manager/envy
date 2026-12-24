@@ -13,7 +13,6 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import unittest
 
@@ -544,29 +543,6 @@ class TestGitThroughAProxy(EnvyTestCase):
     """https_proxy carries git as it does every other download: behind a proxy no host
     resolves, so a git source that ignored it could never be fetched."""
 
-    def recording_proxy(self) -> tuple[str, list[str]]:
-        """A proxy that turns everything away; its url, and the request lines it got."""
-        seen: list[str] = []
-
-        class Proxy(BaseHTTPRequestHandler):
-            def refuse(self):
-                seen.append(self.requestline)
-                self.send_response(403)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            do_GET = do_CONNECT = refuse  # noqa: N815 -- http.server's names
-
-            def log_message(self, *_args):
-                return
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-        thread = test_config.serve_in_thread(server)
-        self.addCleanup(thread.join, 10)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_address[1]}", seen
-
     def test_fetch_and_resolve_reach_the_proxy(self):
         schemes = {"https": "CONNECT nohost.invalid:443"}
         if sys.platform == "win32":  # libgit2's own client proxies https alone; WinHTTP both
@@ -576,7 +552,7 @@ class TestGitThroughAProxy(EnvyTestCase):
             for args in (["fetch", url, self.work / f"out-{scheme}", "--ref", "main"],
                          ["git-resolve", url, "main"]):
                 with self.subTest(command=args[0], scheme=scheme):
-                    proxy, seen = self.recording_proxy()
+                    proxy, seen = self.refusing_proxy()
                     env = {k: v for k, v in test_config.get_test_env().items()
                            if k.lower() not in ("no_proxy", "http_proxy", "https_proxy")}
                     run = self.run_envy(*args, env={**env, "http_proxy": proxy,

@@ -39,15 +39,6 @@ def alive(pid: int) -> bool:
     return True
 
 
-def wait_for(condition, what: str, budget: float = 10.0):
-    deadline = time.monotonic() + budget
-    while not (value := condition()):
-        if time.monotonic() > deadline:
-            raise AssertionError(f"timed out waiting for {what}")
-        time.sleep(0.01)
-    return value
-
-
 @unittest.skipIf(sys.platform == "win32", "POSIX signals and process groups")
 class ScriptProcessCase(EnvyTestCase):
     envy_watchdog_timeout = 60
@@ -77,7 +68,7 @@ class ScriptProcessCase(EnvyTestCase):
     def lingering(self, then: str) -> str:
         """Script text: a shell and its background child, both recorded, then `then`."""
         return (
-            f"sleep 30 & echo $! >> '{self.pids}'\n"
+            f"sleep 900 & echo $! >> '{self.pids}'\n"
             f"echo $$ >> '{self.pids}'\n"
             f"touch '{self.started}'\n{then}\n"
         )
@@ -102,10 +93,8 @@ class ScriptProcessCase(EnvyTestCase):
             os.kill(pid, signal.SIGKILL)
 
     def assertGone(self, pids: list[int]):
-        try:
-            wait_for(lambda: not any(map(alive, pids)), "", budget=1.0)
-        except AssertionError:
-            self.fail(f"still running after envy exited: {[p for p in pids if alive(p)]}")
+        self.await_condition(lambda: not any(map(alive, pids)),
+                             f"all of {pids} end with envy", timeout=1.0)
 
     def signal_mid_script(self, manifest: Path, name: str) -> tuple[int, bytes, float]:
         """Signal envy alone once the script runs: (exit code, stderr, seconds to exit)."""
@@ -116,7 +105,7 @@ class ScriptProcessCase(EnvyTestCase):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
-            wait_for(self.started.exists, "the script to start")
+            self.await_condition(self.started.exists, "the script start")
             sent = time.monotonic()
             proc.send_signal(getattr(signal, name))
             returncode = proc.wait(timeout=20)
@@ -211,7 +200,7 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
             env=self.env(), stderr=subprocess.PIPE)
         self.addCleanup(proc.stderr.close)
         self.addCleanup(proc.kill)
-        wait_for(self.started.exists, "the script to start")
+        self.await_condition(self.started.exists, "the script start")
         proc.send_signal(signal.SIGHUP)
         go.touch()
         self.assertEqual(0, proc.wait(timeout=20), "SIGHUP ended envy")
@@ -284,7 +273,7 @@ class TestOnATerminal(ScriptProcessCase):
             self.argv(manifest), controlling_tty=True, cwd=str(self.work),
             env=self.env(TERM="xterm-256color"))
         self.addCleanup(proc.kill)
-        wait_for(self.started.exists, "the script to start")
+        self.await_condition(self.started.exists, "the script start")
         act(fd)
         return test_config.pty_collect(proc, fd, secondary, 20)
 
@@ -365,7 +354,7 @@ class TestOnATerminal(ScriptProcessCase):
                     line = " ".join(f"'{a}'" for a in self.argv(manifest))
                     os.write(fd, line.encode() + b"\n")
                     until(CURSOR_HIDE)
-                    wait_for(self.started.exists, "the script to start")
+                    self.await_condition(self.started.exists, "the script start")
                     mark = len(seen)
                     os.write(fd, key)
                     until(b"PROMPT>", mark)

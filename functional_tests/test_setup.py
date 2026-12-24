@@ -21,7 +21,6 @@ import os
 import subprocess
 import sys
 import tarfile
-import time
 import unittest
 from pathlib import Path
 from typing import List, Optional
@@ -1248,35 +1247,6 @@ SETUP = {{{{
             "double-check lock must ensure exactly one INSTALL",
         )
 
-    @staticmethod
-    def wait_for_file_cmd(path: Path, platform: str = sys.platform) -> str:
-        """Shell one-liner that blocks until `path` appears, bounded at ~120s.
-
-        Bounded so a broken handshake fails the test instead of wedging the run.
-        """
-        target = path.as_posix()
-        if platform == "win32":
-            return (
-                f"for ($i=0; $i -lt 1200; $i++) {{ if (Test-Path '{target}') {{ break }}; "
-                "Start-Sleep -Milliseconds 100 }"
-            )
-        return (
-            f"i=0; while [ $i -lt 1200 ]; do [ -f '{target}' ] && break; "
-            "sleep 0.1; i=$((i+1)); done"
-        )
-
-    def await_condition(self, predicate, proc, what, timeout=120.0):
-        """Poll until `predicate` holds, failing if `proc` exits first or time runs out.
-
-        Polling on a real signal, not a delay: the interval only decides how promptly
-        the handshake is noticed, never whether it happened.
-        """
-        deadline = time.monotonic() + timeout
-        while not predicate():
-            self.assertIsNone(proc.poll(), f"{what}: process exited first")
-            self.assertLess(time.monotonic(), deadline, f"{what}: timed out")
-            time.sleep(0.02)
-
     def test_waiting_on_another_process_says_so(self):
         """Blocking on a lock another envy holds is an unbounded wait, so it draws.
 
@@ -1346,9 +1316,7 @@ SETUP = {{
         )
         waiters = []
         try:
-            self.await_condition(
-                in_install.exists, holder, "holder never entered INSTALL"
-            )
+            self.await_condition(in_install.exists, "the holder inside INSTALL", holder)
 
             # Straight to a file rather than a pipe: this is read while the process runs,
             # and a pipe nobody drains deadlocks once its buffer fills. The renderer
@@ -1370,8 +1338,8 @@ SETUP = {{
                 waiters.append((waiter, err_path))
                 self.await_condition(
                     lambda: says in err_path.read_text(encoding="utf-8", errors="replace"),
+                    f"'{says}'",
                     waiter,
-                    f"blocked run drew no '{says}'",
                 )
         finally:
             release.write_text("go", encoding="utf-8")

@@ -173,23 +173,7 @@ class FetchRetryTest(EnvyTestCase):
     def fetch_through_proxy(self, status: int, **overrides) -> tuple:
         """Fetch an https URL through a proxy that answers CONNECT with `status`; returns
         (run, how many tunnels it was asked for)."""
-        asked: list[str] = []
-
-        class _Refusing(BaseHTTPRequestHandler):
-            def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
-                return
-
-            def do_CONNECT(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-                asked.append(self.path)
-                self.send_response(status)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-        proxy = ThreadingHTTPServer(("127.0.0.1", 0), _Refusing)
-        test_config.serve_in_thread(proxy)
-        self.addCleanup(proxy.server_close)
-        self.addCleanup(proxy.shutdown)
-        address = f"http://127.0.0.1:{proxy.server_address[1]}"
+        address, asked = self.refusing_proxy(status)
         self.base_url = "https://example.invalid"
         run, _ = self.fetch("x", https_proxy=address, HTTPS_PROXY=address, **overrides)
         return run, len(asked)

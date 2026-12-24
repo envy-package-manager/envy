@@ -15,7 +15,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from . import test_config, test_setup
+from . import test_config
 from .test_product_run import BINARY_NAME, PINNED_VERSION, WINDOWS, _ProductRunBase
 
 # The tool: whether the flag only an install writes exists, and the marker it inherited.
@@ -66,8 +66,6 @@ def other_spelling(path: Path) -> Path:
 
 
 class TestCommandInstall(_ProductRunBase):
-    await_condition = test_setup.TestSetupPairs.await_condition
-
     def setUp(self) -> None:
         super().setUp()
         self.flag = self.tree / "flag"
@@ -93,7 +91,7 @@ class TestCommandInstall(_ProductRunBase):
         f, s = self.lua_path(flag), self.lua_path(self.started)
         wait = ""
         if release:
-            cmd = test_setup.TestSetupPairs.wait_for_file_cmd(release)
+            cmd = self.wait_for_file_cmd(release)
             wait = f"envy.run([[{cmd}]], {{ quiet = true }}) "
         return (f'IDENTITY = "{identity}"\nUSER_MANAGED = true\n'
                 "SETUP = { main = {\n"
@@ -162,7 +160,7 @@ class TestCommandInstall(_ProductRunBase):
                                       cwd=self.tree, stdout=subprocess.PIPE, stderr=err)
         started = []
         try:
-            self.await_condition(self.started.exists, first, "the first run never installed")
+            self.await_condition(self.started.exists, "the first run install", first)
             for label, (argv, env) in waiters.items():
                 err_path = self.tree / f"{label.replace(' ', '-')}.err"
                 with open(err_path, "w", encoding="utf-8") as err:
@@ -172,7 +170,7 @@ class TestCommandInstall(_ProductRunBase):
                 # Either lock's row: the pair's means it took another install lock.
                 said = lambda: err_path.read_text(encoding="utf-8", errors="replace")
                 self.await_condition(lambda: WAITING in said() or "to release" in said(),
-                                     p, f"{label}: never waited")
+                                     f"{label} wait", p)
                 self.assertIn(WAITING, said(), label)
         finally:
             release.write_text("go", encoding="utf-8")

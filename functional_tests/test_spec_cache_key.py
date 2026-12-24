@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import time
 import unittest
 from pathlib import Path
 
@@ -471,11 +470,12 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
             )
             self.addCleanup(lambda: run.poll() is None and run.kill())
             started = f'"spec":"{self.IDENTITY}"'  # its fetch phase began: the key is fixed
-            self.wait_for(
+            self.await_condition(
                 lambda: run.poll() is not None
                 or (trace.exists() and any(
                     "phase_start" in line and started in line
-                    for line in trace.read_text(encoding="utf-8").splitlines()))
+                    for line in trace.read_text(encoding="utf-8").splitlines())),
+                "the spec's fetch phase",
             )
             link.unlink()
             link.symlink_to("b.tar.gz")
@@ -504,12 +504,6 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
         spec_locks = [n for n in names if n.startswith("spec.")]
         self.assertEqual(1, len(spec_locks), names)
         return spec_locks[0]
-
-    def wait_for(self, done, timeout: float = 30.0):
-        deadline = time.monotonic() + timeout
-        while not done():
-            self.assertLess(time.monotonic(), deadline, "timed out")
-            time.sleep(0.02)
 
     def test_outside_moved_is_a_new_entry(self):
         """Same bytes at a new path outside the project: the source changed, so it misses."""

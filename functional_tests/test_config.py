@@ -138,7 +138,8 @@ def _wrap_cmd(cmd):
     return cmd
 
 
-def _floored_timeout(timeout: float, env=os.environ) -> float:
+def floored_timeout(timeout: float, env=os.environ) -> float:
+    """`timeout`, or ENVY_TEST_TIMEOUT where larger: how long to wait for what must happen."""
     try:
         return max(timeout, float(env.get("ENVY_TEST_TIMEOUT", "0")))
     except ValueError:
@@ -166,7 +167,7 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     A `timeout` is floored at ENVY_TEST_TIMEOUT: a budget sized for a fast host must not
     fail a slow runner (valgrind) whose watchdog would wait it out."""
     if kwargs.get("timeout") is not None:
-        kwargs["timeout"] = _floored_timeout(kwargs["timeout"])
+        kwargs["timeout"] = floored_timeout(kwargs["timeout"])
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     if "text" not in kwargs and "encoding" in kwargs:

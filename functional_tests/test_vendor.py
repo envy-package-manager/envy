@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-from . import test_config, test_setup
+from . import test_config
 from .env import EnvyTestCase
 
 
@@ -1250,7 +1250,6 @@ class TestVendorTakesTheInstallLock(VendorTestCase):
     time: it waits for an install of its manifest, and an install waits for it."""
 
     envy_watchdog_timeout = 60
-    await_condition = test_setup.TestSetupPairs.await_condition
 
     def host_spec(self, install_body: str) -> Path:
         """A user-managed package whose pair always runs `install_body`."""
@@ -1272,7 +1271,7 @@ class TestVendorTakesTheInstallLock(VendorTestCase):
 
     def test_it_waits_for_an_install_under_way(self):
         started, release = self.work / "started", self.work / "release"
-        wait = test_setup.TestSetupPairs.wait_for_file_cmd(release)
+        wait = self.wait_for_file_cmd(release)
         host = self.host_spec(
             f'io.open("{self.lua_path(started)}", "w"):close() '
             f"envy.run([[{wait}]], {{ quiet = true }})")
@@ -1283,12 +1282,12 @@ class TestVendorTakesTheInstallLock(VendorTestCase):
         install, _ = self.start("install", "--manifest", manifest)
         vendor = None
         try:
-            self.await_condition(started.exists, install, "the install never parked")
+            self.await_condition(started.exists, "the install park", install)
             vendor, err = self.start("vendor", "--all", "--manifest", manifest)
             said = lambda: err.read_text(encoding="utf-8", errors="replace")
             self.await_condition(
-                lambda: "waiting for another envy installing" in said(), vendor,
-                "vendor never waited for the install")
+                lambda: "waiting for another envy installing" in said(),
+                "vendor wait for the install", vendor)
         finally:
             release.write_text("go", encoding="utf-8")
             install.wait(timeout=60)
