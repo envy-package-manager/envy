@@ -45,8 +45,8 @@ class InterruptedCase(EnvyTestCase):
         return {str(p): p.lstat().st_size if p.is_file() else -1
                 for root in (self.work, self.tmp) for p in root.rglob("*")}
 
-    def interrupt(self, args, until, *, name="SIGINT", **env) -> bytes:
-        """Signal `envy <args>` once until() is true; returns its stderr."""
+    def start(self, args, until, **env) -> subprocess.Popen:
+        """`envy <args>`, running and at the point where until() is true."""
         proc = subprocess.Popen(
             [str(self.envy), "--cache-root", str(self.cache_root), *map(str, args)],
             cwd=self.work, env={
@@ -58,6 +58,11 @@ class InterruptedCase(EnvyTestCase):
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         self.await_condition(until, "the command mid-write", proc)
+        return proc
+
+    def interrupt(self, args, until, *, name="SIGINT", **env) -> bytes:
+        """Signal `envy <args>` once until() is true; returns its stderr."""
+        proc = self.start(args, until, **env)
         proc.send_signal(getattr(signal, name))
         code = proc.wait(timeout=test_config.floored_timeout(20))
         stderr = proc.stderr.read()
@@ -125,7 +130,8 @@ class TestADownload(InterruptedCase):
 
 
 class TestAnExport(InterruptedCase):
-    def test_leaves_a_whole_archive_or_none(self):
+    def setUp(self):
+        super().setUp()
         payload = self.work / "payload.bin"
         payload.write_bytes(os.urandom(120_000_000))  # incompressible: a while to archive
         spec = self.write_spec("s.lua", 'IDENTITY = "local.s@v1"\nEXPORTABLE = true\n'
@@ -134,15 +140,29 @@ class TestAnExport(InterruptedCase):
             self.work, [test_config.spec_entry("local.s@v1", spec)])
         run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
-        out = self.work / "out"
-        out.mkdir()
-        self.interrupt(["export", "--manifest", manifest, "-o", out],
-                       lambda: any(out.iterdir()))
-        for left in out.iterdir():  # the signal can land just after the last write
+        self.out = self.work / "out"
+        self.out.mkdir()
+        self.export = ["export", "--manifest", manifest, "-o", self.out]
+
+    def test_leaves_a_whole_archive_or_none(self):
+        self.interrupt(self.export, lambda: any(self.out.iterdir()))
+        for left in self.out.iterdir():  # the signal can land just after the last write
             self.assertNotIn(".envy-tmp-", left.name)
             test_config.rmtree(self.cache_root / "packages")
             run = self.run_envy("import", left)
             self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_publishes_nothing_once_its_file_is_removed(self):
+        """As a signal removes it, while the thread writing it runs on for a moment."""
+        proc = self.start(self.export, lambda: any(self.out.iterdir()))
+        for partial in self.out.iterdir():
+            self.assertIn(".envy-tmp-", partial.name)
+            partial.unlink()
+        code = proc.wait(timeout=test_config.floored_timeout(50))
+        self.assertEqual({}, {p.name: p.stat().st_size for p in self.out.iterdir()})
+        stderr = proc.stderr.read()
+        self.assertEqual(1, code, stderr)
+        self.assertIn(b"Failed to write archive trailer", stderr)
 
 
 class TestAClone(InterruptedCase):

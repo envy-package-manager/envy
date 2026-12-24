@@ -400,8 +400,9 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     throw_runtime_error({ "Failed to finish archive: ", write_error_text(a) });
   }
 
+  // Not `app`, which creates it anew: a signal may have just removed the archive.
   if (auto const trailer{ extract_trailer_encode(totals) };
-      !std::ofstream{ output_path, std::ios::binary | std::ios::app }
+      !std::ofstream{ output_path, std::ios::binary | std::ios::in | std::ios::ate }
            .write(reinterpret_cast<char const *>(trailer.data()), trailer.size())
            .flush()) {
     throw_runtime_error({ "Failed to write archive trailer: ", output_path });
