@@ -345,15 +345,20 @@ void end_scripts(int sig) {
   }
 }
 
-// Again for the directories the files were in, and again for the one those were in.
+// Again for the directories the files were in, and for what the other threads, which run
+// on, made meanwhile; until they are gone, or hold only what no one listed.
 void remove_temps() {
-  for (int pass{ 0 }; pass < 3; ++pass) {
+  for (int pass{ 0 }, idle{ 0 }; pass < 100 && idle < 3; ++pass, ++idle) {
+    bool full{ false };
     for (auto const &s : s_temps) {
-      if (settled(s.state, temp_state::CREATING) == temp_state::LISTED &&
-          ::rmdir(s.path) == -1 && errno == ENOTDIR) {
-        ::unlink(s.path);
+      if (settled(s.state, temp_state::CREATING) != temp_state::LISTED) { continue; }
+      if (::rmdir(s.path) == 0 || (errno == ENOTDIR && ::unlink(s.path) == 0)) {
+        idle = -1;
+      } else if (errno == ENOTEMPTY || errno == EEXIST) {
+        full = true;
       }
     }
+    if (!full) { return; }
   }
 }
 
