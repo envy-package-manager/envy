@@ -160,9 +160,11 @@ std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
                                         std::string_view version,
                                         std::string const &op) {
   auto const url{ envy_release_sums_url(mirror_base, version) };
-  auto const tmp{ platform::create_unique_temp_dir("envy-sums") };
-  scoped_path_cleanup const cleanup{ tmp };
-  auto const dest{ tmp / std::string{ kEnvyReleaseSumsFile } };
+  scoped_path_cleanup const tmp{ [] {
+    return platform::create_unique_temp_dir("envy-sums");
+  } };
+  scoped_path_cleanup const sums{ tmp.path() / std::string{ kEnvyReleaseSumsFile } };
+  auto const &dest{ sums.path() };
 
   auto const results{ tui_actions::fetch_tracked(
       { fetch_request_from_url(url, dest) },

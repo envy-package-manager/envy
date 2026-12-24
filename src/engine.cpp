@@ -950,7 +950,9 @@ void engine::intern_depot_deps() {
 void engine::run_depot_step() {
   namespace fs = std::filesystem;
 
-  scoped_path_cleanup const scratch{ platform::create_unique_temp_dir("envy-depot") };
+  scoped_path_cleanup const scratch{ [] {
+    return platform::create_unique_temp_dir("envy-depot");
+  } };
   fs::path const &depot_tmp{ scratch.path() };
   std::error_code ec;
 

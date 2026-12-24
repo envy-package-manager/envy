@@ -8,6 +8,7 @@
 #include "util.h"
 
 #include <cctype>
+#include <deque>
 #include <filesystem>
 #include <sstream>
 #include <string>
@@ -131,6 +132,7 @@ package_depot_index package_depot_index::build(std::vector<std::string> const &d
 
   std::vector<manifest_download> downloads;
   downloads.reserve(depot_urls.size());
+  std::deque<scoped_path_cleanup> files;  // each on its own, for a signal's sake
 
   std::vector<fetch_request> requests;
   requests.reserve(depot_urls.size());
@@ -142,7 +144,8 @@ package_depot_index package_depot_index::build(std::vector<std::string> const &d
   for (size_t i{ 0 }; i < depot_urls.size(); ++i) {
     auto &dl{ downloads.emplace_back() };
     dl.url = depot_urls[i];
-    dl.dest = tmp_dir / ("depot-manifest-" + std::to_string(i) + ".txt");
+    auto const name{ "depot-manifest-" + std::to_string(i) + ".txt" };
+    dl.dest = files.emplace_back(tmp_dir / name).path();
 
     try {
       requests.push_back(fetch_request_from_url(dl.url, dl.dest));

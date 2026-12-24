@@ -27,6 +27,14 @@ void termination_restore_inherited() {}  // console handlers are never inherited
 
 void termination_block_signals() {}  // the console's handler has a thread to itself
 
+// Nothing here deletes these early: Windows refuses to while a download or a script is open.
+std::filesystem::path termination_list_temp(function_ref<std::filesystem::path()> create,
+                                            temp_slot *&) {
+  return create();
+}
+
+void termination_unlist_temp(temp_slot *) {}
+
 }  // namespace envy
 
 #else  // POSIX
@@ -63,15 +71,21 @@ namespace envy {
 struct live_script::slot {
   std::atomic<bool> used{ false };
   std::atomic<bool> detached{ false };
-  std::atomic<bool> has_file{ false };
   std::atomic<pid_t> child{ 0 };  // 0: none; kForking: about to exist
-  char file[PATH_MAX]{};
+};
+
+enum class temp_state : int { FREE, CREATING, LISTED };
+
+struct temp_slot {
+  std::atomic<temp_state> state{ temp_state::FREE };
+  char path[PATH_MAX]{};
 };
 
 namespace {
 
 constexpr pid_t kForking{ -1 };
 constexpr std::size_t kMaxLiveScripts{ 512 };
+constexpr std::size_t kMaxTemps{ 1024 };
 constexpr std::size_t kMaxProcesses{ 16384 };  // on the machine; more go unseen
 constexpr int kStepMs{ 10 };
 constexpr int kGraceMs{ 2000 };   // for a host script to clean up after itself
@@ -79,9 +93,11 @@ constexpr int kKilledMs{ 1000 };  // for a SIGKILL to land: its target may be mi
 
 static_assert(std::atomic<pid_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<temp_state>::is_always_lock_free);
 
 using slot = live_script::slot;
 constinit std::array<slot, kMaxLiveScripts> s_slots{};
+constinit std::array<temp_slot, kMaxTemps> s_temps{};
 constinit std::atomic<bool> s_dying{ false };  // set once, by the thread that ends envy
 
 struct handled_signal {
@@ -108,10 +124,11 @@ long now_ms() {
   for (;;) { ::pause(); }
 }
 
-// A slot's child, waiting out a fork another thread has under way.
-pid_t settled_child(slot const &s) {
-  for (int i{ 0 }; i < 1000 && s.child.load() == kForking; ++i) { sleep_ms(1); }
-  return s.child.load();
+// Waits out another thread's step, which no signal interrupts: it has them all blocked.
+template <typename T>
+T settled(std::atomic<T> const &value, T pending) {
+  for (int i{ 0 }; i < 1000 && value.load() == pending; ++i) { sleep_ms(1); }
+  return value.load();
 }
 
 struct process {
@@ -301,10 +318,9 @@ bool terminal_told_them(int sig) {
 void end_scripts(int sig) {
   for (auto const &s : s_slots) {
     if (!s.used.load()) { continue; }
-    if (pid_t const child{ settled_child(s) }; child > 0) {
+    if (pid_t const child{ settled(s.child, kForking) }; child > 0) {
       (s.detached.load() ? s_phases : s_hosts).add(s, child);
     }
-    if (s.has_file.load()) { ::unlink(s.file); }
   }
 
   bool told{ false };
@@ -326,10 +342,23 @@ void end_scripts(int sig) {
   }
 }
 
+// Again for the directories the files were in, and again for the one those were in.
+void remove_temps() {
+  for (int pass{ 0 }; pass < 3; ++pass) {
+    for (auto const &s : s_temps) {
+      if (settled(s.state, temp_state::CREATING) == temp_state::LISTED &&
+          ::rmdir(s.path) == -1 && errno == ENOTDIR) {
+        ::unlink(s.path);
+      }
+    }
+  }
+}
+
 void on_ending_signal(int sig) {
   if (s_dying.exchange(true)) { park(); }  // another thread got here first
   end_scripts(sig);
   tui::pause_from_signal();
+  remove_temps();
   ::_exit(128 + sig);
 }
 
@@ -432,6 +461,46 @@ void termination_block_signals() {
   ::pthread_sigmask(SIG_BLOCK, &handled, nullptr);
 }
 
+std::filesystem::path termination_list_temp(function_ref<std::filesystem::path()> create,
+                                            temp_slot *&listed) {
+  signals_blocked const quiet;
+  temp_slot *slot{ nullptr };
+  for (auto &s : s_temps) {
+    auto free{ temp_state::FREE };
+    if (s.state.compare_exchange_strong(free, temp_state::CREATING)) {
+      slot = &s;
+      break;
+    }
+  }
+  auto const settle{ [&](temp_state state) {
+    if (slot) { slot->state.store(state); }
+  } };
+  if (s_dying.load()) {  // or the handler, past this slot already, would miss the file
+    settle(temp_state::FREE);
+    park();
+  }
+
+  try {
+    auto path{ create() };
+    std::error_code ec;
+    auto const native{ std::filesystem::absolute(path, ec).native() };
+    bool const fits{ !ec && !path.empty() && native.size() < PATH_MAX };
+    if (slot && fits) {
+      std::memcpy(slot->path, native.c_str(), native.size() + 1);
+      listed = slot;
+    }
+    settle(fits ? temp_state::LISTED : temp_state::FREE);
+    return path;
+  } catch (...) {
+    settle(temp_state::FREE);
+    throw;
+  }
+}
+
+void termination_unlist_temp(temp_slot *slot) {
+  if (slot) { slot->state.store(temp_state::FREE); }
+}
+
 live_script::live_script() : slot_{ claim_slot() } {}
 
 live_script::~live_script() {
@@ -441,17 +510,7 @@ live_script::~live_script() {
     kill();
     reap();
   }
-  if (slot_.has_file.exchange(false)) { ::unlink(slot_.file); }
   slot_.used.store(false);
-}
-
-void live_script::set_file(std::filesystem::path const &file) {
-  std::string const &native{ file.native() };
-  if (native.size() >= sizeof(slot_.file)) {
-    throw_runtime_error({ "script path is too long: ", native });
-  }
-  std::memcpy(slot_.file, native.c_str(), native.size() + 1);
-  slot_.has_file.store(true);
 }
 
 pid_t live_script::fork(bool detached) {

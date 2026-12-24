@@ -11,8 +11,8 @@
 
 namespace envy {
 
-// On an ending signal or console event: end every script and all it started, delete
-// its temp file, show the cursor, exit 128 + the signal.
+// On an ending signal or console event: end every script and all it started, delete the
+// listed temp paths (not on Windows), show the cursor, exit 128 + the signal.
 void termination_handler_install();
 
 // Put back the signal dispositions envy inherited, ahead of an exec: an ignored SIGPIPE
@@ -22,18 +22,22 @@ void termination_restore_inherited();
 // Keep the handler off this thread, so that it can wait for something the thread does.
 void termination_block_signals();
 
+// List what `create` makes for the handler to delete, with no moment in between: a file, or
+// a directory once empty. `slot` stays null if there is no room, or on Windows.
+struct temp_slot;
+std::filesystem::path termination_list_temp(function_ref<std::filesystem::path()> create,
+                                            temp_slot *&slot);
+void termination_unlist_temp(temp_slot *slot);
+
 #ifndef _WIN32
-// One script envy is running: its processes and its temp file, in a fixed table the signal
-// handler reads. At most 512 run at once; the next waits for one to end.
+// One script envy is running, in a fixed table the signal handler reads. At most 512 run at
+// once; the next waits for one to end.
 class live_script : unmovable {
  public:
   struct slot;
 
   live_script();
-  ~live_script();  // kills a child not waited for and all it started, deletes the file
-
-  // The temp file to delete.
-  void set_file(std::filesystem::path const &file);
+  ~live_script();  // kills a child not waited for, and all it started
 
   // fork(), with no moment at which a signal could miss the child. The child has envy's
   // inherited dispositions; a detached one leads a session of its own, with no terminal.

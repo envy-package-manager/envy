@@ -178,6 +178,27 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         self.assertEqual(128 + signal.SIGTERM, code, stderr)
         self.assertReleased()
 
+    def test_a_script_that_starts_while_envy_is_ending(self):
+        """A SETUP script's grace leaves the other workers time to reach their next one."""
+        ending, ran = self.work / "ending", self.work / "ran"
+        pair = self.write_spec("s.lua", (
+            'IDENTITY = "local.s@v1"\nUSER_MANAGED = true\n'
+            'SETUP = { main = { CHECK = "false", INSTALL = [==['
+            f"trap 'touch \"{ending}\"; sleep 1; exit 1' TERM\n"
+            f"touch '{self.started}'; while :; do sleep 0.05; done]==] }} }}\n"))
+        late = self.write_spec("t.lua", (
+            'IDENTITY = "local.t@v1"\nFETCH = function() end\nINSTALL = function()\n'
+            f'  while not envy.exists("{ending}") do end\n'
+            f"  envy.run(\"touch '{ran}'\")\nend\n"))
+        manifest = test_config.write_spec_manifest(self.work, [
+            test_config.spec_entry("local.s@v1", pair, setup=["main"]),
+            test_config.spec_entry("local.t@v1", late)])
+        code, stderr, _ = self.signal_mid_script(manifest, "SIGTERM")
+        self.assertEqual(128 + signal.SIGTERM, code, stderr)
+        self.assertTrue(ending.exists(), stderr)
+        self.assertFalse(ran.exists(), "started after envy was told to end")
+        self.assertEqual([], os.listdir(self.tmp), "left in TMPDIR")
+
     def test_an_interactive_script(self):
         self.check(self.manifest(
             "INSTALL = function() "

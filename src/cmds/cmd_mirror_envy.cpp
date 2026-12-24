@@ -14,6 +14,7 @@
 #include "cli_parse.h"
 
 #include <algorithm>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -162,12 +163,16 @@ void cmd_mirror_envy::execute() {
   // Downloaded and attested here, so nothing unattested is ever published. Beside a local
   // mirror's own files, where publishing is a rename on one volume.
   if (!plan.dest_is_s3) { make_dirs(plan.local_dir); }
-  scoped_path_cleanup const scratch{
-    plan.dest_is_s3 ? platform::create_unique_temp_dir("envy-mirror")
-                    : platform::create_unique_dir(plan.local_dir, ".envy-mirror")
-  };
+  scoped_path_cleanup const scratch{ [&] {
+    return plan.dest_is_s3 ? platform::create_unique_temp_dir("envy-mirror")
+                           : platform::create_unique_dir(plan.local_dir, ".envy-mirror");
+  } };
   auto const &staging{ scratch.path() };
   std::string const version_dir{ "v" + cfg_.version };
+  std::deque<scoped_path_cleanup> staged;  // each on its own, for a signal's sake
+  staged.emplace_back(staging / version_dir);
+  for (auto const &item : plan.items) { staged.emplace_back(staging / item.relpath); }
+  staged.emplace_back(staging / kMirrorLatestFile);
   make_dirs(staging / version_dir);
   tui::debug("staging in %s", staging.string().c_str());
 

@@ -113,35 +113,24 @@ void write_all(int fd, char const *data, size_t size) {
   }
 }
 
-// The script on disk; `running` deletes it.
-std::string create_temp_script(std::string_view script, live_script &running) {
-  auto tmp_dir{ std::filesystem::temp_directory_path() };
-  std::string pattern{ (tmp_dir / "envy-shell-XXXXXX").string() };
-
-  std::vector<char> path_buffer{ pattern.begin(), pattern.end() };
-  path_buffer.push_back('\0');
-
-  int const fd{ ::mkstemp(path_buffer.data()) };
-  if (fd == -1) {
-    throw_system_error(errno, std::generic_category(), { "mkstemp failed" });
+void write_script(std::filesystem::path const &path, std::string_view script) {
+  fd_cleanup const fd{ ::open(path.c_str(), O_WRONLY | O_CLOEXEC) };
+  if (fd.get() == -1) {
+    throw_system_error(errno, std::generic_category(), { "cannot open ", path });
   }
-  fd_cleanup fd_guard{ fd };
-  running.set_file(path_buffer.data());
 
   std::string content{ script };
   if (!content.empty() && content.back() != '\n') { content.push_back('\n'); }
 
-  write_all(fd_guard.get(), content.data(), content.size());
+  write_all(fd.get(), content.data(), content.size());
 
-  if (::fchmod(fd_guard.get(), S_IRUSR | S_IWUSR | S_IXUSR) == -1) {
+  if (::fchmod(fd.get(), S_IRUSR | S_IWUSR | S_IXUSR) == -1) {
     throw_system_error(errno, std::generic_category(), { "fchmod failed" });
   }
 
-  if (::fsync(fd_guard.get()) == -1) {
+  if (::fsync(fd.get()) == -1) {
     throw_system_error(errno, std::generic_category(), { "fsync failed" });
   }
-
-  return std::string{ path_buffer.data() };
 }
 
 struct pipe_state {
@@ -406,10 +395,14 @@ shell_env_t shell_getenv() {
 }
 
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
+  scoped_path_cleanup const script_file{ [&] {
+    return std::holds_alternative<custom_shell_inline>(cfg.shell)
+               ? std::filesystem::path{}
+               : platform::create_unique_temp_file("envy-shell");
+  } };
+  std::string const script_path{ script_file.path().string() };
+  if (!script_path.empty()) { write_script(script_file.path(), script); }
   live_script child;
-  std::string const script_path{ std::holds_alternative<custom_shell_inline>(cfg.shell)
-                                     ? std::string{}
-                                     : create_temp_script(script, child) };
 
   // Build argv based on shell type
   std::vector<std::string> argv_strings{ envy::visit(

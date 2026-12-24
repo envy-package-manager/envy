@@ -1,0 +1,138 @@
+"""What an interrupted command leaves behind: nothing, or what the next run gets past.
+
+Every command here is caught with a file half-written, so the test reads what is on disk at
+the moment a signal ends envy, not what a race happened to leave.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from . import test_config
+from .env import EnvyTestCase, QuietHTTPHandler
+
+PIN = "0" * 64
+
+
+class StallingHandler(QuietHTTPHandler):
+    """Sends the start of a file, then nothing more until the other end hangs up."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "1000000")
+        self.end_headers()
+        self.wfile.write(b"x" * 65536)
+        self.wfile.flush()
+        self.rfile.read(1)
+
+
+@unittest.skipIf(sys.platform == "win32", "POSIX signals")
+class InterruptedCase(EnvyTestCase):
+    envy_watchdog_timeout = 60
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = self.make_temp_dir("tmp")
+
+    def files(self) -> dict[str, int]:
+        """Every path under the work directory and TMPDIR, with its size."""
+        return {str(p): p.lstat().st_size if p.is_file() else -1
+                for root in (self.work, self.tmp) for p in root.rglob("*")}
+
+    def interrupt(self, args, until, *, name="SIGINT", **env) -> bytes:
+        """Signal `envy <args>` once until() is true; returns its stderr."""
+        proc = subprocess.Popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), *map(str, args)],
+            cwd=self.work, env={
+                **test_config.get_test_env(), "TMPDIR": str(self.tmp),
+                # A signal ends envy with its threads mid-work: what they hold is not a leak.
+                "VALGRIND_OPTS": "--errors-for-leak-kinds=none", **env},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.await_condition(until, "the command mid-write", proc)
+        proc.send_signal(getattr(signal, name))
+        code = proc.wait(timeout=test_config.floored_timeout(20))
+        stderr = proc.stderr.read()
+        self.assertEqual(128 + getattr(signal, name), code, stderr)
+        return stderr
+
+
+class TestADownload(InterruptedCase):
+    def setUp(self):
+        super().setUp()
+        self.url = self.serve_handler(StallingHandler)
+
+    def check(self, *args, files: int = 1, **kwargs):
+        """The command leaves the disk as it was, caught with `files` partial downloads."""
+        before = self.files()
+
+        def downloading() -> bool:
+            now = self.files()
+            return sum(now[p] > before.get(p, 0) for p in now) >= files
+
+        for name in ("SIGINT", "SIGTERM"):
+            with self.subTest(args=args[0], signal=name):
+                self.interrupt(args, downloading, name=name, **kwargs)
+                self.assertEqual(before, self.files())
+
+    def manifest(self, directives: str, body: str = "PACKAGES = {}\n") -> Path:
+        path = self.work / "envy.lua"
+        path.write_text(f"{directives}{test_config.make_manifest(body)}")
+        return path
+
+    def test_the_envy_a_manifest_pins(self):
+        self.manifest(f'-- @envy version "9.9.9"\n-- @envy mirror "{self.url}"\n'
+                      f'-- @envy sha256sums "{PIN}"\n')
+        self.check("install", files=2, ENVY_TEST_SELF_VERSION="1.0.0")
+
+    def test_the_checksums_use_pins(self):
+        self.manifest('-- @envy version "1.0.0"\n')
+        self.check("use", "9.9.9", "--mirror", self.url, "--pin-sums", ENVY_NO_REEXEC="1")
+
+    def test_a_depots_index(self):
+        spec = self.write_spec("s.lua", 'IDENTITY = "local.s@v1"\nFETCH = function() end\n')
+        manifest = self.manifest("", f'PACKAGE_DEPOTS = {{ "{self.url}/a.txt", "{self.url}/b.txt" }}\n'
+                                 f'PACKAGES = {{ {test_config.spec_entry("local.s@v1", spec)} }}\n')
+        run = self.run_envy("install", "--sync-only", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.check("install", files=2)
+
+    def test_what_merge_depot_reads(self):
+        listing = self.work / "new.txt"
+        listing.write_text("")
+        self.check("merge-depot", listing, "--existing", f"{self.url}/e.txt")
+        self.check("merge-depot", listing, "--retain", f"{self.url}/r.txt")
+
+    def test_a_mirror(self):
+        out = self.work / "mirror"
+        out.mkdir()
+        self.check("mirror-envy", "9.9.9", out, "--from", self.url, files=2)
+
+
+
+class TestAnExport(InterruptedCase):
+    def test_leaves_the_directory_as_it_was(self):
+        payload = self.work / "payload.bin"
+        payload.write_bytes(os.urandom(120_000_000))  # incompressible: a while to archive
+        spec = self.write_spec("s.lua", 'IDENTITY = "local.s@v1"\nEXPORTABLE = true\n'
+                               f'FETCH = {{ source = "{payload}" }}\n')
+        manifest = test_config.write_spec_manifest(
+            self.work, [test_config.spec_entry("local.s@v1", spec)])
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        out = self.work / "out"
+        out.mkdir()
+        self.interrupt(["export", "--manifest", manifest, "-o", out],
+                       lambda: any(out.iterdir()))
+        self.assertEqual([], os.listdir(out))
+
+
+if __name__ == "__main__":
+    unittest.main()

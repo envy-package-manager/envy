@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include "platform.h"
+#include "termination.h"
 #include "tui.h"
 
 #include "lzma.h"
@@ -214,18 +215,17 @@ void util_write_file(std::filesystem::path const &path,
   namespace fs = std::filesystem;
   // Exclusive create: a file or symlink already at the temp name is skipped, never
   // truncated or followed. The name omits the destination's, so it never nears NAME_MAX.
-  auto [temp_path, file]{ [&] {
+  file_ptr_t file;
+  scoped_path_cleanup temp{ [&] {
     for (int attempt{ 0 }; attempt < 64; ++attempt) {
       fs::path p{ util_temp_sibling(path) };
-      if (file_ptr_t f{ util_open_file(p, "wbx") }) {
-        return std::pair{ p, std::move(f) };
-      }
+      if (file = util_open_file(p, "wbx"); file) { return p; }
       if (errno != EEXIST) { break; }
     }
     throw_system_error(errno,
                        std::generic_category(),
                        { "util_write_file: no temp file for ", path });
-  }() };
+  } };
 
   int err{ 0 };  // the first failure's errno; fclose flushes, so a full disk shows there
   if (std::fwrite(content.data(), 1, content.size(), file.get()) != content.size()) {
@@ -247,17 +247,14 @@ void util_write_file(std::filesystem::path const &path,
 #endif
   if (std::fclose(file.release()) != 0 && !err) { err = errno; }
 
-  std::error_code ec;
-  if (!err) { fs::rename(temp_path, path, ec); }
-  if (err || ec) {
-    std::error_code rm_ec;
-    fs::remove(temp_path, rm_ec);
-    std::error_code const code{ err ? std::error_code{ err, std::generic_category() }
-                                    : ec };
-    throw_system_error(code.value(),
-                       code.category(),
+  std::error_code ec{ err, std::generic_category() };
+  if (!ec) { fs::rename(temp.path(), path, ec); }
+  if (ec) {
+    throw_system_error(ec.value(),
+                       ec.category(),
                        { "util_write_file: cannot write ", path });
   }
+  temp.release();
 }
 
 void util_retry_refused(function_ref<void()> write) {
@@ -733,18 +730,26 @@ script_write util_write_script(std::filesystem::path const &path,
 }
 
 scoped_path_cleanup::scoped_path_cleanup(std::filesystem::path path)
-    : path_{ std::move(path) } {}
+    : scoped_path_cleanup{ [&] { return std::move(path); } } {}
+
+scoped_path_cleanup::scoped_path_cleanup(function_ref<std::filesystem::path()> create)
+    : path_{ termination_list_temp(create, slot_) } {}
 
 scoped_path_cleanup::~scoped_path_cleanup() { cleanup(); }
 
 void scoped_path_cleanup::reset(std::filesystem::path path) {
   cleanup();
-  path_ = std::move(path);
+  path_ = termination_list_temp([&] { return std::move(path); }, slot_);
 }
 
 void scoped_path_cleanup::cleanup() {
   if (path_.empty()) { return; }
   static_cast<void>(platform::remove_all_with_retry(path_));  // a file or a whole tree
+  release();
+}
+
+void scoped_path_cleanup::release() {
+  termination_unlist_temp(std::exchange(slot_, nullptr));
   path_.clear();
 }
 

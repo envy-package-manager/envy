@@ -189,8 +189,9 @@ void cmd_merge_depot::execute() {
       existing_entries = parse_depot_manifest(p);
     } else {
       // Fetch remote manifest to unique temp file, read into memory, clean up, parse
-      scoped_path_cleanup tmp_guard{ platform::create_unique_temp_file(
-          "envy-merge-depot") };
+      scoped_path_cleanup const tmp_guard{ [] {
+        return platform::create_unique_temp_file("envy-merge-depot");
+      } };
 
       auto results{ tui_actions::fetch_tracked(
           { fetch_request_from_url(*cfg_.existing_path, tmp_guard.path()) },
@@ -281,8 +282,9 @@ void cmd_merge_depot::execute() {
         }
         set = is_s3_ls ? parse_s3_ls_lines(in) : parse_retain_lines(in);
       } else {
-        scoped_path_cleanup tmp_guard{ platform::create_unique_temp_file(
-            "envy-merge-depot-retain") };
+        scoped_path_cleanup const tmp_guard{ [] {
+          return platform::create_unique_temp_file("envy-merge-depot-retain");
+        } };
 
         auto results{ tui_actions::fetch_tracked(
             { fetch_request_from_url(source_path, tmp_guard.path()) },
