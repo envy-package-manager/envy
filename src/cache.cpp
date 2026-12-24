@@ -444,10 +444,10 @@ envy::cache::ensure_result ensure_entry(
   }
 
   auto const lock_wait_start{ std::chrono::steady_clock::now() };
-  auto lock{ impl.lock_to_write(lock_path,
-                                on_lock_contended,
-                                "'" + std::string{ pkg_identity } + "' " +
-                                    envy::kCacheReadOnlyMissText) };
+  auto lock{ impl.lock_to_write(
+      lock_path,
+      on_lock_contended,
+      "'" + std::string{ pkg_identity } + "' " + envy::kCacheReadOnlyMissText) };
   auto const lock_acquired_at{ std::chrono::steady_clock::now() };
   auto const wait_duration_ms{ std::chrono::duration_cast<std::chrono::milliseconds>(
                                    lock_acquired_at - lock_wait_start)
@@ -681,7 +681,8 @@ void cache::set_root_overridden(bool overridden) { m->root_overridden_ = overrid
 bool cache::root_overridden() const { return m->root_overridden_; }
 
 bool cache_write_refused(std::error_code const &ec) {
-  // Windows: open elsewhere for now, which MSVC also calls permission_denied. POSIX: EPIPE.
+  // Windows: open elsewhere for now, which MSVC also calls permission_denied. POSIX:
+  // EPIPE.
   constexpr int kSharingViolation{ 32 };
   if (ec == std::error_code{ kSharingViolation, std::system_category() }) { return false; }
   return ec == std::errc::permission_denied || ec == std::errc::operation_not_permitted ||
