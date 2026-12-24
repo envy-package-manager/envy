@@ -11,6 +11,7 @@
 #include "pkg_state.h"
 #include "platform.h"
 #include "product_expand.h"
+#include "run_chain.h"
 #include "sol_util.h"
 #include "tui.h"
 #include "util.h"
@@ -24,6 +25,21 @@
 #include <vector>
 
 namespace envy {
+
+namespace {
+
+// The names kEnvRunHost gives a child of `p`'s `phase`: a script would wait on the spec or
+// bootstrap member this one builds, or run this SETUP pair -- which `p`'s key marks -- again.
+std::vector<std::string> host_names(pkg *p, pkg_phase phase) {
+  if (phase == pkg_phase::spec_fetch || p->in_any_closure()) { return { kRunChainAny }; }
+  if (phase != pkg_phase::pkg_setup) { return {}; }
+  std::vector<std::string> out{ p->key.canonical() };
+  std::lock_guard const deps_lock(p->deps_mutex);
+  for (auto const &[name, _] : p->products) { out.push_back(name); }
+  return out;
+}
+
+}  // namespace
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
   return p->cache_ptr->compute_pkg_path(p->cfg->identity,
@@ -132,6 +148,13 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
     if (p->cache_ptr->root_overridden()) {  // the scripts' launcher finds this run's envy
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
+  }
+  if (auto const names{ host_names(p, phase) }; m && !names.empty()) {
+    auto const key{ run_chain_key(m->manifest_path) };
+    auto const *const above{ env_get(env, kEnvRunHost) };
+    std::string chain{ above ? *above : std::string{} };
+    for (auto const &name : names) { chain = run_chain_with_running(chain, key, name); }
+    env_put(env, kEnvRunHost, std::move(chain));
   }
 
   std::vector<std::pair<int, pkg *>> order;

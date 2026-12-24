@@ -249,10 +249,10 @@ TEST_CASE("env_for_children: the innermost live install names itself, then the o
   auto const before{ installing() };  // an envy install above this test may name one
   CHECK(env_for_children() == env_pristine());
   {
-    env_installing_scope const outer{ R"(["/a/envy.lua"])" };
+    env_children_scope const outer{ kEnvInstalling, R"(["/a/envy.lua"])" };
     CHECK(installing() == R"(["/a/envy.lua"])");
     {
-      env_installing_scope const inner{ R"(["/a/envy.lua","/b/envy.lua"])" };
+      env_children_scope const inner{ kEnvInstalling, R"(["/a/envy.lua","/b/envy.lua"])" };
       CHECK(installing() == R"(["/a/envy.lua","/b/envy.lua"])");
     }
     CHECK(installing() == R"(["/a/envy.lua"])");
@@ -261,6 +261,9 @@ TEST_CASE("env_for_children: the innermost live install names itself, then the o
     auto pristine{ env_pristine() };
     env_erase(pristine, kEnvInstalling);
     CHECK(rest == pristine);  // nothing else changes
+    env_children_scope const other{ kEnvRunHost, "{}" };  // each name its own
+    CHECK(env_for_children().at(kEnvRunHost) == "{}");
+    CHECK(installing() == R"(["/a/envy.lua"])");
   }
   CHECK(installing() == before);
   CHECK(env_for_children() == env_pristine());

@@ -3,14 +3,17 @@
 #include "blake3_util.h"
 #include "cache.h"
 #include "engine.h"
+#include "env_ops.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
+#include "manifest.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_env.h"
 #include "platform.h"
 #include "product_expand.h"
+#include "run_chain.h"
 #include "shell.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -81,6 +84,14 @@ bool run_pair_check_command(pkg *p,
              result.exit_code == 0 ? "satisfied" : "not satisfied",
              result.exit_code == 0 ? "" : output.c_str());  // why, if it says
   return result.exit_code == 0;
+}
+
+// Whether a pair of `p` started this process: it may hold the lock that running one takes.
+bool runs_above(pkg const *p, engine const &eng) {
+  auto const *const above{ env_get(env_pristine(), kEnvRunHost) };
+  auto const *const m{ eng.get_manifest() };
+  return above && m &&
+         run_chain_running(*above, run_chain_key(m->manifest_path), p->key.canonical());
 }
 
 // cwd for pair verbs: the project this run operates on. A subproject's entry declares its
@@ -280,6 +291,13 @@ void run_setup_pair(pkg *p,
   if (run_pair_check(p, eng, name)) {
     tui::debug("setup: pair '%s' satisfied (pre-lock)", name.c_str());
     return;
+  }
+  if (runs_above(p, eng)) {
+    throw_runtime_error({ "SETUP.",
+                          name,
+                          ": a SETUP pair of ",
+                          p->cfg->identity,
+                          " runs above this call, which would wait on it" });
   }
 
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is

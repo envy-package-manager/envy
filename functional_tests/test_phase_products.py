@@ -874,6 +874,116 @@ class TestPhaseProducts(EnvyTestCase):
                 self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
                 self.assertEqual(1, len(checks.read_text().splitlines()), "CHECKs run")
 
+    def linked(self, env: dict[str, str], *names: str) -> dict[str, str]:
+        """`env` with PATH led by a ~/bin of links to this project's `names`."""
+        links = self.make_temp_dir("links")
+        for name in names:
+            (links / name).symlink_to(self.work / "envy-bin" / name)
+        return {**env, "PATH": os.pathsep.join([str(links), env["PATH"]])}
+
+    @unittest.skipIf(WINDOWS, "POSIX symlinks")
+    def test_a_pair_may_probe_a_tool_whose_script_is_linked(self):
+        """~/bin/uown, a link to the script: under the pair it is the host's `uown`, or
+        nothing, as if no script were there -- never the pair again."""
+        checks, out = self.work / "checks", self.work / "out.json"
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = [==[{self.capped(checks, 'uown /dev/null ver')}]==],\n"
+            "  INSTALL = function() end } }\n",
+        )
+        m = self.manifest(("local.u@v1", u), setup=["main"])
+        bare = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.install(m, env=bare, timeout=TIMEOUT).returncode)
+
+        checks.unlink()
+        r = self.run_envy("--verbose", "install", "--manifest", m,
+                          env=self.linked(bare, "uown"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(3, len(checks.read_text().splitlines()), "each CHECK ran once")
+        self.assertIn("bin: 'uown' not found on PATH", r.stderr)
+
+        env = self.linked({**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)},
+                          "uown")
+        for argv in ([self.work / "envy-bin" / "envy", "install"], ["uown", out, "all"]):
+            with self.subTest(argv=argv):
+                checks.unlink()
+                r = test_config.run([str(a) for a in argv], capture_output=True, text=True,
+                                    env=env, cwd=self.work, timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(1, len(checks.read_text().splitlines()), "CHECKs run")
+        self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
+
+    @unittest.skipIf(WINDOWS, "POSIX symlinks")
+    def test_a_pair_may_run_a_linked_tool_that_needs_it(self):
+        """`wrap` runs `uown`, whose pair runs `wrap`: it works once that pair's CHECK
+        passes. Until then it fails; installing the pair would wait on its own caller."""
+        checks, done, err = (self.work / n for n in ("checks", "done", "err"))
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = [==[{self.capped(checks, f'test -e {done}')}]==],\n"
+            f"  INSTALL = [==[wrap /dev/null 2>'{err}' || touch '{done}'\n"
+            "    wrap /dev/null ok]==] } }\n",
+        )
+        w = self.write_spec(
+            "w.lua",
+            'IDENTITY = "local.w@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { product = "uown" } }\n'
+            'PRODUCTS = { wrap = { command = { "{{uown}}" } } }\n'
+            "SETUP = { main = { CHECK = function() return true end,\n"
+            "                   INSTALL = function() end } }\n",
+        )
+        m = self.manifest(("local.u@v1", u), ("local.w@v1", w), setup=["main"])
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.run_envy("install", "--sync-only", "--manifest", m,
+                                          env=env).returncode)
+        r = self.install(m, env=self.linked(env, "wrap"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("a SETUP pair of local.u@v1 runs above this call", err.read_text("utf-8"))
+
+    @unittest.skipIf(WINDOWS, "POSIX symlinks")
+    def test_a_manifest_may_run_a_linked_tool_by_name(self):
+        """envy.run at manifest scope, as a pair's CHECK: the nested load ends there."""
+        runs = self.work / "runs"
+        u = self.user_spec("u", '{ uown = "uown" }')
+        m = self.manifest(("local.u@v1", u))
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.install(m, env=env, timeout=TIMEOUT).returncode)
+        text = self.capped(runs, "uown /dev/null ver")
+        m.write_text(m.read_text("utf-8") + f"envy.run([==[{text}]==])\n", encoding="utf-8")
+        r = self.install(m, env=self.linked(env, "uown"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(2, len(runs.read_text().splitlines()), "manifest loads")
+
+    @unittest.skipIf(WINDOWS, "POSIX symlinks")
+    def test_a_spec_fetch_may_run_a_linked_tool_by_name(self):
+        """The script would resolve the graph, so wait on the very spec being fetched."""
+        u = self.user_spec("u", '{ uown = "uown" }')
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.install(self.manifest(("local.u@v1", u)), env=env,
+                                         timeout=TIMEOUT).returncode)
+        out = self.work / "out.json"
+        parent = self.write_spec(
+            "parent.lua",
+            'IDENTITY = "local.parent@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { spec = "gen.thing@v1", source = {\n'
+            "  fetch = function(tmp_dir)\n"
+            f'    envy.run("uown {out.as_posix()} ver")\n'
+            '    local f = io.open(tmp_dir .. "/spec.lua", "w")\n'
+            "    f:write('IDENTITY = \"gen.thing@v1\"\\nUSER_MANAGED = true\\n' ..\n"
+            "            'SETUP = { m = { CHECK = function() return true end, ' ..\n"
+            "            'INSTALL = function() end } }\\n')\n"
+            "    f:close()\n"
+            '    envy.commit_fetch("spec.lua")\n'
+            "  end } } }\n"
+            "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
+        )
+        m = self.manifest(("local.u@v1", u), ("local.parent@v1", parent))
+        r = self.install(m, env=self.linked(env, "uown"), timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["ver"], json.loads(out.read_text("utf-8")))
+
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_manifest_may_run_a_products_tool_by_name(self):
         """As a CHECK may: envy.run at manifest scope finds the host's, not bin/uown."""

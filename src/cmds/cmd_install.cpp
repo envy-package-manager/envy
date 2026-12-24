@@ -133,7 +133,7 @@ install_lock_scope::install_lock_scope(char const *cmd,
                   m.manifest_path.string().c_str());
       }) } {
   if (lock_) {
-    installing_.emplace(run_chain_with_installing(above_, key_));
+    installing_.emplace(kEnvInstalling, run_chain_with_installing(above_, key_));
   } else if (required) {
     throw_runtime_error({ cmd,
                           ": ",

@@ -49,7 +49,7 @@ class install_lock_scope : unmovable {
  private:
   std::string key_, above_;  // this manifest; the installs above this call
   platform::file_lock lock_;
-  std::optional<env_installing_scope> installing_;  // ends before the lock does
+  std::optional<env_children_scope> installing_;  // ends before the lock does
 };
 
 // `envy install` past its prologue, `m` loaded into `c` as `cfg` anchors it: the command
