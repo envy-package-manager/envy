@@ -2,26 +2,40 @@
 
 #include "pkg_cfg.h"
 
+#include "sol/sol.hpp"
+
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string_view>
 
 namespace envy {
 
-// Extract line number from Lua error message (for unit testing)
-// Example: "spec.lua:42: assertion failed" -> 42
-std::optional<int> extract_line_number(std::string const &error_msg) {
-  // Look for pattern ":line_number:"
-  size_t pos{ error_msg.find(".lua:") };
-  if (pos == std::string::npos) { return std::nullopt; }
+// The innermost line of the spec itself in a Lua error, whichever file raised it; nullopt
+// when no frame is the spec's (exposed for unit testing).
+std::optional<int> extract_line_number(std::string_view error_msg,
+                                       std::filesystem::path const &spec_path) {
+  // The spec as Lua prints it (luaO_chunkid): past the limit, "..." and the path's end.
+  std::string const where{ [&] {
+    std::string const path{ spec_path.string() };
+    if (path.size() < LUA_IDSIZE) { return path + ":"; }
+    return "..." + path.substr(path.size() - (LUA_IDSIZE - 4)) + ":";
+  }() };
 
-  pos += 5;  // Skip ".lua:"
-  size_t const end_pos{ error_msg.find(':', pos) };
-  if (end_pos == std::string::npos) { return std::nullopt; }
-
-  try {
-    return std::stoi(error_msg.substr(pos, end_pos - pos));
-  } catch (...) { return std::nullopt; }
+  for (size_t at{ error_msg.find(where) }; at != std::string_view::npos;
+       at = error_msg.find(where, at + 1)) {
+    if (at && !std::isspace(static_cast<unsigned char>(error_msg[at - 1]))) { continue; }
+    std::string_view const rest{ error_msg.substr(at + where.size()) };
+    int line{};
+    auto const [end, ec]{ std::from_chars(rest.data(), rest.data() + rest.size(), line) };
+    if (ec == std::errc{} && end != rest.data() + rest.size() && *end == ':') {
+      return line;
+    }
+  }
+  return std::nullopt;
 }
 
 // Build provenance chain by walking parent pointers (for unit testing)
@@ -34,8 +48,48 @@ std::vector<pkg_cfg const *> build_provenance_chain(pkg_cfg const *spec) {
   return chain;
 }
 
+namespace {
+
+// Who asked for `cfg`, one line per level; empty for a manifest's own package.
+std::string provenance_text(pkg_cfg const &cfg) {
+  auto const chain{ build_provenance_chain(&cfg) };
+  if (chain.size() < 2) { return {}; }
+  std::string out{ "Provenance chain:\n" };
+  for (size_t i{ 0 }; i < chain.size(); ++i) {
+    out.append(2 * (i + 1), ' ').append("<- ").append(chain[i]->identity);
+    if (auto const &file{ chain[i]->declaring_file_path }; !file.empty()) {
+      out += " (declared in " + file.filename().string() + ")";
+    }
+    out += '\n';
+  }
+  return out;
+}
+
+// Whether `text` says `identity`; as a path component (its cache entry) doesn't count.
+bool names_package(std::string_view text, std::string_view identity) {
+  for (size_t at{ text.find(identity) }; at != std::string_view::npos;
+       at = text.find(identity, at + 1)) {
+    if (at == 0 || (text[at - 1] != '/' && text[at - 1] != '\\')) { return true; }
+  }
+  return false;
+}
+
+}  // namespace
+
+std::string format_pkg_error(pkg_cfg const &cfg,
+                             std::string_view phase,
+                             std::string const &error) {
+  std::string out{ names_package(error, cfg.identity)
+                       ? error
+                       : cfg.identity + ": " + std::string{ phase } + ": " + error };
+  if (auto const chain{ provenance_text(cfg) }; out.find(chain) == std::string::npos) {
+    out += "\n" + chain;
+  }
+  return out;
+}
+
 struct parsed_lua_error {
-  std::string headline;                   // First line of error
+  std::string message;                    // Every line ahead of the traceback
   std::vector<std::string> stack_frames;  // Cleaned stack frames
 };
 
@@ -53,7 +107,7 @@ parsed_lua_error parse_lua_error(std::string const &msg) {
         stack_seen = true;
         continue;
       }
-      if (parsed.headline.empty() && !line.empty()) { parsed.headline = line; }
+      if (!parsed.message.empty() || !line.empty()) { parsed.message += line + '\n'; }
       continue;
     }
 
@@ -81,6 +135,7 @@ parsed_lua_error parse_lua_error(std::string const &msg) {
     parsed.stack_frames.push_back(line);
   }
 
+  parsed.message.resize(parsed.message.find_last_not_of('\n') + 1);
   return parsed;
 }
 
@@ -94,7 +149,7 @@ std::string format_lua_error(lua_error_context const &ctx) {
   if (!ctx.r->cfg->serialized_options.empty() && ctx.r->cfg->serialized_options != "{}") {
     oss << ctx.r->cfg->serialized_options;
   }
-  oss << ":\n  " << (parsed.headline.empty() ? ctx.lua_error_message : parsed.headline)
+  oss << ":\n  " << (parsed.message.empty() ? ctx.lua_error_message : parsed.message)
       << "\n";
 
   if (!parsed.stack_frames.empty()) {
@@ -107,8 +162,9 @@ std::string format_lua_error(lua_error_context const &ctx) {
   // Spec file path with line number
   if (ctx.r->spec_file_path) {
     oss << "Spec file: " << ctx.r->spec_file_path->string();
-    if (auto line_num = extract_line_number(ctx.lua_error_message)) {
-      oss << ":" << *line_num;
+    if (auto const line{
+            extract_line_number(ctx.lua_error_message, *ctx.r->spec_file_path) }) {
+      oss << ":" << *line;
     }
     oss << "\n";
   }
@@ -127,19 +183,8 @@ std::string format_lua_error(lua_error_context const &ctx) {
   }
 
   // Provenance chain (if nested dependencies)
-  auto chain{ build_provenance_chain(ctx.r->cfg) };
-  if (chain.size() > 1) {
-    oss << "\nProvenance chain:\n";
-    for (size_t i{ 0 }; i < chain.size(); ++i) {
-      oss << "  ";
-      for (size_t j{ 0 }; j < i; ++j) { oss << "  "; }
-      oss << "<- " << chain[i]->identity;
-      if (!chain[i]->declaring_file_path.empty()) {
-        oss << " (declared in " << chain[i]->declaring_file_path.filename().string()
-            << ")";
-      }
-      oss << "\n";
-    }
+  if (auto const chain{ provenance_text(*ctx.r->cfg) }; !chain.empty()) {
+    oss << "\n" << chain;
   }
 
   return oss.str();

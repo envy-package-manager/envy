@@ -33,7 +33,7 @@ builds, and host state is in place before anyone uses the payload.
 | Kind | Written | Resolution |
 |---|---|---|
 | Strong | `spec` + `source` (or `bundle`) | wired and started as the declaring spec loads |
-| Weak | a query plus `weak = { … }` | matched against the graph; fallback spawned only if nothing matches |
+| Weak | a query plus `weak = { … }` | matched against the graph; its own fallback spawned if nothing matches |
 | Reference-only | a query, no `source`, no `weak` | must be satisfied by some other package |
 | Product | `product = "name"` (any of the above) | see `docs/products.md` |
 | Fetch prerequisite | inside `source.dependencies` | strong only; always blocks the declarer's `spec_fetch` |
@@ -41,19 +41,23 @@ builds, and host state is in place before anyone uses the payload.
 `needed_by` defaults to `build`. Weak fallbacks inherit the weak entry's `needed_by` and
 may not restate it.
 
+A query's `options` pick the variant: only a package with exactly those answers, and a
+fallback must have them too. Without `options` any variant does, and two are ambiguous.
+
 ## Graph Construction
 
 `resolve_graph` interns every root before starting any worker (so each manifest entry's
-SETUP selection is merged before a dependency thread can race it), interns
-`DEFAULT_SHELL.DEPENDS` (interned only — the `#default_shell` task starts them, so a run
-that never needs a shell never builds the interpreter), then starts each root toward
-`spec_fetch`.
+SETUP selection is merged before a dependency thread can race it), interns and flags
+`DEFAULT_SHELL`'s `DEPENDS` (their specs load, for the hashes that name them; the
+`#default_shell` task runs them further, so a run that needs no shell never builds the
+interpreter), then starts each root toward `spec_fetch`. `PACKAGE_DEPOTS`' `DEPENDS` join when
+the `#depot` task starts, or here under a `DEFAULT_SHELL` function (`docs/architecture.md`).
 
 Each `spec_fetch`:
 1. fetches the spec (declarative source, custom fetch, or a spec out of a bundle);
 2. loads the Lua and checks `IDENTITY` against what was requested;
-3. reads `PRODUCTS` (published to the registry immediately), `SETUP`, `PLATFORMS`,
-   `OPTIONS`, `USER_MANAGED`;
+3. reads `USER_MANAGED` and `SETUP`, validates `OPTIONS`, then reads `PRODUCTS`
+   (published to the registry immediately; a function sees valid options) and `PLATFORMS`;
 4. parses `DEPENDENCIES` — one error context per entry (`spec '<id>': DEPENDENCIES[i]`);
 5. wires each strong entry with `engine::wire_dependency` and starts it toward
    `spec_fetch`; records weak and reference-only entries for the resolution pass.
@@ -62,13 +66,29 @@ Each `spec_fetch`:
 reuses. Two cfgs on one key must agree on their source (see below).
 
 Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution pass,
-repeat while it makes progress. Progress is "something resolved or a
-fallback was spawned"; no progress with references left is an error listing them.
+repeat while it makes progress. The first pass with a reference to answer loads the rest of
+the manifest's host entries instead, so `install a` and a whole `install` build the same `a`;
+without one, or a `DEFAULT_SHELL` function, `install a` reads no spec `a` doesn't reach. A pass answers open references one after another, each
+seeing the fallbacks before it: of two consumers of a missing package, the first spawns its
+fallback and the second shares it. The winner is in the hash, so consumers go in package-key
+order, never in the order their specs loaded. A fallback answers a name at once but a product
+only once loaded, so a reference by product whose fallback is a spec this pass started, in any
+variant, waits for the next, which takes up nothing newer. Fallbacks of two specs that provide
+one product collide. A reference never matches its own package, or a bundle where a spec or its
+fallback answers. Progress is "something resolved or a fallback was spawned"; no progress with
+references left is an error listing them.
 Finally `validate_product_fallbacks`, `validate_product_commands` and
 `validate_setup_selections` run once, against a fully resolved graph.
 
-`run_full` adds the rest: extend every task to completion, join, then throw one error
-built from *all* failures, deduplicated and sorted (a dependent re-reports its
+Another platform's graph (`engine_visit_foreign`, for its products' scripts) is a guess: its
+specs load as this host's. It leaves out `DEFAULT_SHELL`'s `DEPENDS`, skips the validators,
+and fails nothing: a spec that will not load is a warning. It fetches under
+`fetch_once_scope`: 5s to connect, 10s of silence, no retry, and a URL that failed is not asked
+again by any such graph, so a server only other platforms need holds up this host briefly.
+
+`run_full` adds the rest: extend the roots and what they depend on to completion—not what was
+loaded only to answer a reference—wait until nothing runs, then throw
+`run_failures` with *all* failures, deduplicated and sorted (a dependent stores its
 dependency's message verbatim, so duplicates are the common case).
 
 ## Cycle Detection
@@ -133,8 +153,8 @@ place and never cached; with one it is verified and cached like a remote.
 
 `source = { fetch = function, dependencies = { … } }` on the entry that *depends* on the
 spec — a spec's `DEPENDENCIES`, or a `BUNDLES` declaration. Not on a manifest `PACKAGES`
-entry and not inside `weak = { … }`: both are rejected at parse, because nothing could
-ever find the closure again to call it.
+entry, a `source.dependencies` entry or inside `weak = { … }`: all are rejected at parse,
+because nothing could ever find the closure again to call it.
 
 ```lua
 -- in corp.toolchain@r1's DEPENDENCIES
@@ -155,9 +175,9 @@ ever find the closure again to call it.
   same holds transitively — no package in the closure may hold a weak reference.
 - Sibling fetches declared in one file serialize on that file's Lua lock. It cannot be
   released around the call: the closure, its upvalues and the options all live there.
-- The cache entry is keyed on declaring file + identity + options, a closure having no
-  fingerprint. Two option variants of one entry therefore fetch separately; editing the
-  function body in place reuses the entry.
+- The cache entry is keyed on declaring file + identity + options + `source.dependencies` +
+  the function (`docs/cache.md`, Keys): two option variants of one entry fetch separately,
+  and so does an edited function.
 - `spec.lua` is required. Every other committed file survives beside it, so `require` and
   `envy.loadenv` reach the siblings.
 
@@ -194,6 +214,13 @@ parse time.
 
 Parse and wiring errors (unknown keys, cycles, conflicting sources, `local.*` violations)
 throw from the worker that found them and are reported with the entry's context.
-Execution failures mark the task failed; dependents fail with the same message, and
-independent branches keep running. `run_full` aggregates, deduplicates and sorts every
-message into one error, so a broken shared dependency reports once.
+Execution failures mark the task failed; dependents fail with the same message and its
+origin, and independent branches keep running.
+
+One place adds context: the task boundary. An error that does not name its package gets
+`<identity>: <PHASE>: ` in front, and a package the manifest does not list gets its
+provenance chain behind. Once the graph is resolved an error prints when it happens, not
+when its siblings finish; the run closes with
+`error: failed: local.a@v1 (BUILD); skipped: local.d@v1`, and an interactive terminal
+keeps a `failed:`/`skipped:` row for each. Failures *during* resolution are thrown for the
+caller to report: `envy activate` skips the package instead.

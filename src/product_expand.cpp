@@ -189,7 +189,7 @@ void require_whole_word(std::string_view text,
 
 // POSIX: whether `at` is in quotes or a heredoc body; `$( )` and backticks are code again.
 bool posix_quoted_at(std::string_view t, std::size_t at) {
-  enum class frame : std::uint8_t { CODE, DOUBLE, SUBST, BACKTICK };
+  enum class frame : std::uint8_t { CODE, DOUBLE, SUBST, ARITH, BACKTICK };
   struct heredoc {
     std::string word;
     bool tabs;  // `<<-` strips leading tabs
@@ -199,6 +199,19 @@ bool posix_quoted_at(std::string_view t, std::size_t at) {
   std::vector<heredoc> pending;
   auto const word_start{ [&](std::size_t i) {
     return i == 0 || std::string_view{ " \t\n;&|()" }.find(t[i - 1]) != npos;
+  } };
+  auto const arithmetic{ [&](std::size_t i) {  // `((` closed by `))`; else two subshells
+    if (t.substr(i, 2) != "((") { return false; }
+    for (int open{ 0 }; i < t.size(); ++i) {
+      if (t[i] == '(') { ++open; }
+      if (t[i] == ')' && --open == 1) { return t.substr(i + 1, 1) == ")"; }
+    }
+    return false;
+  } };
+  auto const open_dollar{ [&](std::size_t i) {  // `$((` or `$(` at `i`; returns its length
+    bool const math{ arithmetic(i + 1) };
+    stack.emplace_back(math ? frame::ARITH : frame::SUBST, 0);
+    return math ? 3u : 2u;
   } };
   for (std::size_t i{ 0 }; i < at;) {
     auto &[top, depth]{ stack.back() };
@@ -210,8 +223,7 @@ bool posix_quoted_at(std::string_view t, std::size_t at) {
         stack.pop_back();
         ++i;
       } else if (t.substr(i, 2) == "$(") {
-        stack.emplace_back(frame::SUBST, 0);
-        i += 2;
+        i += open_dollar(i);
       } else {
         if (c == '`') { stack.emplace_back(frame::BACKTICK, 0); }
         ++i;
@@ -220,6 +232,10 @@ bool posix_quoted_at(std::string_view t, std::size_t at) {
     }
     if (c == '\\') {
       i += 2;
+    } else if (t.substr(i, 2) == "$'") {  // the one quote whose `\'` doesn't close it
+      for (i += 2; i < t.size() && t[i] != '\''; ++i) { i += t[i] == '\\'; }
+      if (i >= at) { return true; }
+      ++i;
     } else if (c == '\'') {
       std::size_t const close{ t.find('\'', i + 1) };
       if (close == npos || close >= at) { return true; }
@@ -235,9 +251,14 @@ bool posix_quoted_at(std::string_view t, std::size_t at) {
       }
       ++i;
     } else if (t.substr(i, 2) == "$(") {
-      stack.emplace_back(frame::SUBST, 0);
+      i += open_dollar(i);
+    } else if (arithmetic(i)) {
+      stack.emplace_back(frame::ARITH, 0);
       i += 2;
-    } else if (top == frame::SUBST && (c == '(' || c == ')')) {
+    } else if (top == frame::ARITH && depth == 0 && c == ')') {
+      stack.pop_back();
+      i += 2;
+    } else if ((top == frame::SUBST || top == frame::ARITH) && (c == '(' || c == ')')) {
       if (c == '(') {
         ++depth;
       } else if (depth-- == 0) {
@@ -248,7 +269,9 @@ bool posix_quoted_at(std::string_view t, std::size_t at) {
       std::size_t const eol{ t.find('\n', i) };
       if (eol == npos || eol >= at) { return false; }
       i = eol;
-    } else if (t.substr(i, 2) == "<<" && t.substr(i, 3) != "<<<" && depth == 0) {
+    } else if (t.substr(i, 3) == "<<<") {  // whole: its last two aren't a heredoc's `<<`
+      i += 3;
+    } else if (t.substr(i, 2) == "<<" && top != frame::ARITH) {
       i += 2;
       bool const tabs{ i < t.size() && t[i] == '-' };
       i += tabs;
@@ -460,14 +483,12 @@ std::vector<std::string> phase_argv(pkg *consumer,
                                  .held = held },
                                &program) };
   // Resolve as `envy bin` does: past aliases, builtins and the product's own wrapper.
-  std::filesystem::path const bin{ product_bin_dir(consumer) };
   if (auto found{ product_util_find_program(
           argv.front(),
           { program },
           consumer->eng ? consumer->eng->project_root() : std::filesystem::path{},
           path(),
-          cwd,
-          bin.empty() ? nullptr : &bin) }) {
+          cwd) }) {
     argv.front() = std::move(*found);
   }
   return argv;
@@ -481,13 +502,11 @@ std::vector<std::string> project_argv(pkg *provider,
   std::string program;
   auto argv{ product_util_run_argv(provider, name, cfg.state_root, &program) };
   std::string const *const path{ env_get(cfg.env, "PATH") };
-  if (auto found{ product_util_find_program(
-          argv.front(),
-          { program, cfg.project_command },
-          cfg.state_root,
-          path ? *path : std::string{},
-          cfg.cwd,
-          cfg.project_bin.empty() ? nullptr : &cfg.project_bin) }) {
+  if (auto found{ product_util_find_program(argv.front(),
+                                            { program, cfg.project_command },
+                                            cfg.state_root,
+                                            path ? *path : std::string{},
+                                            cfg.cwd) }) {
     argv.front() = std::move(*found);
   }
   return argv;
@@ -745,11 +764,16 @@ product_grant product_authorize(pkg *consumer,
   }
 
   // The declaring package: the edge's, or a weak fallback's closure member.
-  try {
-    if (pkg *const owner{ product_util_owner(consumer, name) }) {
-      a.grant.provider = owner;
-    }
-  } catch (std::exception const &e) { throw a.refuse(e.what()); }
+  pkg *const owner{ [&] {
+    try {
+      return product_util_owner(consumer, name);
+    } catch (std::exception const &e) { throw a.refuse(e.what()); }
+  }() };
+  if (!owner) {
+    throw a.refuse("'" + dep.provider->cfg->identity + "' does not provide product '" +
+                   name + "' on this platform");
+  }
+  a.grant.provider = owner;
   return a.grant;
 }
 
@@ -836,9 +860,10 @@ void product_run_phase_script(pkg *p,
                               std::filesystem::path const &state_root,
                               lua_State *held,
                               tui::section_handle section,
-                              std::filesystem::path const &cache_root) {
+                              std::filesystem::path const &cache_root,
+                              std::string_view work) {
   resolved_shell const shell{ pkg_default_shell(p) };
-  shell_env_t env{ pkg_env_for_phase(p, phase, state_root) };
+  shell_env_t env{ pkg_env_for_phase(p, phase, state_root, work) };
   std::string const what{ p->cfg->identity + " " + std::string{ verb } };
   std::string const text{ product_expand(script,
                                          { .p = p,
@@ -849,14 +874,16 @@ void product_run_phase_script(pkg *p,
                                            .cwd = cwd,
                                            .state_root = state_root,
                                            .held = held }) };
-  tui_actions::run_phase_shell_script(text,
-                                      label,
-                                      cwd,
-                                      p->cfg->identity,
-                                      shell,
-                                      section,
-                                      cache_root,
-                                      std::move(env));
+  tui_actions::run_phase_shell_script(
+      text,
+      label,
+      cwd,
+      p->cfg->identity,
+      shell,
+      section,
+      cache_root,
+      std::move(env),
+      phase == pkg_phase::pkg_setup ? shell_terminal::SHARED : shell_terminal::DETACHED);
 }
 
 }  // namespace envy

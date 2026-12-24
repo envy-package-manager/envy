@@ -21,7 +21,6 @@ import os
 import subprocess
 import sys
 import tarfile
-import time
 import unittest
 from pathlib import Path
 from typing import List, Optional
@@ -857,6 +856,37 @@ SETUP = {{{{
     # Weak dependencies carrying SETUP selections
     # =========================================================================
 
+    def test_a_query_runs_the_pairs_the_manifest_selects_on_a_dependency(self):
+        """jf's own entry selects `login`; a query that reaches jf only as a dependency
+        installed it without."""
+        jf = self.write_spec_raw(
+            "jf",
+            'IDENTITY = "local.jf@v1"\nUSER_MANAGED = true\n'
+            "SETUP = { login = { CHECK = function() return false end,\n"
+            "  INSTALL = function()\n"
+            '    io.open(envy.PROJECT_ROOT .. "/login.done", "w"):close() end } }\n',
+        )
+        a = self.write_spec_raw(
+            "a",
+            'IDENTITY = "local.a@v1"\nFETCH = function() end\nINSTALL = function() end\n'
+            f'DEPENDENCIES = {{ {{ spec = "local.jf@v1", source = "{jf}" }} }}\n',
+        )
+        manifest = self.create_manifest(
+            f'PACKAGES = {{ {{ spec = "local.a@v1", source = "{a}" }},\n'
+            f'  {{ spec = "local.jf@v1", source = "{jf}", setup = {{ "login" }} }} }}'
+        )
+        done = self.test_dir / "login.done"
+        for cmd in ("install", "package", "export"):
+            with self.subTest(cmd=cmd):
+                done.unlink(missing_ok=True)
+                r = test_config.run(
+                    [str(self.envy), "--cache-root", str(self.cache_root), cmd, "local.a"]
+                    + ["--manifest", str(manifest)],
+                    cwd=self.test_dir, capture_output=True, text=True,
+                )
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertTrue(done.exists())
+
     def _weak_setup_manifest(self, *consumers: "tuple[str, str]") -> Path:
         """Manifest with the weak-setup target root plus the named consumer roots.
 
@@ -1217,35 +1247,6 @@ SETUP = {{{{
             "double-check lock must ensure exactly one INSTALL",
         )
 
-    @staticmethod
-    def wait_for_file_cmd(path: Path, platform: str = sys.platform) -> str:
-        """Shell one-liner that blocks until `path` appears, bounded at ~120s.
-
-        Bounded so a broken handshake fails the test instead of wedging the run.
-        """
-        target = path.as_posix()
-        if platform == "win32":
-            return (
-                f"for ($i=0; $i -lt 1200; $i++) {{ if (Test-Path '{target}') {{ break }}; "
-                "Start-Sleep -Milliseconds 100 }"
-            )
-        return (
-            f"i=0; while [ $i -lt 1200 ]; do [ -f '{target}' ] && break; "
-            "sleep 0.1; i=$((i+1)); done"
-        )
-
-    def await_condition(self, predicate, proc, what, timeout=120.0):
-        """Poll until `predicate` holds, failing if `proc` exits first or time runs out.
-
-        Polling on a real signal, not a delay: the interval only decides how promptly
-        the handshake is noticed, never whether it happened.
-        """
-        deadline = time.monotonic() + timeout
-        while not predicate():
-            self.assertIsNone(proc.poll(), f"{what}: process exited first")
-            self.assertLess(time.monotonic(), deadline, f"{what}: timed out")
-            time.sleep(0.02)
-
     def test_waiting_on_another_process_says_so(self):
         """Blocking on a lock another envy holds is an unbounded wait, so it draws.
 
@@ -1315,9 +1316,9 @@ SETUP = {{
         )
         waiters = []
         try:
-            self.await_condition(
-                in_install.exists, holder, "holder never entered INSTALL"
-            )
+            self.await_condition(in_install.exists, "the holder inside INSTALL", holder)
+            self.assertFalse((self.cache_root / "packages").exists(),
+                             "a pair, which caches nothing, made a cache entry")
 
             # Straight to a file rather than a pipe: this is read while the process runs,
             # and a pipe nobody drains deadlocks once its buffer fills. The renderer
@@ -1339,8 +1340,8 @@ SETUP = {{
                 waiters.append((waiter, err_path))
                 self.await_condition(
                     lambda: says in err_path.read_text(encoding="utf-8", errors="replace"),
+                    f"'{says}'",
                     waiter,
-                    f"blocked run drew no '{says}'",
                 )
         finally:
             release.write_text("go", encoding="utf-8")
@@ -1352,6 +1353,55 @@ SETUP = {{
         for waiter, err_path in waiters:
             self.assertEqual(0, waiter.returncode,
                              f"waiter run failed: {err_path.read_text(encoding='utf-8')}")
+
+
+
+class TestSetupCheckReports(EnvyTestCase):
+    """What the user hears about a CHECK that does not say what its author thinks."""
+
+    def install_pair(self, check: str, install: str, *flags):
+        spec = self.write_spec(
+            "um.lua",
+            'IDENTITY = "local.um@v1"\nUSER_MANAGED = true\n'
+            f"SETUP = {{ main = {{ CHECK = [[{check}]], INSTALL = [[{install}]] }} }}\n",
+        )
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "local.um@v1", source = "{self.lua_path(spec)}", '
+            'setup = { "main" } } }'
+        )
+        run = self.run_envy(*flags, "install", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return run
+
+    def test_an_install_that_leaves_its_check_unsatisfied_warns(self):
+        run = self.install_pair("exit 1", "echo did nothing")
+        warnings = [l for l in run.stderr.splitlines() if l.startswith("warning: ")]
+        self.assertEqual(1, len(warnings), run.stderr)
+        self.assertIn("local.um@v1", warnings[0])
+        self.assertIn("SETUP.main.CHECK", warnings[0])
+
+    def test_an_install_that_satisfies_its_check_does_not(self):
+        exists = (
+            "if (Test-Path state.txt) { exit 0 } else { exit 1 }"
+            if sys.platform == "win32"
+            else "test -f state.txt"
+        )
+        run = self.install_pair(exists, "echo x > state.txt")
+        self.assertNotIn("warning: ", run.stderr)
+
+    def test_verbose_shows_what_a_check_printed(self):
+        """The shell's own complaint is the only clue to a CHECK that cannot run."""
+        why = (
+            "[Console]::Error.WriteLine('WHY NOT')"
+            if sys.platform == "win32"
+            else "echo 'WHY NOT' >&2"
+        )
+        run = self.install_pair(f"echo SAW; {why}; exit 1", "echo x", "--verbose")
+        lines = run.stderr.splitlines()
+        self.assertTrue([l for l in lines if l.endswith("SAW")], run.stderr)
+        self.assertTrue([l for l in lines if l.endswith("WHY NOT")], run.stderr)
+        quiet = self.install_pair(f"echo SAW; {why}; exit 1", "echo x")
+        self.assertNotIn("WHY NOT", quiet.stderr)
 
 
 if __name__ == "__main__":

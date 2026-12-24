@@ -18,6 +18,12 @@ struct lua_error_context {
   std::string_view phase;         // "fetch", "build", "check", etc.
 };
 
+// `cfg`'s failure in `phase` ("STAGE"), to be read apart from any other package's: `error`
+// led by both unless it names the package itself, then who asked for the package.
+std::string format_pkg_error(pkg_cfg const &cfg,
+                             std::string_view phase,
+                             std::string const &error);
+
 // Format enriched Lua error message with full context
 std::string format_lua_error(lua_error_context const &ctx);
 

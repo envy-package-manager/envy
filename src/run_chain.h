@@ -11,12 +11,14 @@
 namespace envy {
 
 // What runs above this call, as the environment carries it down a call chain, each a JSON
-// value keyed by run_chain_key; a malformed or too deeply nested value counts as absent:
+// value keyed by run_chain_key (the last also by cache); a malformed or too deeply nested
+// value counts as absent:
 // - kEnvRunInstalled: { key: { "digest": hex, "installed": true | [query...] } }, the
 //   COMMANDS install passes that covered a manifest, valid while its inputs still digest
 //   the same;
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
-// - kEnvInstalling: [key...], the installs holding a manifest's install lock.
+// - kEnvInstalling: [key...], the installs holding a manifest's install lock;
+// - kEnvRunsAbove: { key: [mark...] }, the package work that started this process.
 
 // JSON from the environment, or nullopt: empty (absent), unreadable, or nested past a few
 // levels -- picojson recurses per level, so a hostile value would overflow the stack.

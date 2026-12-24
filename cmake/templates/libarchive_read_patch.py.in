@@ -1,0 +1,150 @@
+import pathlib
+
+# What libarchive's reader lets by, silently:
+#
+# - A gzip stream's CRC-32 and length ("XXX TODO: Verify the length and CRC"): one flipped
+#   byte that still inflates extracts as if it were the file.
+# - Any filter's trailer past the archive's last entry: a tar's end marker stops the reads,
+#   and the checksum may be in a block nothing asked for. Read to the end of the stream.
+# - The spelling of a UTF-8 name: read as UTF-8, it is composed (decomposed on macOS), so a
+#   file is not called what its archive calls it.
+#
+# And a date in DOS form (zip, cab, lha, rar 4) names no zone. Upstream takes the host's, so
+# one archive extracts to other dates elsewhere; take UTC.
+
+CAB_TM = """\tint msTime, msDate;
+\tstruct tm ts;
+
+\tmsDate = archive_le16dec(p);
+\tmsTime = archive_le16dec(p+2);
+
+\tmemset(&ts, 0, sizeof(ts));
+\tts.tm_year = ((msDate >> 9) & 0x7f) + 80;   /* Years since 1900. */
+\tts.tm_mon = ((msDate >> 5) & 0x0f) - 1;     /* Month number.     */
+\tts.tm_mday = msDate & 0x1f;\t\t    /* Day of month.     */
+\tts.tm_hour = (msTime >> 11) & 0x1f;
+\tts.tm_min = (msTime >> 5) & 0x3f;
+\tts.tm_sec = (msTime << 1) & 0x3e;
+\tts.tm_isdst = -1;
+\treturn (mktime(&ts));
+"""
+
+RAR_TM = """  struct tm tm = { 0 };
+  tm.tm_sec = 2 * (ttime & 0x1f);
+  tm.tm_min = (ttime >> 5) & 0x3f;
+  tm.tm_hour = (ttime >> 11) & 0x1f;
+  tm.tm_mday = (ttime >> 16) & 0x1f;
+  tm.tm_mon = ((ttime >> 21) & 0x0f) - 1;
+  tm.tm_year = ((ttime >> 25) & 0x7f) + 80;
+  tm.tm_isdst = -1;
+  return mktime(&tm);
+"""
+
+DOS_TM = """\tuint16_t msTime, msDate;
+\tstruct tm ts;
+\ttime_t t;
+
+\tmsTime = (0xFFFF & dos_time);
+\tmsDate = (dos_time >> 16);
+
+\tmemset(&ts, 0, sizeof(ts));
+\tts.tm_year = ((msDate >> 9) & 0x7f) + 80; /* Years since 1900. */
+\tts.tm_mon = ((msDate >> 5) & 0x0f) - 1; /* Month number. */
+\tts.tm_mday = msDate & 0x1f; /* Day of month. */
+\tts.tm_hour = (msTime >> 11) & 0x1f;
+\tts.tm_min = (msTime >> 5) & 0x3f;
+\tts.tm_sec = (msTime << 1) & 0x3e;
+\tts.tm_isdst = -1;
+\tt = mktime(&ts);
+\treturn (int64_t)(t == (time_t)-1 ? INT32_MAX : t);
+"""
+
+# Days as in the proleptic Gregorian calendar whose years start in March, so that a leap
+# day ends one; month 0, which some writers use, is the December before.
+DOS_UTC = """\tconst int64_t month = (dos_time >> 21) & 0x0f;
+\tconst int64_t year = 1980 + (dos_time >> 25) - (month <= 2);
+\tconst int64_t days = 365 * year + year / 4 - year / 100 + year / 400 +
+\t    (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 +
+\t    ((dos_time >> 16) & 0x1f) - 1 - 719468;
+
+\treturn (days * 86400 + ((dos_time >> 11) & 0x1f) * 3600 +
+\t    ((dos_time >> 5) & 0x3f) * 60 + (dos_time & 0x1f) * 2);
+"""
+
+PATCHES = {
+    "archive_time.c": ((DOS_TM, DOS_UTC),),
+    "archive_read_support_format_cab.c": (
+        ('#include "archive_endian.h"\n',
+         '#include "archive_endian.h"\n#include "archive_time_private.h"\n'),
+        (CAB_TM,
+         "\treturn ((time_t)__archive_dos_to_unix(\n"
+         "\t    (uint32_t)archive_le16dec(p) << 16 | archive_le16dec(p + 2)));\n"),
+    ),
+    "archive_read_support_format_rar.c": (
+        ('#include "archive_endian.h"\n',
+         '#include "archive_endian.h"\n#include "archive_time_private.h"\n'),
+        (RAR_TM, "  return (time_t)__archive_dos_to_unix((uint32_t)ttime);\n"),
+    ),
+    "archive_read_support_filter_gzip.c": (
+        ("\t/* XXX TODO: Verify the length and CRC. */\n",
+         "\tif (archive_le32dec(p) != (uint32_t)gzip->crc ||\n"
+         "\t    archive_le32dec(p + 4) != (uint32_t)gzip->stream.total_out) {\n"
+         "\t\tarchive_set_error(&f->archive->archive,\n"
+         "\t\t    ARCHIVE_ERRNO_MISC,\n"
+         "\t\t    \"gzip data does not match its checksum\");\n"
+         "\t\treturn (ARCHIVE_FATAL);\n"
+         "\t}\n"),
+        ("\t\tret = inflate(&(gzip->stream), 0);\n",
+         "\t\tconst unsigned char *const out = gzip->stream.next_out;\n"
+         "\t\tret = inflate(&(gzip->stream), 0);\n"
+         "\t\tgzip->crc = __archive_crc32(gzip->crc, out,\n"
+         "\t\t    (size_t)(gzip->stream.next_out - out));\n"),
+    ),
+    "archive_read.c": (
+        ("static int\n"
+         "_archive_read_next_header2(struct archive *_a, struct archive_entry *entry)\n"
+         "{\n",
+         "/* Read past the last entry: a filter checks its checksums at its end. */\n"
+         "static int\n"
+         "drain_filters(struct archive_read *a)\n"
+         "{\n"
+         "\tssize_t avail = 0;\n"
+         "\n"
+         "\twhile (__archive_read_filter_ahead(a->filter, 1, &avail) != NULL)\n"
+         "\t\t__archive_read_filter_consume(a->filter, avail);\n"
+         "\treturn (avail < 0 ? ARCHIVE_FATAL : ARCHIVE_EOF);\n"
+         "}\n"
+         "\n"
+         "static int\n"
+         "_archive_read_next_header2(struct archive *_a, struct archive_entry *entry)\n"
+         "{\n"),
+        ("\tr2 = (a->format->read_header)(a, entry);\n",
+         "\tr2 = (a->format->read_header)(a, entry);\n"
+         "\tif (r2 == ARCHIVE_EOF)\n"
+         "\t\tr2 = drain_filters(a);\n"),
+    ),
+    "archive_string.c": (
+        ("#if defined(HAVE_ICONV)\n"
+         "\tsc->cd_w = (iconv_t)-1;\n",
+         "\t/* UTF-8 to UTF-8 is a copy. */\n"
+         "\tif ((flag & SCONV_FROM_UTF8) && (flag & SCONV_TO_UTF8))\n"
+         "\t\tflag &= ~(SCONV_NORMALIZATION_C | SCONV_NORMALIZATION_D);\n"
+         "\n"
+         "#if defined(HAVE_ICONV)\n"
+         "\tsc->cd_w = (iconv_t)-1;\n"),
+    ),
+}
+
+src = pathlib.Path(r"@LIBARCHIVE_SOURCE@")
+for name, edits in PATCHES.items():
+    path = src / name
+    text = path.read_text(encoding="utf-8")
+    patched = text
+    for old, new in edits:
+        if new in patched:
+            continue
+        if patched.count(old) != 1:
+            raise SystemExit(f"libarchive read patch: expected one '{old.strip()}' in {path}")
+        patched = patched.replace(old, new)
+    if patched != text:
+        path.write_text(patched, encoding="utf-8")

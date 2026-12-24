@@ -91,7 +91,7 @@ An unknown key is an error under the envy `version` pins (a typo) and a warning 
 | `mirror` | Optional | Override download mirror: `https://…` or `s3://bucket/prefix` |
 | `sha256sums` | Optional | 64 hex digits: sha256 of the release's `SHA256SUMS`. Attests every downloaded archive; requires `version` |
 
-*If `version` is missing, bootstrap resolves it from the mirror's `latest` file (written by `envy mirror-envy`), then—for non-s3 mirrors only—from the **end** of GitHub's latest-release redirect chain, then from the version stamped when `envy init` created the scripts. A repo rename or org transfer inserts a hop whose own trailing segment is still `latest`, so only the chain's end names the tag. Either network tier is discarded with a warning unless it yields `MAJOR.MINOR.PATCH`; a `vlatest/` download URL merely 404s, which a mirror bucket without `s3:ListBucket` masks as a 403.
+*If `version` is missing, bootstrap runs the highest version the cache holds; with none, it resolves one from the mirror's `latest` file (written by `envy mirror-envy`), then—for non-s3 mirrors only—from the **end** of GitHub's latest-release redirect chain, then from the version stamped when `envy init` created the scripts. A repo rename or org transfer inserts a hop whose own trailing segment is still `latest`, so only the chain's end names the tag. Either network tier is discarded with a warning unless it yields `MAJOR.MINOR.PATCH`; a `vlatest/` download URL merely 404s, which a mirror bucket without `s3:ListBucket` masks as a 403.
 
 **Mirror precedence** is `ENVY_MIRROR` env > `@envy mirror` > envy upstream, identically in the bootstrap scripts and in the running binary; an empty `ENVY_MIRROR` is unset. Trailing slashes are stripped: for `s3://` a doubled slash is a distinct, nonexistent key.
 
@@ -176,7 +176,7 @@ An empty or relative `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA` counts as unset�
 **A local tree reads the user-wide one; it never writes to it.** The only thing it reads is an
 already-cached envy binary, so a clone does not re-download 20 MB the user already has — see
 "Envy Binaries" in docs/cache.md for the conditions. Everything a local run *writes* — package and
-spec entries, `envy/`, `envy/latest`, `locks/` — lands inside the project's own tree, and shell
+spec entries, `envy/`, `locks/` — lands inside the project's own tree, and shell
 hooks are skipped entirely rather than written somewhere outside it. `envy cache --shared` is the
 one exception, because it is the command that stops the project being local: it deploys into the
 tree the project is about to start using, which is what makes opting out of a fresh clone's local
@@ -253,7 +253,7 @@ Two platform-specific scripts—no polyglot tricks. Each is idiomatic for its pl
 
 Location: `src/resources/envy`
 
-Bash script optimized for minimal subprocess overhead: pure bash `read` and regex, no subprocess until a download. Downloads via `curl`.
+Bash script optimized for minimal subprocess overhead: pure bash `read` and regex, no subprocess until a download. Downloads via `curl`—the host's: until it execs envy, `PATH` is without the bin dir, where a product named `curl` would start the script again. An `aws` that only the project supplies can't fetch envy.
 
 ### Windows Script (`envy.bat`)
 
@@ -261,7 +261,7 @@ Location: `src/resources/envy.bat`
 
 Pure batch implementation for directive parsing—avoids ~100-200ms PowerShell startup overhead on every invocation. Downloads with native `curl.exe` and extracts the `.zip` with native `tar.exe` (bsdtar); both ship in `System32` on Windows 10 1803+ and are immune to PowerShell policy. PowerShell `Invoke-WebRequest`/`Expand-Archive` are kept only as a fallback for older Windows—avoided on the primary path because `Expand-Archive`'s module (`Microsoft.PowerShell.Archive`) can be blocked by machine policy (WDAC/AppLocker constrained-language mode) even while compiled binaries still run.
 
-Batch's limits—delayed expansion eats `!`, `for /f` reads the console codepage—are the grammar's: envy rejects such values, so no manifest it accepts reads differently here.
+Batch's limits—delayed expansion eats `!`, `for /f` reads the console codepage—are the grammar's: envy rejects such values, so no manifest it accepts reads differently here. The script's own path can't hold a `!` either; it says so and exits 1.
 
 ### Security Model
 
@@ -555,7 +555,7 @@ Option B: Accept per-machine paths (simpler)
 
 ## .luarc.json Updates
 
-`envy init` writes `.luarc.json` only if absent, else prints the `workspace.library` entries to add; a stamping `install` then rewrites only envy's types paths.
+`envy init` writes `.luarc.json` only if absent, else prints the `workspace.library` entries to add; a stamping `install` then rewrites only envy's types paths. A `.luarc.json` or `.gitignore` envy can't write is a warning.
 
 ---
 
@@ -622,12 +622,11 @@ function STAGE(fetch_dir, stage_dir, tmp_dir) end
 2. **Write bootstrap scripts** to `./tools/`
    - `envy` (bash) and/or `envy.bat` (batch), per `--platform`
    - Stamp `FALLBACK_VERSION` with running envy's version
-   - Stamp `ENVY_MIRROR` if `--mirror` provided
    - Set executable bit on `envy` (Unix)
 
 3. **Write manifest template** to `./envy.lua`
    - Stamp `-- @envy version "X.Y.Z"` with running envy's version
-   - Stamp `-- @envy platforms` from `--platform`
+   - Stamp `-- @envy platforms` from `--platform`, `-- @envy mirror` from `--mirror`
 
 4. **Extract type definitions** to `$CACHE/envy/$VERSION/`
    - Write embedded lua types
@@ -679,14 +678,4 @@ Next bootstrap run finds the cached version and skips download.
 
 ### `./tools/envy install` (version directive missing)
 
-Recovery flow when user accidentally deletes `@envy version` from manifest:
-
-1. **Bootstrap script executes**
-2. **Parse `@envy version`** → not found
-3. **Fall back to stamped version** → `FALLBACK_VERSION="1.2.3"`
-4. **Emit warning** → `WARNING: @envy version not found in envy.lua, using fallback 1.2.3`
-5. **Continue normally** → check cache, download if needed, exec
-6. **envy runs, detects missing directive** → restores `-- @envy version "1.2.3"` to manifest
-7. **Next run is clean** → no warning, reads version from manifest
-
-The fallback version is whatever envy created this bootstrap script—a reasonable default since it's the version the project was initialized with.
+The project floats: the newest envy the cache holds, else the mirror's `latest`, else GitHub's newest release, else the version stamped in the script (see the directive table's note). Nothing writes the directive back—`envy use` refuses until you add one.

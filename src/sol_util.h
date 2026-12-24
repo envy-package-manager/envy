@@ -2,6 +2,7 @@
 
 #include "sol/sol.hpp"
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -139,14 +141,38 @@ T sol_util_get_or_default(sol::table const &table,
   return opt.value_or(default_value);
 }
 
+// `list`'s entries by ascending index, nil holes skipped. The one ordered walk: `#` stops
+// at whichever hole it likes, and lua_next visits hashed indices in any order.
+std::vector<std::pair<lua_Integer, sol::object>> sol_util_indexed(sol::table const &list,
+                                                                  std::string_view what);
+
+// `list`'s entries, exactly [1]..[n]: throws at the first hole, or what follows an
+// `x and y or nil` would silently drop.
+std::vector<sol::object> sol_util_list(sol::table const &list, std::string_view what);
+
+// An optional list of hosts, each one util_platform_matches knows: darwin, linux or
+// windows, optionally -x86_64 or -arm64. A typo would match no host and say nothing.
+std::vector<std::string> sol_util_platforms(sol::object const &obj, std::string_view what);
+
 // Read an optional array-of-strings field; empty when the key is absent. Throws when
-// the value isn't a table or holds anything but non-empty strings.
+// the value isn't a table or a sol_util_list of non-empty strings.
 std::vector<std::string> sol_util_get_string_list(sol::table const &table,
                                                   std::string_view key,
                                                   std::string_view context);
 
 // A Lua string argument as is: never a coerced number, never nil. Errors name `fn`.
 std::string_view sol_util_string_arg(sol::stack_object arg, std::string_view fn);
+
+// A download's `sha256`, unset when absent. An empty one is an error, never "unverified".
+std::optional<std::string> sol_util_get_sha256(sol::table const &table,
+                                               std::string_view context);
+
+// Hex BLAKE3 of what `value` is: a table's entries, a function's source lines and what it
+// captured, a project file's path by its place under `project_root` and its content. So
+// checkouts agree, unless a function reads PROJECT_ROOT or captured a directory in it.
+// What a function reads otherwise, from globals or files, is not covered.
+std::string sol_util_fingerprint(sol::object const &value,
+                                 std::filesystem::path const &project_root);
 
 // Reject every string key `allowed` does not list: a key no parser reads does nothing at
 // all, silently. Write `allowed` sorted; the error lists it verbatim.

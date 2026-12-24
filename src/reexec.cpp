@@ -230,19 +230,24 @@ void reexec_if_needed(envy_meta const &meta,
   };
   tui::info("reexec: downloading envy %s from %s", version.c_str(), url.c_str());
 
-  auto const tmp_dir{ platform::create_unique_temp_dir("envy-reexec") };
-  scoped_path_cleanup download{ tmp_dir };  // removed unless the child runs from it
+  scoped_path_cleanup download{ [] {
+    return platform::create_unique_temp_dir("envy-reexec");
+  } };  // removed unless the child runs from it
+  auto const tmp_dir{ download.path() };
+  scoped_path_cleanup binary{ tmp_dir / platform::exe_name("envy") };
 
   auto const archive_name{ envy_release_archive_name(platform::os_name(),
                                                      platform::arch_name()) };
-  auto const archive_path{ tmp_dir / archive_name };
+  scoped_path_cleanup archive{ tmp_dir / archive_name };
+  auto const archive_path{ archive.path() };
 
   // With a sums pin, SHA256SUMS is fetched alongside the archive rather than before it: it
   // is a few hundred bytes, so serializing the two only to fail fast on a bad pin costs a
   // round trip on every re-exec and saves nothing on the happy path.
   std::vector<fetch_request> requests{ fetch_request_from_url(url, archive_path) };
   std::vector<std::string> urls{ url };
-  auto const sums_path{ tmp_dir / std::string{ kEnvyReleaseSumsFile } };
+  scoped_path_cleanup sums{ tmp_dir / std::string{ kEnvyReleaseSumsFile } };
+  auto const sums_path{ sums.path() };
   if (meta.sha256sums) {
     auto sums_url{ envy_release_sums_url(mirror, version) };
     requests.push_back(fetch_request_from_url(sums_url, sums_path));
@@ -297,11 +302,10 @@ void reexec_if_needed(envy_meta const &meta,
                                "envy " + version,
                                archive_name);
 
-  std::error_code ec;
-  std::filesystem::remove(archive_path, ec);  // a child run from here keeps only itself
-  std::filesystem::remove(sums_path, ec);
+  archive.reset();  // a child run from here keeps only itself
+  sums.reset();
 
-  auto const binary_path{ tmp_dir / platform::exe_name("envy") };
+  auto const binary_path{ binary.path() };
   if (!std::filesystem::exists(binary_path)) {
     throw_runtime_error(
         { "reexec: archive did not contain expected binary: ", binary_path });
@@ -314,7 +318,8 @@ void reexec_if_needed(envy_meta const &meta,
   if (auto installed{ cache{ resolved.root }.envy_installed(version) }) {
     throw reexec_request{ std::move(*installed), std::move(drop_options) };
   }
-  download.release();  // didn't land (unwritable cache, older release): run from here
+  binary.release();  // didn't land (unwritable cache, older release): run from here
+  download.release();
   throw reexec_request{ binary_path, std::move(drop_options), tmp_dir };
 }
 

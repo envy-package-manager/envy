@@ -1,0 +1,152 @@
+import pathlib
+
+# git goes through the proxy every other download goes through, or straight:
+#
+# - Upstream's http client (every host but Windows) writes a proxied http:// request as a
+#   proxy wants it, absolute URL and all, then sends it to the origin's host. Connect to
+#   the proxy, as it already does for https://.
+# - no_proxy and http_proxy mean what they mean to curl: upstream split no_proxy at commas
+#   alone, matched a bare name exactly, knew no networks, and read HTTP_PROXY, which a CGI
+#   server sets from a request header.
+# - A SOCKS proxy is refused by name; upstream spoke HTTP to it.
+
+PATCHES = {
+    "libgit2/transports/httpclient.c": (
+        ("static int server_connect(git_http_client *client)\n",
+         "static int server_connect(git_http_client *client, git_http_request *request)\n"),
+        ("\telse\n"
+         "\t\terror = server_create_stream(&client->server);\n",
+         "\telse if (request->proxy) /* http: the proxy itself answers for the server */\n"
+         "\t\terror = !strcmp(request->proxy->scheme, \"https\") ?\n"
+         "\t\t\tgit_tls_stream_new(&client->server.stream, request->proxy->host, request->proxy->port) :\n"
+         "\t\t\tgit_socket_stream_new(&client->server.stream, request->proxy->host, request->proxy->port);\n"
+         "\telse\n"
+         "\t\terror = server_create_stream(&client->server);\n"),
+        ("\tif ((error = server_connect(client)) < 0)\n",
+         "\tif ((error = server_connect(client, request)) < 0)\n"),
+    ),
+    "libgit2/remote.c": (
+        ("\tif (error == GIT_ENOTFOUND)\n"
+         "\t\terror = git__getenv(&proxy_env, use_ssl ? \"HTTPS_PROXY\" : \"HTTP_PROXY\");\n",
+         "\tif (error == GIT_ENOTFOUND && use_ssl)\n"
+         "\t\terror = git__getenv(&proxy_env, \"HTTPS_PROXY\");\n"),
+        ("\t    (error = http_proxy_env(out, remote, url)) != GIT_ENOTFOUND)\n"
+         "\t\treturn error;\n"
+         "\n"
+         "\treturn 0;\n",
+         "\t    (error = http_proxy_env(out, remote, url)) != GIT_ENOTFOUND)\n"
+         "\t\tif (error)\n"
+         "\t\t\treturn error;\n"
+         "\n"
+         "\tif ((end = *out ? strstr(*out, \"://\") : NULL) != NULL &&\n"
+         "\t    git__strncasecmp(*out, \"http://\", 7) &&\n"
+         "\t    git__strncasecmp(*out, \"https://\", 8)) {\n"
+         "\t\tgit_error_set(GIT_ERROR_HTTP, \"git here needs an http:// proxy, not %.*s://\",\n"
+         "\t\t\t(int)(end - *out), *out);\n"
+         "\t\tgit__free(*out);\n"
+         "\t\t*out = NULL;\n"
+         "\t\treturn -1;\n"
+         "\t}\n"
+         "\treturn 0;\n"),
+        ("int git_remote__http_proxy(char **out, git_remote *remote, git_net_url *url)\n"
+         "{\n",
+         "int git_remote__http_proxy(char **out, git_remote *remote, git_net_url *url)\n"
+         "{\n"
+         "\tconst char *end;\n"),
+    ),
+    "util/net.c": (
+        ("bool git_net_url_matches_pattern_list(\n",
+         "/* Whether a no_proxy entry covers the url's host: a name and all below it, an\n"
+         " * address, or a network of them; with a port, only that one. */\n"
+         "static bool no_proxy_covers(git_net_url *url, const char *item, size_t len)\n"
+         "{\n"
+         "\tunsigned char host[16], net[16];\n"
+         "\tchar copy[256], *entry = copy, *port, *slash, *end;\n"
+         "\tsize_t host_len = strlen(url->host);\n"
+         "\tint family = strchr(url->host, ':') ? AF_INET6 : AF_INET;\n"
+         "\n"
+         "\tif (!len || len >= sizeof(copy))\n"
+         "\t\treturn false;\n"
+         "\tmemcpy(copy, item, len);\n"
+         "\tcopy[len] = '\\0';\n"
+         "\tif (!strcmp(entry, \"*\"))\n"
+         "\t\treturn true;\n"
+         "\n"
+         "\tif (*entry == '[' && (end = strchr(entry, ']')) != NULL) {\n"
+         "\t\tport = end[1] == ':' ? end + 2 : NULL;\n"
+         "\t\t*end = '\\0';\n"
+         "\t\tentry++;\n"
+         "\t} else if ((port = strchr(entry, ':')) != NULL && port == strrchr(entry, ':')) {\n"
+         "\t\t*port++ = '\\0';\n"
+         "\t} else {\n"
+         "\t\tport = NULL; /* none, or an address of version 6 */\n"
+         "\t}\n"
+         "\tif (port && *port && strcmp(port, url->port))\n"
+         "\t\treturn false;\n"
+         "\n"
+         "\tif (p_inet_pton(family, url->host, host) == 1) {\n"
+         "\t\tlong bits = family == AF_INET6 ? 128 : 32, most = bits;\n"
+         "\n"
+         "\t\tif ((slash = strchr(entry, '/')) != NULL) {\n"
+         "\t\t\t*slash++ = '\\0';\n"
+         "\t\t\tbits = strtol(slash, &end, 10);\n"
+         "\t\t\tif (end == slash || *end || bits < 0 || bits > most)\n"
+         "\t\t\t\treturn false;\n"
+         "\t\t}\n"
+         "\t\treturn p_inet_pton(family, entry, net) == 1 &&\n"
+         "\t\t\t!memcmp(host, net, bits / 8) &&\n"
+         "\t\t\t(bits % 8 == 0 ||\n"
+         "\t\t\t !((host[bits / 8] ^ net[bits / 8]) >> (8 - bits % 8)));\n"
+         "\t}\n"
+         "\n"
+         "\tif (entry[0] == '*' && entry[1] == '.')\n"
+         "\t\tentry++;\n"
+         "\tif (*entry == '.')\n"
+         "\t\tentry++;\n"
+         "\tlen = strlen(entry);\n"
+         "\tif (len && entry[len - 1] == '.')\n"
+         "\t\tlen--;\n"
+         "\tif (host_len && url->host[host_len - 1] == '.')\n"
+         "\t\thost_len--;\n"
+         "\treturn len && len <= host_len &&\n"
+         "\t\t!git__strncasecmp(url->host + (host_len - len), entry, len) &&\n"
+         "\t\t(len == host_len || url->host[host_len - len - 1] == '.');\n"
+         "}\n"
+         "\n"
+         "bool git_net_url_matches_pattern_list(\n"),
+        ("\tconst char *pattern, *pattern_end, *sep;\n"
+         "\n"
+         "\tfor (pattern = pattern_list;\n"
+         "\t     pattern && *pattern;\n"
+         "\t     pattern = sep ? sep + 1 : NULL) {\n"
+         "\t\tsep = strchr(pattern, ',');\n"
+         "\t\tpattern_end = sep ? sep : strchr(pattern, '\\0');\n"
+         "\n"
+         "\t\tif (matches_pattern(url, pattern, (pattern_end - pattern)))\n"
+         "\t\t\treturn true;\n"
+         "\t}\n",
+         "\tconst char *pattern;\n"
+         "\tsize_t len;\n"
+         "\n"
+         "\tfor (pattern = pattern_list; pattern && *pattern; pattern += len) {\n"
+         "\t\tpattern += strspn(pattern, \", \\t\");\n"
+         "\t\tlen = strcspn(pattern, \", \\t\");\n"
+         "\t\tif (no_proxy_covers(url, pattern, len))\n"
+         "\t\t\treturn true;\n"
+         "\t}\n"),
+    ),
+}
+
+src = pathlib.Path(r"@LIBGIT2_SOURCE@")
+for name, edits in PATCHES.items():
+    path = src / name
+    text = path.read_text(encoding="utf-8")
+    patched = text
+    for old, new in edits:
+        if new in patched:
+            continue
+        if patched.count(old) != 1:
+            raise SystemExit(f"libgit2 proxy patch: expected one '{old.strip()}' in {path}")
+        patched = patched.replace(old, new)
+    if patched != text:
+        path.write_text(patched, encoding="utf-8")

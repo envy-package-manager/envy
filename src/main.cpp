@@ -1,8 +1,10 @@
 #include "aws_util.h"
 #include "cli.h"
 #include "cmd.h"
+#include "engine.h"
 #include "env_ops.h"
 #include "libgit2_util.h"
+#include "platform.h"
 #include "product_shim.h"
 #include "reexec.h"
 #include "shell.h"
@@ -10,9 +12,11 @@
 #include "tui.h"
 #include "util.h"
 
+#include <cerrno>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <optional>
 #include <string>
@@ -20,9 +24,37 @@
 #include <variant>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+// A closed descriptor 0-2 would go to the next file envy opens -- its trace, say -- which
+// then takes what was meant for stdout. Held read-only, a write to it still fails.
+void hold_stdio() {
+#ifndef _WIN32
+  int fd{ 0 };
+  while (fd >= 0 && fd <= STDERR_FILENO) { fd = ::open("/dev/null", O_RDONLY); }
+  if (fd >= 0) { ::close(fd); }
+#endif
+}
+
+}  // namespace
+
 int main(int argc, char *argv[]) {
-  std::setlocale(LC_ALL, "");
+  hold_stdio();
+
+  // Not the user's: Lua's `<`, `%w` and number text follow the locale, which no package
+  // key does. libarchive needs a UTF-8 one to convert entry names.
+#ifdef _WIN32
+  std::setlocale(LC_CTYPE, ".UTF8");
+#else
+  if (!std::setlocale(LC_CTYPE, "C.UTF-8")) { std::setlocale(LC_CTYPE, "en_US.UTF-8"); }
+#endif
   envy::termination_handler_install();
+  envy::platform::raise_open_file_limit();
   envy::tui::init();
   envy::shell_init();
 
@@ -47,7 +79,12 @@ int main(int argc, char *argv[]) {
   }
 
   auto args{ envy::cli_parse(argc, argv) };
-  envy::tui::configure_trace_outputs(args.trace_outputs);
+  try {
+    envy::tui::configure_trace_outputs(args.trace_outputs);
+  } catch (std::exception const &e) {  // the tui, which would report it, isn't up yet
+    std::fprintf(stderr, "error: %s\n", e.what());
+    return EXIT_FAILURE;
+  }
 
   std::optional<envy::exec_request> exec;
   int const rc{ [&] {
@@ -81,12 +118,21 @@ int main(int argc, char *argv[]) {
       }
     } catch (envy::exec_request &er) {
       exec = std::move(er);
+    } catch (envy::run_failures const &ex) {
+      for (auto const &error : ex.unsaid) { envy::tui::error("%s", error.c_str()); }
+      return EXIT_FAILURE;
     } catch (std::exception const &ex) {
       envy::tui::error("%s", ex.what());
       return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
   }() };
+  if (int const err{ envy::tui::stdout_error() }; err && rc == EXIT_SUCCESS && !exec) {
+    if (err != EPIPE) {  // a reader that left, `| head`, knows
+      std::fprintf(stderr, "error: failed to write stdout: %s\n", std::strerror(err));
+    }
+    return EXIT_FAILURE;
+  }
   if (!exec) { return rc; }
 
   // Everything above is torn down: the cursor is back, the rows are final, no thread left.

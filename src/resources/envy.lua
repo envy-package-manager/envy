@@ -34,7 +34,7 @@ function envy.warn(msg) end
 ---@param msg string
 function envy.error(msg) end
 
----Write directly to stdout (bypasses TUI)
+---Write to stdout, in order with the log lines; a failed write fails the command
 ---@param msg string
 function envy.stdout(msg) end
 
@@ -202,7 +202,7 @@ function envy.is_dir(path) end
 ---@field quiet? boolean Suppress output (default: false)
 ---@field capture? boolean Capture stdout/stderr in result (default: false)
 ---@field check? boolean Throw on non-zero exit code (default: true)
----@field interactive? boolean Enable interactive mode for user input (default: false)
+---@field interactive? boolean Give the script envy's stdin and unbuffered output, for prompts (default: false)
 
 ---@class envy.run_result
 ---@field exit_code integer Process exit code
@@ -378,8 +378,9 @@ IDENTITY = ""
 ---@alias envy.source_table { fetch: fun(tmp_dir: string, options: table), dependencies?: envy.fetch_dependency[] }
 
 ---One source.dependencies entry. Strong only, and always needed by the declarer's
----spec_fetch, so it carries no needed_by.
----@alias envy.fetch_dependency { spec: string, source: string|envy.source_table, options?: table, product?: string, sha256?: string, ref?: string }
+---spec_fetch, so it carries no needed_by. Its own source is never a custom fetch: the
+---spec that would run it is waiting for this entry.
+---@alias envy.fetch_dependency { spec: string, source: string, options?: table, product?: string, sha256?: string, ref?: string }
 
 ---A bundle declaration: a BUNDLES alias's value, or an inline table on an entry.
 ---@alias envy.bundle_decl { identity: string, source: string|envy.source_table, sha256?: string, ref?: string }
@@ -400,7 +401,7 @@ IDENTITY = ""
 ---an error, not an inert field.
 ---@alias envy.dependency
 ---| { spec: string, source?: string|envy.source_table, options?: table, needed_by?: envy.needed_by, product?: string, weak?: envy.weak_fallback, setup?: string[], sha256?: string, ref?: string }
----| { product: string, weak?: envy.weak_fallback, options?: table, needed_by?: envy.needed_by }
+---| { product: string, weak?: envy.weak_fallback, needed_by?: envy.needed_by }
 ---| { bundle: string|envy.bundle_decl, source: string|envy.source_table, needed_by?: envy.needed_by, sha256?: string, ref?: string }
 ---| { spec: string, bundle: true|string|envy.bundle_decl, options?: table, needed_by?: envy.needed_by, product?: string, setup?: string[] }
 ---@type envy.dependency[]
@@ -436,16 +437,17 @@ FETCH = {}
 
 ---@alias envy.stage_opts envy.extract_all_opts
 
----STAGE phase: declarative options or function
----@type envy.stage_opts|fun(fetch_dir: string, stage_dir: string, tmp_dir: string, options: table)
+---STAGE phase: declarative options, shell script string or function; a returned string runs as shell.
+---STAGE, BUILD and INSTALL scripts all run in stage_dir and find the fetched files at ../../fetch.
+---@type envy.stage_opts|string|fun(fetch_dir: string, stage_dir: string, tmp_dir: string, options: table): string?
 STAGE = {}
 
----BUILD phase: shell script string or function
----@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table)
+---BUILD phase: shell script string or function; a returned string runs as shell
+---@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table): string?
 BUILD = nil
 
----INSTALL phase (cache-managed only): shell script string or function
----@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table)
+---INSTALL phase (cache-managed only): shell script string or function; a returned string runs as shell
+---@type string|fun(install_dir: string, stage_dir: string, fetch_dir: string, tmp_dir: string, options: table): string?
 INSTALL = nil
 
 ---@class envy.setup_pair

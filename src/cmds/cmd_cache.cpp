@@ -1,5 +1,6 @@
 #include "cmd_cache.h"
 
+#include "activation.h"
 #include "cache.h"
 #include "manifest.h"
 #include "platform.h"
@@ -123,18 +124,21 @@ void cmd_cache::set_mode(envy_meta const &meta,
                                           meta.cache_local.has_value()) };
 
   std::filesystem::create_directories(*state);
-  auto const local_marker{ *state / kCacheLocalMarker };
-  auto const shared_marker{ *state / kCacheSharedMarker };
+  auto const [wanted, other]{
+    requested == cache_mode::LOCAL
+        ? std::pair{ *state / kCacheLocalMarker, *state / kCacheSharedMarker }
+        : std::pair{ *state / kCacheSharedMarker, *state / kCacheLocalMarker }
+  };
 
-  // Throwing overload: it already returns false rather than throwing for a file that is
-  // not there, so the only thing it reports is a real failure. Swallowing that left the
-  // old marker in place while the command claimed the new mode -- and clearing one of the
-  // two but not the other produces the both-markers state envy treats as an error.
-  std::filesystem::remove(local_marker);
-  std::filesystem::remove(shared_marker);
-
-  if (requested != declared || requested != mode_override.value_or(requested)) {
-    util_write_file(requested == cache_mode::LOCAL ? local_marker : shared_marker, "");
+  // One rename or one write: a kill leaves the old choice or the new one, never both
+  // markers. remove() throws for a real failure, not for a file that is not there.
+  if (requested == declared && requested == mode_override.value_or(requested)) {
+    std::filesystem::remove(other);
+    std::filesystem::remove(wanted);
+  } else if (std::filesystem::exists(other)) {
+    std::filesystem::rename(other, wanted);
+  } else {
+    util_write_file(wanted, "");
   }
 
   auto const after{ resolve_cache_root(meta.cache_request(std::nullopt, manifest_dir)) };
@@ -145,6 +149,12 @@ void cmd_cache::set_mode(envy_meta const &meta,
                     cache_root_tier_name(after.tier));
 
   if (before && *before != after.root) {
+    if (std::filesystem::exists(*before)) {  // open shells watch, and name, the old tree
+      activation_gen_bump(activation_genfile(
+          *before,
+          util_canonical_path(manifest_dir / "envy.lua").parent_path()));
+    }
+
     // Named, not moved: relocating a multi-GB tree across filesystems is slow and races
     // any other envy process holding a cache lock. Deleting it is the user's call.
     tui::print_stdout("Previous: %s (no longer used; remove it when convenient)\n",

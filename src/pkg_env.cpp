@@ -11,19 +11,86 @@
 #include "pkg_state.h"
 #include "platform.h"
 #include "product_expand.h"
+#include "run_chain.h"
 #include "sol_util.h"
+#include "termination.h"
 #include "tui.h"
+#include "tui_actions.h"
 #include "util.h"
 
 #include "picojson.h"
 #include "sol/sol.hpp"
 
+#include <chrono>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace envy {
+
+namespace {
+
+constexpr char kWorkShell[]{ "DEFAULT_SHELL" };  // no package's: identities hold a '.'
+
+// What a mark is one of: the same package in another cache is other work.
+std::string runs_above_key(manifest const &m, std::filesystem::path const &cache_root) {
+  return run_chain_key(cache_root) + '\n' + run_chain_key(m.manifest_path);
+}
+
+bool runs_above(engine const *eng, std::string const &mark) {
+  // As inherited: env_pristine throws on another envy's activation, which this outlives.
+  static std::string const above{ [] {
+    auto const live{ shell_getenv() };
+    auto const *const v{ env_get(live, kEnvRunsAbove) };
+    return v ? *v : std::string{};
+  }() };
+  manifest const *const m{ eng ? eng->get_manifest() : nullptr };
+  return m && !above.empty() &&
+         run_chain_running(above, runs_above_key(*m, eng->cache_root()), mark);
+}
+
+}  // namespace
+
+std::string pkg_work_pair(std::string_view pair) {
+  return " SETUP." + std::string{ pair };
+}
+
+bool pkg_runs_above(pkg const *p, std::string_view work) {
+  return runs_above(p->eng, p->key.canonical() + std::string{ work });
+}
+
+bool pkg_shell_above(engine const &eng) { return runs_above(&eng, kWorkShell); }
+
+platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
+                                                  std::string_view work,
+                                                  tui::section_handle section,
+                                                  std::string what) {
+  if (!pkg_runs_above(p, work)) {
+    return tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what));
+  }
+
+  auto show{ tui_actions::lock_wait_spinner(section,
+                                            p->cfg->identity,
+                                            what + ", which started this call") };
+  if (termination_in_background()) { return show; }
+
+  using clock = std::chrono::steady_clock;
+  return [show = std::move(show),
+          what = std::move(what),
+          since = std::optional<clock::time_point>{}]() mutable {
+    if (!since) {
+      since = clock::now();
+      if (show) { show(); }
+    }
+    if (clock::now() - *since < std::chrono::seconds{ 10 }) { return true; }
+    throw_runtime_error({ what,
+                          " started this call and is waiting for it, so neither can end: "
+                          "its scripts cannot use what they are still setting up" });
+  };
+}
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
   return p->cache_ptr->compute_pkg_path(p->cfg->identity,
@@ -80,7 +147,10 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
   return env_ops_parse(result, context);
 }
 
-shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
+shell_env_t pkg_env_for_phase(pkg *p,
+                              pkg_phase phase,
+                              std::filesystem::path const &root,
+                              std::string_view work) {
   shell_env_t env{ env_for_children() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
@@ -133,6 +203,16 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
+  if (m) {
+    std::string const key{ runs_above_key(*m, p->cache_ptr->root()) };
+    auto const add{ [&](std::string const &mark) {
+      auto const *const above{ env_get(env, kEnvRunsAbove) };
+      env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));
+    } };
+    bool const again{ work == kWorkCheck && pkg_runs_above(p, kWorkCheck) };
+    add(p->key.canonical() + std::string{ again ? kWorkCheckAgain : work });
+    if (p->in_closure(pkg_closure::default_shell)) { add(kWorkShell); }
+  }
 
   std::vector<std::pair<int, pkg *>> order;
   for (auto const &[q, d] : depth) {
@@ -160,7 +240,7 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
 
 shell_env_t pkg_env_for_context(phase_context const *ctx) {
   auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
+  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, ctx->work)
               : env_for_children();
 }
 

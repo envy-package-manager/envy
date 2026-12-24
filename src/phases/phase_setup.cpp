@@ -15,7 +15,6 @@
 #include "trace.h"
 #include "tree_hash.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include <chrono>
@@ -47,11 +46,15 @@ bool run_pair_check_command(pkg *p,
                             std::filesystem::path const &project_root,
                             std::filesystem::path const &env_root) {
   shell_run_cfg cfg;
-  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root);
-  cfg.on_stdout_line = [](std::string_view) {};
-  cfg.on_stderr_line = [](std::string_view) {};
+  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root, kWorkCheck);
+  std::string output;
+  cfg.on_stdout_line = [&output](std::string_view line) {
+    output.append("\n  ").append(line);
+  };
+  cfg.on_stderr_line = cfg.on_stdout_line;
   cfg.cwd = project_root;
   cfg.shell = pkg_default_shell(p);
+  cfg.terminal = shell_terminal::SHARED;
   std::string const what{ p->cfg->identity + " " + context };
   std::string const text{ product_expand(cmd,
                                          { .p = p,
@@ -71,10 +74,11 @@ bool run_pair_check_command(pkg *p,
     }
   }() };
 
-  tui::debug("setup: %s check exit=%d (%s)",
+  tui::debug("setup: %s check exit=%d (%s)%s",
              context.c_str(),
              result.exit_code,
-             result.exit_code == 0 ? "satisfied" : "not satisfied");
+             result.exit_code == 0 ? "satisfied" : "not satisfied",
+             result.exit_code == 0 ? "" : output.c_str());  // why, if it says
   return result.exit_code == 0;
 }
 
@@ -128,7 +132,8 @@ bool run_pair_check(pkg *p, engine &eng, std::string const &name) {
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
       phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path() };
+                                     project_root, nullptr, env_root.path(),
+                                     kWorkCheck };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -178,8 +183,13 @@ void run_pair_install(pkg *p,
       throw_runtime_error(
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
-      phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path() };
+      phase_context_guard ctx_guard{ &eng,
+                                     p,
+                                     lua.lua_state(),
+                                     project_root,
+                                     nullptr,
+                                     env_root.path(),
+                                     pkg_work_pair(name) };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -210,7 +220,8 @@ void run_pair_install(pkg *p,
                              env_root.path(),
                              nullptr,
                              section,
-                             eng.cache_root());
+                             eng.cache_root(),
+                             pkg_work_pair(name));
   }
 }
 
@@ -256,11 +267,9 @@ std::vector<std::string> compute_selected_pairs(pkg *p) {
   return sorted;
 }
 
-// One pair: double-check lock pattern shared with legacy user-managed packages.
-// The lock entry is ephemeral (mark_user_managed) — purged on release, never
-// marked complete; the CHECK verb is the only re-run gate. `p` is the declaring
-// (parent) package; `section` comes from the pair task so shell output is
-// attributed per-pair.
+// One pair, checked before its lock and again under it; CHECK alone decides whether it
+// runs. `p` is the declaring (parent) package; `section` comes from the pair task so shell
+// output is attributed per-pair.
 void run_setup_pair(pkg *p,
                     engine &eng,
                     std::string const &name,
@@ -277,37 +286,30 @@ void run_setup_pair(pkg *p,
     return;
   }
 
+  eng.settle_default_shell(p);  // INSTALL's, before the lock as phase_check says
+
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is
   // never held across this acquisition (lock order: cache lock, then p->lua).
-  std::string const lock_key{ p->cfg->format_key() + "|setup:" + name };
-  auto const digest{ blake3_hash(lock_key.data(), lock_key.size()) };
-  std::string const hash_prefix{ util_bytes_to_hex(digest.data(), 8) };
-
-  auto cache_result{ p->cache_ptr->ensure_pkg(
-      p->cfg->identity,
-      p->display,
-      platform::os_name(),
-      platform::arch_name(),
-      hash_prefix,
-      tui_actions::lock_wait_spinner(section, p->cfg->identity, "setup:" + name)) };
-  if (!cache_result.lock) {
-    // Pair entries are always purged on release; a completed entry means a
-    // stale/corrupt cache. Mirror legacy user-managed behavior: warn and skip.
-    tui::warn("setup: unexpected completed cache entry for pair '%s' at %s",
-              name.c_str(),
-              cache_result.pkg_path.string().c_str());
-    return;
-  }
-  cache_result.lock->mark_user_managed();
+  auto const lock{ p->cache_ptr->lock_setup(
+      p->cfg->format_key() + "|setup:" + name,
+      pkg_lock_wait(p, pkg_work_pair(name), section, "setup:" + name)) };
 
   if (run_pair_check(p, eng, name)) {  // Race: another process completed the work
     tui::debug("setup: pair '%s' satisfied (post-lock)", name.c_str());
-    return;  // Lock destructor purges the ephemeral entry
+    return;
   }
 
   tui::debug("setup: running pair '%s' install (check failed)", name.c_str());
   p->setup_ran = true;
   run_pair_install(p, eng, name, section);
+
+  // Not an error: an always-false CHECK is how a pair asks to run every time.
+  if (!run_pair_check(p, eng, name)) {
+    tui::warn(
+        "SETUP.%s.CHECK is still not satisfied after INSTALL; every install will "
+        "run it again",
+        name.c_str());
+  }
 }
 
 void run_setup_phase(pkg *p, engine &eng) {
@@ -319,6 +321,12 @@ void run_setup_phase(pkg *p, engine &eng) {
 
   auto const selected{ compute_selected_pairs(p) };
   if (selected.empty()) { return; }  // Explicit-only: no selection, nothing to do
+
+  if (pkg_runs_above(p, kWorkCheckAgain)) {  // one may tell, and end it; this one did not
+    throw_runtime_error({ "a SETUP CHECK of ",
+                          p->cfg->identity,
+                          " runs itself, by a tool that needs this package" });
+  }
 
   // Check selected, on-platform pairs' {{ }} before any pair runs.
   {

@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include "platform.h"
+#include "termination.h"
 #include "tui.h"
 
 #include "lzma.h"
@@ -9,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 
@@ -147,6 +150,14 @@ bool util_iequals_ascii(std::string_view a, std::string_view b) {
   });
 }
 
+std::string util_lower_ascii(std::string_view s) {
+  std::string out{ s };
+  std::ranges::transform(out, out.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return out;
+}
+
 std::string util_read_file_or_empty(std::filesystem::path const &path) {
   std::ifstream in{ path, std::ios::binary };
   if (!in) { return {}; }
@@ -156,6 +167,11 @@ std::string util_read_file_or_empty(std::filesystem::path const &path) {
 }
 
 std::vector<unsigned char> util_load_file(std::filesystem::path const &path) {
+  // Linux opens a directory and puts its end at 2^63-1: a bad_alloc naming nothing.
+  if (std::error_code ec; std::filesystem::is_directory(path, ec)) {
+    throw_runtime_error({ "util_load_file: is a directory: ", path });
+  }
+
   auto file{ util_open_file(path, "rb") };
   if (!file) { throw_runtime_error({ "util_load_file: failed to open file: ", path }); }
 
@@ -199,49 +215,58 @@ void util_write_file(std::filesystem::path const &path,
   namespace fs = std::filesystem;
   // Exclusive create: a file or symlink already at the temp name is skipped, never
   // truncated or followed. The name omits the destination's, so it never nears NAME_MAX.
-  auto [temp_path, file]{ [&] {
+  file_ptr_t file;
+  scoped_path_cleanup temp{ [&] {
     for (int attempt{ 0 }; attempt < 64; ++attempt) {
       fs::path p{ util_temp_sibling(path) };
-      if (file_ptr_t f{ util_open_file(p, "wbx") }) {
-        return std::pair{ p, std::move(f) };
-      }
+      if (file = util_open_file(p, "wbx"); file) { return p; }
       if (errno != EEXIST) { break; }
     }
     throw_system_error(errno,
                        std::generic_category(),
                        { "util_write_file: no temp file for ", path });
-  }() };
+  } };
 
   int err{ 0 };  // the first failure's errno; fclose flushes, so a full disk shows there
-  if (std::fwrite(content.data(), 1, content.size(), file.get()) != content.size()) {
-    err = errno;
-  }
 #ifndef _WIN32
-  // Before the rename: the file never appears with the wrong mode.
-  if (int const fd{ ::fileno(file.get()) }; !err && mode == util_file_mode::EXECUTABLE) {
+  // Before the bytes: a secret is never in a file others can open.
+  if (int const fd{ ::fileno(file.get()) }; mode == util_file_mode::EXECUTABLE) {
     struct stat st{};
     if (::fstat(fd, &st) != 0 ||
         ::fchmod(fd, (st.st_mode & 07777) | S_IXUSR | S_IXGRP | S_IXOTH) != 0) {
       err = errno;
     }
-  } else if (!err && mode == util_file_mode::OWNER_ONLY && ::fchmod(fd, 0600) != 0) {
+  } else if (mode == util_file_mode::OWNER_ONLY && ::fchmod(fd, 0600) != 0) {
     err = errno;
   }
 #else
   static_cast<void>(mode);
 #endif
+  if (!err &&
+      std::fwrite(content.data(), 1, content.size(), file.get()) != content.size()) {
+    err = errno;
+  }
   if (std::fclose(file.release()) != 0 && !err) { err = errno; }
 
-  std::error_code ec;
-  if (!err) { fs::rename(temp_path, path, ec); }
-  if (err || ec) {
-    std::error_code rm_ec;
-    fs::remove(temp_path, rm_ec);
-    std::error_code const code{ err ? std::error_code{ err, std::generic_category() }
-                                    : ec };
-    throw_system_error(code.value(),
-                       code.category(),
+  std::error_code ec{ err, std::generic_category() };
+  if (!ec) { fs::rename(temp.path(), path, ec); }
+  if (ec) {
+    throw_system_error(ec.value(),
+                       ec.category(),
                        { "util_write_file: cannot write ", path });
+  }
+  temp.release();
+}
+
+void util_retry_refused(function_ref<void()> write) {
+  constexpr int kTries{ 8 };
+  for (int attempt{ 1 };; ++attempt) {
+    try {
+      return write();
+    } catch (std::system_error const &e) {
+      if (e.code() != std::errc::permission_denied || attempt == kTries) { throw; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
   }
 }
 
@@ -573,15 +598,28 @@ std::string util_simplify_cache_paths(std::string_view command,
 }
 
 std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_view stem) {
+  // From the right: no field there holds a '-', while a revision may.
+  auto const take_last{ [&] {
+    auto const dash{ stem.rfind('-') };
+    if (dash == std::string_view::npos) { return std::string{}; }
+    std::string field{ stem.substr(dash + 1) };
+    stem = stem.substr(0, dash);
+    return field;
+  } };
+  std::string const hash_prefix{ take_last() };
+  std::string const blake3_tag{ take_last() };
+  std::string const arch{ take_last() };
+  std::string const platform{ take_last() };
+  // A browser's "<name> (1)" must not pass for the hash of some other package.
+  bool const hash_ok{ !hash_prefix.empty() &&
+                      hash_prefix.find_first_not_of("0123456789abcdef") ==
+                          std::string::npos };
   auto const at_pos{ stem.find('@') };
-  if (at_pos == std::string_view::npos) { return std::nullopt; }
+  if (platform.empty() || arch.empty() || blake3_tag != "blake3" || !hash_ok ||
+      at_pos == std::string_view::npos) {
+    return std::nullopt;
+  }
 
-  // From '@', find the next '-' after the revision
-  auto const after_at{ stem.substr(at_pos + 1) };
-  auto const dash_pos{ after_at.find('-') };
-  if (dash_pos == std::string_view::npos) { return std::nullopt; }
-
-  auto const identity_end{ at_pos + 1 + dash_pos };
   // A DISPLAY label sits between name and '@'; '~' never occurs in an identity.
   auto const tilde_pos{ stem.substr(0, at_pos).find('~') };
   bool const labelled{ tilde_pos != std::string_view::npos };
@@ -590,30 +628,7 @@ std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_v
   if (labelled && label.empty()) { return std::nullopt; }
   std::string const identity{ std::string{
                                   stem.substr(0, labelled ? tilde_pos : at_pos) } +
-                              std::string{ stem.substr(at_pos, identity_end - at_pos) } };
-  std::string_view remaining{ stem.substr(identity_end + 1) };
-
-  // remaining = platform-arch-blake3-hash_prefix
-  auto split_next = [&]() -> std::string {
-    auto const pos{ remaining.find('-') };
-    if (pos == std::string_view::npos) {
-      std::string result{ remaining };
-      remaining = {};
-      return result;
-    }
-    std::string result{ remaining.substr(0, pos) };
-    remaining = remaining.substr(pos + 1);
-    return result;
-  };
-
-  std::string const platform{ split_next() };
-  std::string const arch{ split_next() };
-  std::string const blake3_tag{ split_next() };
-  std::string const hash_prefix{ std::string(remaining) };
-
-  if (platform.empty() || arch.empty() || blake3_tag != "blake3" || hash_prefix.empty()) {
-    return std::nullopt;
-  }
+                              std::string{ stem.substr(at_pos) } };
 
   return parsed_archive_filename{ identity, label, platform, arch, hash_prefix };
 }
@@ -716,18 +731,26 @@ script_write util_write_script(std::filesystem::path const &path,
 }
 
 scoped_path_cleanup::scoped_path_cleanup(std::filesystem::path path)
-    : path_{ std::move(path) } {}
+    : scoped_path_cleanup{ [&] { return std::move(path); } } {}
+
+scoped_path_cleanup::scoped_path_cleanup(function_ref<std::filesystem::path()> create)
+    : path_{ termination_list_temp(create, slot_) } {}
 
 scoped_path_cleanup::~scoped_path_cleanup() { cleanup(); }
 
 void scoped_path_cleanup::reset(std::filesystem::path path) {
   cleanup();
-  path_ = std::move(path);
+  path_ = termination_list_temp([&] { return std::move(path); }, slot_);
 }
 
 void scoped_path_cleanup::cleanup() {
   if (path_.empty()) { return; }
   static_cast<void>(platform::remove_all_with_retry(path_));  // a file or a whole tree
+  release();
+}
+
+void scoped_path_cleanup::release() {
+  termination_unlist_temp(std::exchange(slot_, nullptr));
   path_.clear();
 }
 

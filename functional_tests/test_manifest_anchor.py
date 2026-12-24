@@ -308,6 +308,8 @@ class TestDeployedScripts(_AnchorTestBase):
     launcher is only ever exercised here -- everything else about it is a string match.
     """
 
+    envy_watchdog_timeout = 30  # macOS vets each new program it starts, one at a time
+
     def setUp(self):
         super().setUp()
         self.a = self.project("a", '{ tool = "A-tool" }')

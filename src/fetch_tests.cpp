@@ -1,6 +1,7 @@
 #include "fetch.h"
 
 #include "doctest.h"
+#include "fetch_error.h"
 
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,37 @@ TEST_CASE("fetch rejects unsupported schemes without retrying") {
   INFO("Actual error message: ", error);
   CHECK(!error.empty());
   CHECK_FALSE(retried);
+}
+
+TEST_CASE("a fetch_once_scope asks a source that is down once, and briefly") {
+  auto const usual{ envy::fetch_current_patience() };
+  int asked{ 0 };
+  auto const ask{ [&](envy::fetch_error_kind kind) {
+    envy::fetch_retrying(
+        [&] {
+          ++asked;
+          throw envy::fetch_error{ kind, "down" };
+        },
+        {},
+        {},
+        "http://a");
+  } };
+  {
+    envy::fetch_once_scope const once;
+    CHECK(envy::fetch_current_patience().connect < usual.connect);
+    CHECK(envy::fetch_current_patience().silence < usual.silence);
+
+    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::PROTOCOL), "down");
+    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::CONNECT), "down");
+    CHECK(asked == 2);  // an answer that no retry changes says nothing about the server
+    CHECK_THROWS_WITH(ask(envy::fetch_error_kind::CONNECT), "down");
+    CHECK(asked == 2);
+    envy::fetch_retrying([&] { ++asked; }, {}, {}, "http://b");
+    CHECK(asked == 3);
+  }
+  CHECK(envy::fetch_current_patience().connect == usual.connect);
+  envy::fetch_retrying([&] { ++asked; }, {}, {}, "http://a");
+  CHECK(asked == 4);
 }
 
 TEST_CASE("fetch batch download multiple files") {

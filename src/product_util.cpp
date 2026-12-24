@@ -1,5 +1,6 @@
 #include "product_util.h"
 
+#include "bootstrap.h"
 #include "engine.h"  // pkg_type
 #include "lua_envy.h"
 #include "pkg.h"
@@ -318,8 +319,8 @@ struct argv_builder {
   }
 };
 
-// Whether `program` names `supplier`'s own bin-dir file, which runs the product again:
-// on Windows its shim answers to 'python' and 'python.exe' alike, in any case.
+// Whether `program` names `supplier`'s own bin-dir file, which runs the product again: in
+// any case, as APFS and NTFS look names up; a Windows shim answers to 'python.exe' too.
 bool names_own_file(std::string_view program, std::string_view supplier) {
 #ifdef _WIN32
   constexpr std::string_view kExe{ ".exe" };
@@ -327,10 +328,8 @@ bool names_own_file(std::string_view program, std::string_view supplier) {
       util_iequals_ascii(program.substr(supplier.size()), kExe)) {
     program.remove_suffix(kExe.size());
   }
-  return util_iequals_ascii(program, supplier);
-#else
-  return program == supplier;
 #endif
+  return util_iequals_ascii(program, supplier);
 }
 
 }  // namespace
@@ -392,6 +391,7 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name) {
              "', the bin-dir name of another product's Windows file";
     }
   }
+  if (name.starts_with('-')) { return "starts with '-', which envy reads as an option"; }
   if (name.find('/') != std::string_view::npos) { return "names a path"; }
   if (name.ends_with('.')) { return "ends in '.', which Windows drops"; }
   if (util_iequals_ascii(name, "envy")) { return "is the launcher's name"; }
@@ -471,7 +471,23 @@ std::vector<product_placeholder> product_util_placeholders(std::string_view text
   return out;
 }
 
-pkg *product_util_closure_provider(pkg *root, std::string const &name) {
+namespace {
+
+// product_util_offers under `p`'s lock.
+bool offers(pkg const &p, std::string const &name) {
+  auto const it{ p.products.find(name) };
+  return it != p.products.end() &&
+         it->second.admits(platform::host(), p.resolved_platforms);
+}
+
+}  // namespace
+
+bool product_util_offers(pkg *p, std::string const &name) {
+  std::lock_guard const deps_lock(p->deps_mutex);
+  return offers(*p, name);
+}
+
+pkg *product_util_closure_provider(pkg *root, std::string const &name, bool any_platform) {
   std::vector<pkg *> work{ root };
   std::unordered_set<pkg const *> visited{ root };
 
@@ -480,7 +496,7 @@ pkg *product_util_closure_provider(pkg *root, std::string const &name) {
     work.pop_back();
 
     std::lock_guard const deps_lock(p->deps_mutex);
-    if (p->products.contains(name)) { return p; }
+    if (any_platform ? p->products.contains(name) : offers(*p, name)) { return p; }
     for (auto const &[_, dep_info] : p->dependencies) {
       if (visited.insert(dep_info.p).second) { work.push_back(dep_info.p); }
     }
@@ -503,7 +519,8 @@ pkg *product_util_owner(pkg *consumer, std::string const &name) {
   }() };
   if (!pinned) { return product_util_closure_provider(consumer, name); }
   if (via_fallback) { return product_util_closure_provider(pinned, name); }
-  if (entry_declared(pinned, name)) { return pinned; }
+  if (product_util_offers(pinned, name)) { return pinned; }
+  if (entry_declared(pinned, name)) { return nullptr; }
   throw_runtime_error(  // as entry_of words it: the pin names the provider
       { "Product '", name, "' not found in provider '", pinned->cfg->identity, "'" });
 }
@@ -514,13 +531,15 @@ std::vector<std::string> product_util_parse_argv(
   if (obj.get_type() != sol::type::table) { fail("must be a list of strings"); }
   sol::table const t{ obj.as<sol::table>() };
   std::size_t entries{ 0 };
+  std::size_t last{ 0 };  // not `#t`, which stops at whichever hole it likes
   for (auto const &kv : t) {
     if (!kv.first.is<std::size_t>() || !kv.second.is<std::string>()) {
       fail("must be a list of strings");
     }
     ++entries;
+    last = std::max(last, kv.first.as<std::size_t>());
   }
-  if (entries != t.size()) { fail("must not have holes"); }
+  if (entries != last) { fail("must not have holes"); }
 
   std::vector<std::string> out;
   out.reserve(entries);
@@ -692,7 +711,9 @@ void product_util_check_payload(pkg *p,
     std::vector<std::pair<std::string, product_value>> out;
     std::lock_guard const deps_lock(p->deps_mutex);
     for (auto const &[name, entry] : p->products) {
-      if (entry.on_host(p->resolved_platforms)) { out.emplace_back(name, entry.value); }
+      if (entry.admits(platform::host(), p->resolved_platforms)) {
+        out.emplace_back(name, entry.value);
+      }
     }
     util_sort(out, [](auto const &a, auto const &b) { return a.first < b.first; });
     return out;
@@ -755,35 +776,21 @@ std::optional<std::string> product_util_find_program(
     std::initializer_list<std::string_view> owners,
     std::filesystem::path const &root,
     std::string const &path_list,
-    std::filesystem::path const &base,
-    std::filesystem::path const *bin_dir) {
+    std::filesystem::path const &base) {
   if (std::filesystem::path const named{ util_path_from_utf8(program) };
       named.has_parent_path()) {
     return named.is_absolute() ? program : util_path_to_utf8(root / named);
   }
-#ifdef _WIN32
-  constexpr char kSep{ ';' };
-#else
-  constexpr char kSep{ ':' };
-#endif
-  // shell_find_executable reads native strings; empty entries (the cwd) stay skipped.
-  std::string anchored;
-  for (std::size_t at{ 0 }; at <= path_list.size();) {
-    std::size_t const end{ std::min(path_list.find(kSep, at), path_list.size()) };
-    std::string_view const entry{ std::string_view{ path_list }.substr(at, end - at) };
-    if (!entry.empty()) {
-      auto const dir{ util_path_from_utf8(entry) };
-      anchored += (dir.is_absolute() ? dir : base / dir).string();
-    }
-    anchored += kSep;
-    at = end + 1;
-  }
-  bool const own{ bin_dir && std::ranges::any_of(owners, [&](std::string_view o) {
-                    return names_own_file(program, o);
-                  }) };
-  auto const found{ shell_find_executable(util_path_from_utf8(program).string(),
-                                          anchored,
-                                          own ? bin_dir : nullptr) };
+  bool const own{ std::ranges::any_of(owners, [&](std::string_view o) {
+    return names_own_file(program, o);
+  }) };
+  // Any project's: two that each skipped only their own would run each other forever.
+  auto const skip{ [own](std::filesystem::path const &found) {
+    return own && bootstrap_is_envy_managed(found);
+  } };
+  auto const found{
+    shell_find_executable(util_path_from_utf8(program).string(), path_list, base, skip)
+  };
   return found ? std::optional{ util_path_to_utf8(*found) } : std::nullopt;
 }
 

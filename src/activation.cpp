@@ -124,11 +124,13 @@ std::vector<keyed_layer> resolve_layers(cmd_startup const &startup,
                                         std::filesystem::path const &root) {
   engine eng{ *startup.c, startup.m.get() };
   eng.set_quiet_idle_outcomes(true);  // a local bundle read in place is no news per prompt
-  eng.resolve_graph([&] {
-    auto all{ providers };
-    all.insert(all.end(), roots.begin(), roots.end());
-    return all;
-  }());
+  eng.resolve_graph(
+      [&] {
+        auto all{ providers };
+        all.insert(all.end(), roots.begin(), roots.end());
+        return all;
+      }(),
+      true);  // an entry that doesn't load costs only itself its ENV
 
   return engine_layers(eng, roots, root, {});
 }

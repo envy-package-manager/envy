@@ -10,7 +10,9 @@
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
 #include "manifest.h"
+#include "phase_check.h"
 #include "pkg.h"
+#include "pkg_env.h"
 #include "product_util.h"
 #include "sha256.h"
 #include "sol_util.h"
@@ -208,37 +210,6 @@ std::map<std::string, pkg::setup_pair_decl> parse_setup_table(
     return o.is<sol::protected_function>() || o.is<std::string>();
   } };
 
-  auto const parse_string_array{
-    [&identity](sol::object const &obj, std::string const &name, char const *field) {
-      std::vector<std::string> values;
-      if (!obj.valid() || obj.get_type() == sol::type::lua_nil) { return values; }
-      if (obj.get_type() != sol::type::table) {
-        throw_runtime_error({ "SETUP entry '",
-                              name,
-                              "' ",
-                              field,
-                              " must be a table in spec '",
-                              identity,
-                              "'" });
-      }
-      sol::table t{ obj.as<sol::table>() };
-      for (size_t i{ 1 }; i <= t.size(); ++i) {
-        sol::object elem{ t[i] };
-        if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-          throw_runtime_error({ "SETUP entry '",
-                                name,
-                                "' ",
-                                field,
-                                " entries must be non-empty strings in spec '",
-                                identity,
-                                "'" });
-        }
-        values.push_back(elem.as<std::string>());
-      }
-      return values;
-    }
-  };
-
   sol::table setup_table{ setup_obj.as<sol::table>() };
   for (auto const &[key, value] : setup_table) {
     sol::object const key_obj(key);
@@ -299,11 +270,12 @@ std::map<std::string, pkg::setup_pair_decl> parse_setup_table(
                             "'" });
     }
 
+    std::string const what{ "SETUP entry '" + name + "' in spec '" + identity + "'" };
     pairs.emplace(
         name,
         pkg::setup_pair_decl{
-            .platforms = parse_string_array(pair["PLATFORMS"], name, "PLATFORMS"),
-            .depends = parse_string_array(pair["DEPENDS"], name, "DEPENDS") });
+            .platforms = sol_util_platforms(pair["PLATFORMS"], what + ": PLATFORMS"),
+            .depends = sol_util_get_string_list(pair, "DEPENDS", what) });
   }
 
   for (auto const &[name, decl] : pairs) {  // DEPENDS targets must exist
@@ -561,7 +533,7 @@ spec_fetch_result fetch_custom_function(pkg_cfg const &cfg, pkg *p, engine &eng)
   auto cache_result{ p->cache_ptr->ensure_spec(
       cfg.identity,
       custom_fetch_source_key(cfg),
-      tui_actions::lock_wait_spinner(p->tui_section, cfg.identity, cfg.identity)) };
+      pkg_lock_wait(p, {}, p->tui_section, cfg.identity)) };
 
   if (cache_result.lock) {
     tui::debug("spec: custom fetch function");
@@ -641,6 +613,8 @@ spec_fetch_result fetch_custom_function(pkg_cfg const &cfg, pkg *p, engine &eng)
   return { std::move(spec_path), nullptr };
 }
 
+constexpr std::string_view kProductKeys[]{ "command", "platforms", "script", "value" };
+
 std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg const &cfg,
                                                                     sol::state &lua,
                                                                     pkg *p) {
@@ -696,6 +670,8 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
       product = val_obj.as<std::string>();
     } else if (val_obj.is<sol::table>()) {
       sol::table t{ val_obj.as<sol::table>() };
+      std::string const what{ "PRODUCTS entry '" + key_str + "' in spec '" + id + "'" };
+      sol_util_reject_unknown_keys(t, kProductKeys, what);
       sol::object val_field{ t["value"] };
       sol::object const command_field{ t["command"] };
       if (command_field.get_type() != sol::type::lua_nil) {
@@ -728,40 +704,8 @@ std::unordered_map<std::string, product_entry> parse_products_table(pkg_cfg cons
       } else {
         product = val_field.as<std::string>();
       }
-      sol::object script_field{ t["script"] };
-      if (script_field.valid() && script_field.is<bool>()) {
-        script = script_field.as<bool>();
-      }
-      sol::object platforms_field{ t["platforms"] };
-      if (platforms_field.valid() && platforms_field.get_type() != sol::type::lua_nil) {
-        if (platforms_field.get_type() != sol::type::table) {
-          throw_runtime_error({ "PRODUCTS entry '",
-                                key_str,
-                                "' platforms must be a table in spec '",
-                                id,
-                                "'" });
-        }
-        sol::table plat_table{ platforms_field.as<sol::table>() };
-        for (size_t i{ 1 }; i <= plat_table.size(); ++i) {
-          sol::object elem{ plat_table[i] };
-          if (!elem.is<std::string>()) {
-            throw_runtime_error({ "PRODUCTS entry '",
-                                  key_str,
-                                  "' platforms entries must be strings in spec '",
-                                  id,
-                                  "'" });
-          }
-          std::string plat_str{ elem.as<std::string>() };
-          if (plat_str.empty()) {
-            throw_runtime_error({ "PRODUCTS entry '",
-                                  key_str,
-                                  "' platforms entry cannot be empty in spec '",
-                                  id,
-                                  "'" });
-          }
-          entry_platforms.push_back(std::move(plat_str));
-        }
-      }
+      script = sol_util_get_optional<bool>(t, "script", what).value_or(true);
+      entry_platforms = sol_util_platforms(t["platforms"], what + ": platforms");
     } else {
       throw_runtime_error({ "PRODUCTS value must be string or table in spec '", id, "'" });
     }
@@ -855,19 +799,12 @@ pkg_cfg *spec_from_bundle(sol::table const &table,
                           pkg_cfg *bundle_cfg,
                           pkg_decl_origin const &origin,
                           char const *context) {
-  std::string serialized_options{ [&]() -> std::string {
-    sol::object const opts{ table["options"] };
-    if (opts.is<sol::table>()) { return pkg_cfg::serialize_option_table(opts); }
-    if (opts.valid() && opts.get_type() != sol::type::lua_nil) {
-      throw_runtime_error({ context, " 'options' field must be table" });
-    }
-    return "{}";
-  }() };
-
+  std::string serialized_options{ pkg_cfg_parse_options(table, context) };
   auto const needed_by_str{
     sol_util_get_optional<std::string>(table, "needed_by", context)
   };
   auto const &src{ std::get<pkg_cfg::bundle_source>(bundle_cfg->source) };
+  bundle_check_spec_identity(identity, src.bundle_identity);
 
   pkg_cfg *cfg{ pkg_cfg::pool()->emplace(
       identity,
@@ -918,61 +855,10 @@ std::optional<pkg_cfg::bundle_source> try_parse_pure_bundle_dep(
           "'" });
   }
 
-  // Parse source: string (URL/path) or table { fetch = function, dependencies = {} }
-  if (source_obj.is<sol::table>()) {  // Table: custom fetch with optional dependencies
-    if (pkg_cfg_parse_submodules(table, "Bundle dependency")) {
-      throw_runtime_error({ "Bundle dependency: submodules requires a git source" });
-    }
-    sol::table source_table{ source_obj.as<sol::table>() };
-    sol::object fetch_obj{ source_table["fetch"] };
-    if (!fetch_obj.valid() || !fetch_obj.is<sol::function>()) {
-      throw_runtime_error({ "Bundle source table requires 'fetch' function" });
-    }
-
-    pkg_cfg::custom_fetch_source custom;
-
-    sol::object deps_obj{ source_table["dependencies"] };
-    if (deps_obj.valid() && deps_obj.get_type() != sol::type::lua_nil) {
-      if (!deps_obj.is<sol::table>()) {
-        throw_runtime_error({ "Bundle source.dependencies must be array (table)" });
-      }
-      sol::table deps_table{ deps_obj.as<sol::table>() };
-      for (size_t i{ 1 }, n{ deps_table.size() }; i <= n; ++i) {
-        custom.dependencies.push_back(
-            pkg_cfg::parse_fetch_dependency(deps_table[i], origin));
-      }
-    }
-
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = std::move(custom) };
-  }
-
-  if (!source_obj.is<std::string>()) {
-    throw_runtime_error(
-        { "Pure bundle dependency 'source' field must be string or table" });
-  }
-  std::string const source_uri{ source_obj.as<std::string>() };
-  auto const info{ uri_classify(source_uri) };
-
-  if (auto git{ pkg_cfg_parse_git_source(table, info, "Bundle dependency") }) {
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = std::move(*git) };
-  }
-
-  if (info.scheme == uri_scheme::LOCAL_FILE_RELATIVE ||
-      info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
-    return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                   .fetch_source = bundle_local_source(info, origin) };
-  }
-
-  // Remote source
-  auto sha256_opt{
-    sol_util_get_optional<std::string>(table, "sha256", "Bundle dependency")
-  };
-  return pkg_cfg::bundle_source{ .bundle_identity = std::move(bundle_identity),
-                                 .fetch_source = pkg_cfg::remote_source{
-                                     .url = info.canonical,
-                                     .sha256 = sha256_opt.value_or("") } };
+  return bundle::parse_source(std::move(bundle_identity),
+                              table,
+                              origin,
+                              "Bundle dependency");
 }
 
 // Parse a dependency entry that has a bundle field (spec-from-bundle)
@@ -1046,6 +932,25 @@ pkg_cfg *parse_weak_bundle_fallback(sol::table const &table,
                           "weak fallback");
 }
 
+// A published spec naming a project's own local.* spec works in that project alone. Every
+// form an entry can name one in: itself, its weak fallback, what its source's fetch needs.
+void reject_local_dependency(pkg_cfg const &declarer, pkg_cfg const &dep) {
+  if (declarer.identity.starts_with("local.")) { return; }
+  if (dep.identity.starts_with("local.") && !dep.is_bundle()) {
+    throw_runtime_error({ "non-local spec '",
+                          declarer.identity,
+                          "' cannot depend on local spec '",
+                          dep.identity,
+                          "'" });
+  }
+  if (dep.weak) { reject_local_dependency(declarer, *dep.weak); }
+  for (auto const *source_dep : dep.source_dependencies) {
+    // `bundle = true`: whoever declared our own bundle answers for what fetches it.
+    if (declarer.is_from_bundle() && source_dep == own_bundle_cfg(declarer)) { continue; }
+    reject_local_dependency(declarer, *source_dep);
+  }
+}
+
 std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
                                                 std::filesystem::path const &spec_path,
                                                 pkg_cfg const &cfg) {
@@ -1069,24 +974,18 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
   sol::object deps_obj{ lua["DEPENDENCIES"] };
   if (!deps_obj.valid() || deps_obj.get_type() != sol::type::table) { return parsed_deps; }
 
-  sol::table deps_table{ deps_obj.as<sol::table>() };
-  for (size_t i{ 1 }; i <= deps_table.size(); ++i) {
+  auto const entries{ sol_util_list(deps_obj.as<sol::table>(),
+                                    "spec '" + cfg.identity + "': DEPENDENCIES") };
+  for (size_t i{ 1 }; i <= entries.size(); ++i) {
     // One wrapper for the whole loop: every throw below names its own problem, and
     // this is the only place that knows which entry of which spec raised it.
     try {
-      sol::object entry{ deps_table[i] };
+      sol::object const &entry{ entries[i - 1] };
 
       if (!entry.is<sol::table>()) {
         // Non-table entries use standard parsing
         pkg_cfg *dep_cfg{ pkg_cfg::parse(entry, origin, pkg_entry_shape::DEPENDENCY) };
-        if (!cfg.identity.starts_with("local.") &&
-            dep_cfg->identity.starts_with("local.")) {
-          throw_runtime_error({ "non-local spec '",
-                                cfg.identity,
-                                "' cannot depend on local spec '",
-                                dep_cfg->identity,
-                                "'" });
-        }
+        reject_local_dependency(cfg, *dep_cfg);
         parsed_deps.push_back(dep_cfg);
         continue;
       }
@@ -1095,33 +994,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
 
       // Optional 'setup' selection: spec authors may demand host-state pairs from
       // their dependencies. Merged (union) with all other referrers' selections.
-      auto const dep_setup{ [&]() -> std::optional<std::vector<std::string>> {
-        sol::object setup_obj{ table["setup"] };
-        if (!setup_obj.valid() || setup_obj.get_type() == sol::type::lua_nil) {
-          return std::nullopt;
-        }
-        if (setup_obj.get_type() != sol::type::table) {
-          throw_runtime_error(
-              { "Dependency 'setup' field must be a table of pair "
-                "names (spec '",
-                cfg.identity,
-                "')" });
-        }
-        std::vector<std::string> names;
-        sol::table t{ setup_obj.as<sol::table>() };
-        for (size_t j{ 1 }; j <= t.size(); ++j) {
-          sol::object elem{ t[j] };
-          if (!elem.is<std::string>() || elem.as<std::string>().empty()) {
-            throw_runtime_error(
-                { "Dependency 'setup' entries must be non-empty "
-                  "strings (spec '",
-                  cfg.identity,
-                  "')" });
-          }
-          names.push_back(elem.as<std::string>());
-        }
-        return names;
-      }() };
+      auto const dep_setup{ pkg_cfg_parse_setup(table, "Dependency") };
 
       // Check for pure bundle dependency: {bundle = "id", source = "..."}
       if (auto pure_bundle{ try_parse_pure_bundle_dep(table, origin) }) {
@@ -1151,8 +1024,15 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
         pkg_cfg *bundle_cfg{
           bundle::ensure_pkg_cfg(*pure_bundle, spec_path, &cfg, bundle_pkgs)
         };
-        bundle_cfg->needed_by = needed_by;
-        parsed_deps.push_back(bundle_cfg);
+        reject_local_dependency(cfg, *bundle_cfg);
+        if (std::ranges::find(parsed_deps, bundle_cfg) == parsed_deps.end()) {
+          bundle_cfg->needed_by = needed_by;
+          parsed_deps.push_back(bundle_cfg);
+        } else {  // declared again: one package, wanted by whichever entry is earliest
+          bundle_cfg->needed_by =
+              std::min(bundle_cfg->needed_by.value_or(pkg_phase::pkg_build),
+                       needed_by.value_or(pkg_phase::pkg_build));
+        }
         continue;
       }
 
@@ -1175,15 +1055,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
                                                      declared_bundles,
                                                      cfg,
                                                      bundle_pkgs) };
-
-        if (!cfg.identity.starts_with("local.") &&
-            dep_cfg->identity.starts_with("local.")) {
-          throw_runtime_error({ "non-local spec '",
-                                cfg.identity,
-                                "' cannot depend on local spec '",
-                                dep_cfg->identity,
-                                "'" });
-        }
+        reject_local_dependency(cfg, *dep_cfg);
         apply_dep_setup(dep_cfg);
         parsed_deps.push_back(dep_cfg);
         continue;
@@ -1197,13 +1069,7 @@ std::vector<pkg_cfg *> parse_dependencies_table(sol::state &lua,
           [&](sol::table const &weak) {
             return parse_weak_bundle_fallback(weak, origin, cfg);
           }) };
-      if (!cfg.identity.starts_with("local.") && dep_cfg->identity.starts_with("local.")) {
-        throw_runtime_error({ "non-local spec '",
-                              cfg.identity,
-                              "' cannot depend on local spec '",
-                              dep_cfg->identity,
-                              "'" });
-      }
+      reject_local_dependency(cfg, *dep_cfg);
       apply_dep_setup(dep_cfg);
       parsed_deps.push_back(dep_cfg);
     } catch (std::exception const &e) {
@@ -1350,6 +1216,7 @@ void wire_dependency_graph(pkg *p, engine &eng) {
           .resolved = nullptr,
           .is_product = is_product_dep,
           .constraint_identity = is_product_dep ? dep_cfg->identity : "",
+          .options = dep_cfg->serialized_options,
           .setup = dep_cfg->setup.value_or(std::vector<std::string>{}) });
       continue;
     }
@@ -1404,7 +1271,7 @@ void materialize_bundle(pkg_cfg const &cfg, pkg *p, engine &eng) {
   auto cache_result{ p->cache_ptr->ensure_spec(
       bundle_id,
       bundle_source_key(*bundle_src, &cfg),
-      tui_actions::lock_wait_spinner(p->tui_section, bundle_id, bundle_id)) };
+      pkg_lock_wait(p, {}, p->tui_section, bundle_id)) };
   p->was_cache_hit = cache_result.lock == nullptr;
 
   if (cache_result.lock) {
@@ -1634,31 +1501,25 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
     }
   }
 
+  try {  // Store options in Lua registry
+    lua->registry()[ENVY_OPTIONS_RIDX] =
+        sol_util_deserialize_options(*lua, cfg.serialized_options);
+  } catch (std::runtime_error const &e) {
+    throw_runtime_error({ e.what(), " for ", cfg.identity });
+  }
+
+  run_options(p, *lua);  // before PRODUCTS, whose function may use a required option
+
   {  // deps_mutex-guarded: engine::register_products reads this from the barrier side
     auto parsed{ parse_products_table(cfg, *lua, p) };
     std::lock_guard const deps_lock(p->deps_mutex);
     p->products = std::move(parsed);
   }
 
-  // Extract spec PLATFORMS and intersect with manifest-level platforms
-  {
-    std::vector<std::string> spec_platforms;
-    sol::object platforms_obj{ (*lua)["PLATFORMS"] };
-    if (platforms_obj.valid() && platforms_obj.get_type() != sol::type::lua_nil) {
-      if (platforms_obj.get_type() != sol::type::table) {
-        throw_runtime_error({ "PLATFORMS must be a table in spec '", cfg.identity, "'" });
-      }
-      sol::table plat_table{ platforms_obj.as<sol::table>() };
-      for (size_t i{ 1 }; i <= plat_table.size(); ++i) {
-        sol::object elem{ plat_table[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error(
-              { "PLATFORMS entries must be strings in spec '", cfg.identity, "'" });
-        }
-        spec_platforms.push_back(elem.as<std::string>());
-      }
-    }
-    auto intersected{ util_platform_intersect(cfg.platforms, spec_platforms) };
+  {  // Intersect the spec's PLATFORMS with the manifest entry's
+    auto const own{ sol_util_platforms((*lua)["PLATFORMS"],
+                                       "spec '" + cfg.identity + "': PLATFORMS") };
+    auto intersected{ util_platform_intersect(cfg.platforms, own) };
     std::lock_guard const deps_lock(p->deps_mutex);  // guards resolved_platforms
     p->resolved_platforms = std::move(intersected);
   }
@@ -1667,18 +1528,14 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
 
   for (auto *dep_cfg : p->owned_dependency_cfgs) { dep_cfg->parent = p->cfg; }
 
-  try {  // Store options in Lua registry
-    lua->registry()[ENVY_OPTIONS_RIDX] =
-        sol_util_deserialize_options(*lua, cfg.serialized_options);
-  } catch (std::runtime_error const &e) {
-    throw_runtime_error({ e.what(), " for ", cfg.identity });
-  }
-
-  run_options(p, *lua);
-
   p->display = resolve_display(p, *lua);
   tui::section_set_display(p->tui_section, p->display);
   p->has_env = resolve_env(*lua, cfg.identity);
+  p->runs_scripts = (*lua)["FETCH"].get_type() == sol::type::function ||
+                    std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
+                      auto const type{ (*lua)[verb.first].get_type() };
+                      return type == sol::type::string || type == sol::type::function;
+                    });
 
   // Spec semantics, so after the entry is finalized; after load-time callbacks
   // (OPTIONS, DISPLAY, USER_MANAGED...) too, since they can assign globals as well.

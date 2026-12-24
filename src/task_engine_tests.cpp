@@ -312,20 +312,19 @@ TEST_CASE("task_engine: fail_all wakes paused workers and blocked waiters") {
   CHECK(te.failed("stuck"));
 }
 
-TEST_CASE("task_engine: extend_all_to_done finishes paused tasks") {
+TEST_CASE("task_engine: wait_idle leaves parked tasks where they are") {
   step_log log;
   task_engine te;
-  for (auto const *key : { "a", "b" }) {
+  for (auto const *key : { "a", "parked", "unstarted" }) {
     REQUIRE(te.ensure_task(simple_task(key, 3, log)));
-    te.start_task(key, 1);
   }
-  te.wait_at("a", 1);
-  te.wait_at("b", 1);
+  te.start_task("parked", 1);
+  te.start_task("a", 3);
 
-  te.extend_all_to_done();
-  te.join_all();
+  te.wait_idle();
   CHECK(te.completed("a") == 3);
-  CHECK(te.completed("b") == 3);
+  CHECK(te.completed("parked") == 1);
+  CHECK(te.completed("unstarted") == 0);
 }
 
 TEST_CASE("task_engine: global condition rendezvous") {
@@ -951,36 +950,28 @@ TEST_CASE("task_engine: race - early completion releases high-watermark waiters"
   }
 }
 
-TEST_CASE("task_engine: race - extend_all_to_done racing task creation") {
-  constexpr int kTasks{ 64 };
+TEST_CASE("task_engine: race - wait_idle sees out what running tasks start") {
+  constexpr int kChain{ 64 };
+  auto const key_of{ [](int i) { return "t" + std::to_string(i); } };
 
   task_engine te;
-  std::atomic_bool creating{ true };
+  for (int i{ 0 }; i < kChain; ++i) {
+    task_engine::task_config cfg;
+    cfg.key = key_of(i);
+    cfg.step_count = 3;
+    cfg.step = [&, i](int step) {
+      if (step == 1 && i + 1 < kChain) { te.start_task(key_of(i + 1), 2); }
+      if (i == kChain / 2) { throw std::runtime_error("boom"); }
+      return false;
+    };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  }
+  te.start_task(key_of(0), 2);
 
-  std::thread creator([&] {
-    for (int i{ 0 }; i < kTasks; ++i) {
-      task_engine::task_config cfg;
-      cfg.key = "t" + std::to_string(i);
-      cfg.step_count = 3;
-      cfg.step = [](int) { return false; };
-      te.ensure_task(std::move(cfg));
-      te.start_task("t" + std::to_string(i), 1);  // partial target
-    }
-    creating = false;
-  });
-  std::thread extender([&] {
-    while (creating) {
-      te.extend_all_to_done();
-      std::this_thread::yield();
-    }
-  });
-
-  creator.join();
-  extender.join();
-  te.extend_all_to_done();  // cover tasks created after the extender's last pass
-  te.join_all();
-
-  for (int i{ 0 }; i < kTasks; ++i) { CHECK(te.completed("t" + std::to_string(i)) == 3); }
+  te.wait_idle();
+  for (int i{ 0 }; i < kChain / 2; ++i) { CHECK(te.completed(key_of(i)) == 2); }
+  CHECK(te.failed(key_of(kChain / 2)));
+  CHECK(te.completed(key_of(kChain / 2 + 1)) == 0);
 }
 
 TEST_CASE("task_engine: on_failed fires exactly once per failure mode") {
@@ -1023,6 +1014,100 @@ TEST_CASE("task_engine: on_failed fires exactly once per failure mode") {
   run_mode("edge-wait");
 }
 
+TEST_CASE("task_engine: a failure keeps its text and its origin down a chain") {
+  // c waits on b inside a step, b on a's edge: both store a's words, reworded once, and
+  // say whose they are.
+  task_engine te;
+  auto const add{ [&te](std::string const &key, auto step, char const *edge) {
+    task_engine::task_config cfg;
+    cfg.key = key;
+    cfg.step_count = 1;
+    cfg.step = step;
+    if (edge) {
+      cfg.edges = [edge](int) { return std::vector<task_engine::edge>{ { edge, 1 } }; };
+    }
+    cfg.describe_error = [key](std::string const &e) { return key + ": " + e; };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  } };
+  add("a", [](int) -> bool { throw std::runtime_error("boom"); }, nullptr);
+  add("b", [](int) { return false; }, "a");
+  add("c", [&te](int) { return te.wait_at("b", 1), false; }, nullptr);
+  for (char const *key : { "a", "b", "c" }) { te.start_task(key, 1); }
+  te.join_all();
+
+  for (char const *key : { "a", "b", "c" }) {
+    auto const f{ te.failure_of(key) };
+    CHECK(f.error == "a: boom");
+    CHECK(f.origin == (f.key == "a" ? "" : "a"));
+  }
+}
+
+TEST_CASE("task_engine: a failure rewrapped by the step that waited is still inherited") {
+  task_engine te;
+  auto const add{ [&te](std::string const &key, auto step) {
+    task_engine::task_config cfg;
+    cfg.key = key;
+    cfg.step_count = 1;
+    cfg.step = step;
+    cfg.describe_error = [key](std::string const &e) { return key + ": " + e; };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  } };
+  auto const waits_then_throws{ [&te](std::string const &before, bool say_why) {
+    return [&te, before, say_why](int) -> bool {
+      try {
+        te.wait_at("a", 1);
+      } catch (std::exception const &e) {
+        throw std::runtime_error(before + (say_why ? e.what() : ""));
+      }
+      return false;
+    };
+  } };
+  add("a", [](int) -> bool { throw std::runtime_error("boom"); });
+  add("rewrapped", waits_then_throws("Lua error: ", true));
+  add("own", waits_then_throws("no compiler", false));
+  for (char const *key : { "a", "rewrapped", "own" }) { te.start_task(key, 1); }
+  te.join_all();
+
+  CHECK(te.failure_of("rewrapped").error == "a: boom");
+  CHECK(te.failure_of("rewrapped").origin == "a");
+  CHECK(te.failure_of("own").error == "own: no compiler");
+  CHECK(te.failure_of("own").origin.empty());
+}
+
+TEST_CASE("task_engine: waiting on a cancelled task cancels, naming no cause") {
+  std::atomic_bool blocked{ false };
+  std::atomic_bool release{ false };
+  task_engine::observer obs;
+  obs.blocked = [&](std::string const &, int, std::string const &, int) {
+    blocked = true;
+  };
+  task_engine te{ std::move(obs) };
+  task_engine::task_config busy;
+  busy.key = "busy";
+  busy.step_count = 1;
+  busy.step = [&](int) {
+    while (!release) { std::this_thread::yield(); }
+    return false;
+  };
+  REQUIRE(te.ensure_task(std::move(busy)));
+  task_engine::task_config waiter;
+  waiter.key = "waiter";
+  waiter.step_count = 1;
+  waiter.edges = [](int) { return std::vector<task_engine::edge>{ { "busy", 1 } }; };
+  waiter.describe_error = [](std::string const &e) { return "described: " + e; };
+  REQUIRE(te.ensure_task(std::move(waiter)));
+  te.start_task("busy", 1);
+  te.start_task("waiter", 1);
+  while (!blocked) { std::this_thread::yield(); }
+  te.fail_all();
+  release = true;
+  te.join_all();
+
+  CHECK(te.failed("waiter"));
+  CHECK(te.failure_of("waiter").error.empty());
+  CHECK(te.failure_of("waiter").origin.empty());
+}
+
 TEST_CASE("task_engine: before_spawn throw fails the task instead of stranding it") {
   task_engine te;
   task_engine::task_config cfg;
@@ -1041,7 +1126,7 @@ TEST_CASE("task_engine: before_spawn throw fails the task instead of stranding i
   te.join_all();
   auto const failures{ te.collect_failures() };
   REQUIRE(failures.size() == 1);
-  CHECK(failures.front().second == "spawn boom");
+  CHECK(failures.front().error == "spawn boom");
 }
 
 TEST_CASE("task_engine: edges callback throw fails the task") {
@@ -1167,35 +1252,6 @@ TEST_CASE("task_engine: stress - mid-graph failure fails all dependents") {
   }
 }
 
-TEST_CASE("task_engine: extend_all_to_done latches for later tasks") {
-  step_log log;
-  task_engine te;
-  te.extend_all_to_done();  // latches: every task from here on runs to done
-
-  REQUIRE(te.ensure_task(simple_task("late", 3, log)));
-  te.start_task("late", 1);  // partial target: without the latch it parks at 1 forever
-
-  CHECK(spin_until([&te] { return te.completed("late") == 3; }));
-  te.extend_all_to_done();  // unwedges the parked worker if the latch regressed
-  te.join_all();
-  CHECK(te.completed("late") == 3);
-}
-
-TEST_CASE("task_engine: the run-to-done latch ends with join_all") {
-  step_log log;
-  task_engine te;
-  REQUIRE(te.ensure_task(simple_task("a", 2, log)));
-  te.start_task("a", 2);
-  te.extend_all_to_done();
-  te.join_all();  // teardown over: a later wave targets what its caller asked for
-
-  REQUIRE(te.ensure_task(simple_task("b", 3, log)));
-  te.start_task("b", 1);
-  te.wait_at("b", 1);
-  CHECK(te.completed("b") == 1);
-  CHECK(te.target("b") == 1);
-}
-
 TEST_CASE("task_engine: fail_all fires on_failed for a parked worker") {
   step_log log;
   std::atomic_int hook_calls{ 0 };
@@ -1307,11 +1363,14 @@ TEST_CASE("task_engine: worker spawn failure settles the task instead of spinnin
   cfg.key = "t";
   cfg.step_count = 1;
   cfg.step = [](int) { return false; };
+  int hook_calls{ 0 };
+  cfg.on_failed = [&hook_calls] { ++hook_calls; };
   REQUIRE(te->ensure_task(std::move(cfg)));
 
   te->spawn_failure_hook = [] { throw std::runtime_error("spawn boom"); };
   CHECK_THROWS_WITH(te->start_task("t", 1), "spawn boom");
   CHECK(te->failed("t"));  // waiters must see an error, not a task that can never run
+  CHECK(hook_calls == 1);  // no worker will ever settle the owner's state for it
 
   std::atomic_bool joined{ false };
   std::thread joiner{ [te, &joined] {
@@ -1327,7 +1386,7 @@ TEST_CASE("task_engine: worker spawn failure settles the task instead of spinnin
   joiner.join();
   auto const failures{ te->collect_failures() };
   REQUIRE(failures.size() == 1);
-  CHECK(failures.front().second == "spawn boom");
+  CHECK(failures.front().error == "spawn boom");
   delete te;
 }
 
@@ -1364,7 +1423,7 @@ TEST_CASE("task_engine: watchdog sees a wait nested inside a step") {
   te->join_all();
   auto const failures{ te->collect_failures() };
   REQUIRE(failures.size() == 2);
-  for (auto const &[key, msg] : failures) {
+  for (auto const &[key, msg, origin] : failures) {
     CHECK(msg.find("a step 0 waits for b@1") != std::string::npos);
     CHECK(msg.find("b step 0 waits for a@1") != std::string::npos);
   }

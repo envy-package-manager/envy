@@ -1,5 +1,6 @@
 #include "cmd_vendor.h"
 
+#include "cmd_install.h"
 #include "engine.h"
 #include "manifest.h"
 #include "pkg.h"
@@ -71,14 +72,10 @@ void cmd_vendor::execute() {
   // declarations of one key, and two queries can resolve to one package. The engine
   // treats those as one package, so the report must not name it twice.
   auto const targets{ [&] {
-    auto const candidates{
-      cfg_.all ? std::vector<pkg_cfg const *>{ m->packages.begin(), m->packages.end() }
-               : engine_resolve_targets(m->packages, cfg_.queries, "vendor")
-    };
-
     std::vector<pkg_cfg const *> chosen;
     std::unordered_set<pkg_key> seen;
-    for (auto const *cfg : candidates) {
+    for (auto const *cfg :  // no queries, so all of them, iff --all
+         engine_resolve_targets(m->packages, cfg_.queries, "vendor")) {
       pkg_key key{ *cfg };
       if (!plan.find(key)) {
         // --all is "every package that vendors", so one that does not is simply not a
@@ -112,6 +109,8 @@ void cmd_vendor::execute() {
   plan.command_reports = true;
   plan.threads = static_cast<unsigned>(cfg_.threads);
 
+  // Vendoring wipes and copies the trees an install of this manifest does.
+  install_lock_scope const lock{ "vendor", *c, *m, true };
   engine eng{ *c, m.get() };
   eng.set_vendor_plan(std::move(plan));
   eng.run_full(targets);  // Throws on any failure

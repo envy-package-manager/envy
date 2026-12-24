@@ -72,6 +72,7 @@ class S3Stub:
         self.objects: dict[str, bytes] = {}
         # (status, <Code>, <Message>) to answer every PutObject/GetObject with, or None.
         self.put_error: tuple[int, str, str] | None = None
+        self.put_error_key = ""  # only keys ending so draw put_error
         self.get_error: tuple[int, str, str] | None = None
         self.get_failures = 0  # GETs answered get_failure_status before serving any
         self.get_failure_status = 500
@@ -198,7 +199,7 @@ class S3Stub:
                 bucket, obj, signed = self._record()
                 if self._refuse_unsigned(signed):
                     return
-                if parent.put_error is not None:
+                if parent.put_error is not None and obj.endswith(parent.put_error_key):
                     parent._send_error(self, *parent.put_error)
                     return
                 # Fail loudly if the stub mis-framed the body rather than silently storing

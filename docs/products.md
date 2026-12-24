@@ -17,7 +17,7 @@ PRODUCTS = {                        -- or function(options) returning the same t
 
 Keys are printable ASCII minus whitespace, quotes, `$ % \ !` and braces. A scripted key is a
 file in every OS's bin dir, so it holds no `/ : < > | ? *`, names no Windows device (`nul`,
-`com1.txt`), ends in neither `.`, `.exe` (another key's Windows shim) nor `.bat` (the script it
+`com1.txt`), doesn't start with `-` (an option to `envy bin`), ends in neither `.`, `.exe` (another key's Windows shim) nor `.bat` (the script it
 replaced, which install prunes), isn't `envy`, `envy.lua` or `bash` in any case (which POSIX scripts find on
 `PATH`), doesn't start with `.envy-tmp-` (envy's temp files), and differs from no other entry
 by case alone. Values are non-empty, and for a cache-managed spec must be a
@@ -25,7 +25,10 @@ relative path with no `..` component. `platforms` narrows one product; the effec
 constraint is its intersection with the spec's resolved platforms (spec `PLATFORMS` and
 the manifest entry's `platforms`). An OS covers its arches, so granularity may differ:
 `{ "linux" }` and `{ "linux-x86_64" }` meet at `linux-x86_64`; disjoint lists deploy no
-script. `script = false`
+script. A name has one provider per platform: a darwin-only and a windows-only package may
+both provide `python`. Off its platforms a product is refused here—by `envy product`,
+`envy bin`, `{{name}}` and phases—though a `{ product = … }` dependency still wires its
+package. `script = false`
 suppresses the bin-dir wrapper: no bare name in a shell or a phase (see `docs/commands.md`
 for `install`).
 
@@ -70,7 +73,7 @@ PRODUCTS = {
   list. Trim a directory that ends an argument: PowerShell 5.1 cannot quote a trailing
   `\` beside a space.
 - `{{name}}` is a product of the provider or its dependency closure; the registry admits
-  one provider per name, so it names exactly one. A product dependency pins the name to
+  one provider per name here, so it names exactly one. A product dependency pins the name to
   its provider, which must declare it (a weak fallback may provide it transitively). In the graph but outside the closure is
   an error, checked once resolution converges (`validate_product_commands`) for every
   command whose `platforms` admit the host. An edge that exists only for a command can
@@ -82,8 +85,9 @@ PRODUCTS = {
   its cache root can move. A consumer that bakes a command's output into its own payload
   is keyed by every provider it reaches (see Cache key).
 - The program: absolute as is; bare is searched on `PATH` (relative entries from where it
-  will run), past the bin-dir wrapper of the product that supplied it — so user-managed
-  products take arguments too, and a PowerShell alias (`curl`) never shadows the program. A literal
+  will run) — one naming the product that supplied it, in any case, past every project's
+  bin-dir wrappers. So user-managed products take arguments too, two projects naming one
+  host tool both reach it, and a PowerShell alias (`curl`) never shadows the program. A literal
   relative program is refused in a cache-managed spec (join it to a function's `pkg_dir`);
   a user-managed relative value anchors at the project root under `envy bin`.
 
@@ -165,14 +169,14 @@ spec_fetch completes — eager, not batched at the resolution barrier, so a cons
 edge already dragged the provider through export always sees the entry. Names are
 snapshotted under `deps_mutex` and published under the engine `mutex_`, sequentially, so
 the resolution loop's `mutex_` → `deps_mutex` order is never inverted. A second provider
-for a registered name throws from that worker; the message sorts the two identities,
+for a registered name throws from that worker; the message sorts the two, options included,
 because which one registered first is scheduling-dependent. Every read goes through the
-locked `find_product_provider`.
+engine lock.
 
 ## Resolution and access
 
-`resolve_product_ref` takes the registry's answer as an argument (never traversing the
-map itself), checks the identity constraint, then wires the edge through
+`resolve_weak_references` takes the registry's answer, checks the identity constraint, then
+wires the edge through
 `engine::wire_dependency` like any other — cycles refused, `needed_by` min-merged. The
 outcome is traced `product_resolved{product, provider, via}` with `via` = `registry` or
 `fallback`.
@@ -190,12 +194,18 @@ reason}`.
 ## Cache key
 
 A package's hash folds in its dependencies' hashes, sorted:
-`BLAKE3("identity{opts}|dep_hash1|dep_hash2|…")`. Whatever a weak or reference-only
+`BLAKE3("identity{opts}|dep_hash1|dep_hash2|…|shell …")`. Whatever a weak or reference-only
 edge resolved to, at any depth, reaches every dependent: `c → mid → { product = "word" }`
 splits `c`'s entry when two projects pick different `word` providers. Strong edges count
 too — their spec is fixed, their references are not — and check waits for each
 dependency's check. A bundle is no input: its own dependencies stand in for it, so a
 bundle bump moves no entry.
+
+`shell …` is the `DEFAULT_SHELL` a `STAGE`, `BUILD` or `INSTALL`, or a function `FETCH`, may
+run scripts in: absent for one that has none, and for the platform's own shell. A value
+counts as written, a project file it names by its content; a function by its source lines,
+what it captured and its `DEPENDS`' hashes. Checkouts share either, unless the function names
+`envy.PROJECT_ROOT`: capture the file's path outside it instead.
 
 ## `envy product`
 
@@ -206,8 +216,9 @@ an argv read `--json`, or run it with `envy bin --product x`. A cache hit logs a
 `$(envy product x)` stays quiet; a lazy install still reports. A name `COMMANDS`
 also declares still answers with the product: naming the product asks for it. A name only
 `COMMANDS` runs fails, saying how it runs, or that it doesn't on this host. Running is `envy bin`'s, what deployed scripts call (see
-`docs/commands.md`). With no argument it lists every product:
+`docs/commands.md`). With no argument it lists every platform's products, each name once,
+as this host provides it if it does:
 aligned `name  value  provider (user-managed)` rows on stderr (a command as declared; a function's result, or `(function)` off its platforms), or
 with `--json` a `{ name: resolved_value }` object on stdout, a command as its argv array
-(`null` where its `platforms` exclude the host, since nothing validated what it names) —
+(`null` where this host has no such command, since nothing validated what it names) —
 which needs no install, since paths are recomputed from the providers' cache keys.

@@ -58,7 +58,6 @@ namespace {
 
 // The phase whose PATH found this project's script (kEnvPhase, from pkg_env_for_phase).
 struct calling_phase {
-  std::filesystem::path bin;
   std::filesystem::path manifest;
   std::string pkg;
   pkg_phase phase;
@@ -92,8 +91,7 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
   for (auto const &r : at.get("roots").get<picojson::array>()) {
     roots.push_back(r.to_str());
   }
-  return calling_phase{ .bin = bin,
-                        .manifest = util_path_from_utf8(text("manifest")),
+  return calling_phase{ .manifest = util_path_from_utf8(text("manifest")),
                         .pkg = text("pkg"),
                         .phase = *phase,
                         .root = util_path_from_utf8(text("root")),
@@ -136,7 +134,7 @@ tool_plan plan_phase_tool(engine &eng,
                             "': it runs its dependencies' products, and its own once "
                             "installed" });
     }
-    auto found{ product_util_find_program(name, { name }, at.root, path, cwd, &at.bin) };
+    auto found{ product_util_find_program(name, { name }, at.root, path, cwd) };
     return std::vector<std::string>{ found ? std::move(*found) : name };
   }() };
   if (!util_path_from_utf8(argv.front()).has_parent_path()) {  // bare: this script again
@@ -201,12 +199,11 @@ std::optional<install_scope> install_scope_of(project_command const &c,
              [&](std::vector<std::string> const &queries) -> std::optional<install_scope> {
                install_scope r;
                for (auto const &q : queries) {
-                 auto const *const target{
-                   manifest_match_query(m.packages, q, "COMMANDS[\"" + c.name + "\"]")
-                 };
-                 if (util_platform_matches(target->platforms,
-                                           platform::os_name(),
-                                           platform::arch_name())) {
+                 if (auto const *const target{
+                         manifest_match_query(m.packages,
+                                              q,
+                                              "COMMANDS[\"" + c.name + "\"]",
+                                              platform::host()) }) {
                    r.marker.queries.push_back(q);
                    r.targets.push_back(target);
                  }
@@ -292,19 +289,17 @@ tool_plan plan_command(engine &eng,
   std::vector<std::string> argv;
   if (script) {
     auto const cwd{ std::filesystem::current_path() };
-    std::string const expanded{ product_expand(
-        *script,
-        { .p = nullptr,
-          .phase = pkg_phase::none,
-          .what = what,
-          .shell = *shell,
-          .env = to,
-          .cwd = cwd,
-          .state_root = anchor.root,
-          .held = nullptr,
-          .project = owner,
-          .project_bin = envy_meta_bin_dir(anchor.root, m.meta),
-          .project_command = c.name }) };
+    std::string const expanded{ product_expand(*script,
+                                               { .p = nullptr,
+                                                 .phase = pkg_phase::none,
+                                                 .what = what,
+                                                 .shell = *shell,
+                                                 .env = to,
+                                                 .cwd = cwd,
+                                                 .state_root = anchor.root,
+                                                 .held = nullptr,
+                                                 .project = owner,
+                                                 .project_command = c.name }) };
     auto command{
       shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands", to)
     };
@@ -321,7 +316,6 @@ tool_plan plan_command(engine &eng,
                                        { program, c.name },
                                        what,
                                        anchor,
-                                       m.meta,
                                        env_get(to, "PATH"));
     argv.insert(argv.end(), args.begin(), args.end());
   }
@@ -393,12 +387,14 @@ std::optional<exec_request> plan_run(
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
   auto plan{ [&] {
     if (at) {
-      std::vector<pkg_cfg const *> roots;
-      for (auto const *cfg_entry : m->packages) {
-        if (std::ranges::find(at->roots, pkg_key{ *cfg_entry }.canonical()) !=
-            at->roots.end()) {
-          roots.push_back(cfg_entry);
-        }
+      auto const entries{ engine_filter_host_platform(
+          { m->packages.begin(), m->packages.end() }) };
+      std::vector<pkg_cfg const *> roots;  // in the build's order: the same fallbacks win
+      for (auto const &root : at->roots) {
+        auto const it{ std::ranges::find_if(entries, [&](auto const *cfg_entry) {
+          return pkg_key{ *cfg_entry }.canonical() == root;
+        }) };
+        if (it != entries.end()) { roots.push_back(*it); }
       }
       eng.resolve_graph(roots);
       return plan_phase_tool(eng, *m, *at, name, cfg.product, std::move(live));

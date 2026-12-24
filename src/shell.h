@@ -1,5 +1,7 @@
 #pragma once
 
+#include "util.h"
+
 #include "sol/forward.hpp"
 
 #include <filesystem>
@@ -53,6 +55,7 @@ struct default_shell_decl {
   std::vector<std::string> depends;  // package identities, resolved against PACKAGES
   bool is_function{ false };
   default_shell_cfg_t value;  // set only when !is_function
+  std::string key;            // for hashes, less `depends`; empty: the platform built-in
 };
 
 // The platform's built-in shell: envy.run's absent DEFAULT_SHELL.
@@ -65,6 +68,13 @@ inline constexpr shell_choice kShellPlatformDefault{ shell_choice::bash };
 // Resolve manifest default shell (or platform default if unset)
 resolved_shell shell_resolve_default(default_shell_cfg_t const *cfg);
 
+// How a script relates to the terminal envy runs on.
+enum class shell_terminal {
+  DETACHED,     // has none, in a session of its own: a prompt fails instead of waiting
+  SHARED,       // envy's foreground group, so `sudo` can prompt on /dev/tty; stdin closed
+  INTERACTIVE,  // SHARED with envy's stdin; without line callbacks, its output is stderr
+};
+
 struct shell_run_cfg {
   std::function<void(std::string_view)> on_output_line;
   std::function<void(std::string_view)> on_stdout_line;
@@ -73,6 +83,7 @@ struct shell_run_cfg {
   shell_env_t env;
   resolved_shell shell{ shell_resolve_default(nullptr) };
   bool check{ true };
+  shell_terminal terminal{ shell_terminal::DETACHED };
 };
 
 shell_choice shell_parse_choice(std::optional<std::string_view> value);
@@ -88,9 +99,15 @@ void shell_append_quoted_pwsh(std::string &out, std::string_view v);
 // powershell.exe 5.1 cannot hand a native program intact (empty, `"`, a spaced argument
 // ending in `\`), and cmd's metacharacters for a .bat/.cmd, which it hands them unquoted
 // through cmd. cmd: double quotes, `%` doubled for the batch file, backslashes doubled
-// before a closing quote, `call` before a .bat/.cmd so the script resumes; refuses `"` and
-// `!`, and `%`/`^` behind `call`. Line breaks are refused outside POSIX.
+// before a closing quote, `call` before a .bat/.cmd so the script resumes; refuses `"`,
+// and
+// `%`/`^` behind `call`. Line breaks are refused outside POSIX.
 std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice shell);
+
+// A batch file that runs `script` as if it were one; with `check`, the first line to fail
+// ends it with that errorlevel. A line that is only part of a statement goes unchecked:
+// one opening or closing a block, ending in `^` or an open quote, or within a `for` list.
+std::string shell_cmd_script(std::string_view script, bool check);
 
 // How a COMMANDS string runs: `script` in `shell` as a program named `name`, `args` the
 // shell's own ("$@", $args, a custom shell's trailing argv). PowerShell runs a script
@@ -138,14 +155,18 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl);
 void shell_init();
 
 shell_env_t shell_getenv();
+
+// Returns when the shell exits. On POSIX a DETACHED script that fails, or any whose line
+// callback throws, takes all it started with it; one that succeeds may leave processes.
 shell_result shell_run(std::string_view script, shell_run_cfg const &cfg);
 
-// `name` searched along `path_list` (PATHEXT applied on Windows), skipping empty entries
-// -- the cwd -- and any directory equivalent to `skip_dir`.
+// `name` searched along `path_list` (PATHEXT applied on Windows), relative entries under
+// `base`, skipping empty entries -- the cwd -- and files `skip` turns down.
 std::optional<std::filesystem::path> shell_find_executable(
     std::string_view name,
     std::string_view path_list,
-    std::filesystem::path const *skip_dir = nullptr);
+    std::filesystem::path const &base = {},
+    function_ref<bool(std::filesystem::path const &)> skip = {});
 
 // Become argv[0] (PATH-searched unless a path) with this env and stdio: POSIX execs;
 // Windows runs it (.bat/.cmd via cmd.exe), leaves Ctrl-C to it, returns its exit code.

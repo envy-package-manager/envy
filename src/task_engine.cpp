@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace envy {
 
@@ -77,9 +78,7 @@ bool task_engine::start_task(std::string const &key,
 
   try {
     if (before_spawn) { before_spawn(); }
-    // Initial ratchet isn't an extension: the caller chose this target. Past
-    // extend_all_to_done there is no later extension, so run straight to done.
-    ratchet_target(*t, all_to_done_ ? t->cfg.step_count : target, false);
+    ratchet_target(*t, target, false);  // no extension: the caller chose this target
     // Under the task mutex: join_all may be reaping concurrently (workers
     // spawn tasks), and the handle hand-off must not tear.
     std::lock_guard const task_lock(t->mutex);
@@ -92,13 +91,15 @@ bool task_engine::start_task(std::string const &key,
   } catch (...) {
     // `started` is latched and no worker will ever exist: settle the spawn so
     // join_all stops rescanning for it, fail the task so waiters see an error
-    // instead of hanging, then surface to the caller. on_failed is NOT invoked
-    // — it is a worker-side hook.
+    // instead of hanging, then surface to the caller. on_failed runs here: with
+    // no worker, nobody else will settle what before_spawn published.
     {
       std::lock_guard const task_lock(t->mutex);
       t->spawn_settled = true;
     }
-    fail_task(t, current_exception_message());  // notifies start_task losers too
+    fail_task_with_current_exception(t);  // notifies start_task losers too
+    if (t->cfg.on_failed) { t->cfg.on_failed(); }
+    notify_global();
     throw;
   }
 
@@ -113,17 +114,6 @@ void task_engine::extend_target(std::string const &key, int target) {
 void task_engine::extend_to_done(std::string const &key) {
   task *t{ find(key) };
   ratchet_target(*t, t->cfg.step_count);
-}
-
-void task_engine::extend_all_to_done() {
-  all_to_done_ = true;  // latch before the snapshot: later starts self-extend
-  std::vector<task *> snapshot;
-  {
-    std::lock_guard const lock(mutex_);
-    snapshot.reserve(tasks_.size());
-    for (auto const &[_, t] : tasks_) { snapshot.push_back(t.get()); }
-  }
-  for (auto *t : snapshot) { ratchet_target(*t, t->cfg.step_count); }
 }
 
 void task_engine::wait_at(std::string const &key, int watermark) {
@@ -148,9 +138,14 @@ void task_engine::wait_on(task *t,
   // needed setup must not fail because its dependency died in export.
   if (t->completed >= watermark) { return; }
   lock.unlock();
-  std::lock_guard const task_lock(t->mutex);
-  if (t->error.empty()) { throw_runtime_error({ "Task failed: ", key }); }
-  throw_runtime_error({ t->error });
+  task_failed_error const failed{ [&] {
+    std::lock_guard const task_lock(t->mutex);
+    return t->error.empty()
+               ? task_failed_error{ "Task failed: " + key, {} }
+               : task_failed_error{ t->error, t->origin.empty() ? key : t->origin };
+  }() };
+  if (tls_ctx_.engine == this) { tls_ctx_.t->waited.emplace(failed); }
+  throw failed;
 }
 
 void task_engine::wait_locked(std::unique_lock<std::mutex> &lock,
@@ -228,6 +223,15 @@ std::string task_engine::deadlock_report_locked() const {
   return msg;
 }
 
+void task_engine::wait_idle() {
+  wait_global([this] {
+    return std::ranges::all_of(tasks_, [](auto const &entry) {
+      task const &t{ *entry.second };
+      return !t.started || t.failed || t.completed >= t.target;
+    });
+  });
+}
+
 int task_engine::completed(std::string const &key) const { return find(key)->completed; }
 
 int task_engine::target(std::string const &key) const { return find(key)->target; }
@@ -284,10 +288,7 @@ void task_engine::join_all() {
         if (t->started && !joined.contains(t.get())) { batch.push_back(t.get()); }
       }
     }
-    if (batch.empty()) {
-      all_to_done_ = false;  // teardown over: new work targets what its caller asks
-      return;
-    }
+    if (batch.empty()) { return; }
     for (auto *t : batch) {
       std::thread w;
       bool settled{ false };
@@ -306,16 +307,22 @@ void task_engine::join_all() {
   }
 }
 
-std::vector<std::pair<std::string, std::string>> task_engine::collect_failures() const {
-  std::vector<std::pair<std::string, std::string>> failures;
+std::vector<task_engine::failure> task_engine::collect_failures() const {
+  std::vector<failure> failures;
   std::lock_guard const lock(mutex_);
   for (auto const &[key, t] : tasks_) {
     if (t->failed) {
       std::lock_guard const task_lock(t->mutex);
-      failures.emplace_back(key, t->error);
+      failures.push_back({ key, t->error, t->origin });
     }
   }
   return failures;
+}
+
+task_engine::failure task_engine::failure_of(std::string const &key) const {
+  task *t{ find(key) };
+  std::lock_guard const task_lock(t->mutex);
+  return { key, t->error, t->origin };
 }
 
 void task_engine::notify_global() {
@@ -414,7 +421,7 @@ void task_engine::run_worker(task *t) {
       notify_global();  // wake cross-task watermark waiters
     }
   } catch (...) {
-    fail_task(t, current_exception_message());
+    fail_task_with_current_exception(t);
     failed = true;
   }
 
@@ -426,18 +433,31 @@ void task_engine::run_worker(task *t) {
   }
 }
 
-std::string task_engine::current_exception_message() {
-  try {
-    throw;  // rethrow the in-flight exception to inspect it
-  } catch (std::exception const &e) { return e.what(); } catch (...) {
-    return "unknown exception";
-  }
-}
+void task_engine::fail_task_with_current_exception(task *t) {
+  auto const inherit{ [](task_failed_error const &e) {  // from a cancelled task: nothing
+    return std::pair{ e.origin.empty() ? std::string{} : e.what(), e.origin };
+  } };
+  auto [error, origin]{ [&]() -> std::pair<std::string, std::string> {
+    std::string own{ "unknown exception" };
+    try {
+      throw;  // rethrow the in-flight exception to inspect it
+    } catch (task_failed_error const &e) {
+      return inherit(e);
+    } catch (std::exception const &e) { own = e.what(); } catch (...) {
+    }
+    // A Lua call between a wait and here throws anew, around the same words.
+    if (t->waited && own.find(t->waited->what()) != std::string::npos) {
+      return inherit(*t->waited);
+    }
+    return { t->cfg.describe_error ? t->cfg.describe_error(own) : own, {} };
+  }() };
 
-void task_engine::fail_task(task *t, std::string error_msg) {
   {
     std::lock_guard const task_lock(t->mutex);
-    if (t->error.empty()) { t->error = std::move(error_msg); }  // first cause wins
+    if (t->error.empty()) {  // first cause wins
+      t->error = std::move(error);
+      t->origin = std::move(origin);
+    }
     t->failed = true;
   }
   t->cv.notify_all();

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <stdexcept>
 #include <string>
 
@@ -60,6 +61,21 @@ void stdout_to_stderr::write(std::string_view s) const {
     if (n <= 0) { throw_runtime_error({ "failed to write stdout" }); }
     s.remove_prefix(static_cast<size_t>(n));
   }
+}
+
+void cmd_print(function_ref<void(std::string &)> run) {
+  stdout_to_stderr redirect;
+  std::string out;
+  auto const failure{ [&]() -> std::exception_ptr {
+    try {
+      run(out);
+    } catch (...) { return std::current_exception(); }
+    return nullptr;
+  }() };
+  tui::flush();  // queued lines land while stderr stands in for stdout
+  redirect.restore();
+  tui::print_stdout("%s", out.c_str());
+  if (failure) { std::rethrow_exception(failure); }  // a reexec's pinned envy prints it
 }
 
 void cmd_print_sizes(char const *label, std::vector<cmd_size_section> const &sections) {

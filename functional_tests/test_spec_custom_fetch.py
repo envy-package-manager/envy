@@ -202,6 +202,67 @@ SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }
         self.assertEqual(1, len(entries), entries)
         self.assertTrue((entries[0] / "pkg" / "cf_helper.lua").exists())
 
+    # -- a retry starts from nothing -----------------------------------------
+
+    def test_a_retry_keeps_nothing_the_failed_fetch_committed(self):
+        """What the failed fetch committed neither blocks the next (a directory) nor joins
+        the spec directory (stale.lua)."""
+        better = self.work / "better"
+        entry = f"""  {{ spec = "local.cf_child@v1", source = {{
+    fetch = function(tmp_dir, options)
+      envy.write(tmp_dir .. "/stale.lua", "-- an earlier attempt's")
+      envy.write(tmp_dir .. "/lib/helper.lua", "return 1")
+      envy.write(tmp_dir .. "/spec.lua", {CHILD_SPEC_LUA})
+      envy.commit_fetch({{ "spec.lua", "lib" }})
+      if not io.open("{self.lua_path(better)}") then
+        envy.commit_fetch("stale.lua")
+        error("hiccup")
+      end
+    end }} }},"""
+
+        run = self.run_parent(self.parent_spec(entry))
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("hiccup", run.stderr)
+
+        better.touch()
+        run = self.run_parent(self.parent_spec(entry))
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.spec_entries("local.cf_child@v1")[0] / "pkg"
+        self.assertEqual(["lib", "spec.lua"], sorted(p.name for p in pkg.iterdir()))
+
+    def test_a_bundle_retry_keeps_nothing_the_failed_fetch_committed(self):
+        bundle, spec = "corp.cf_specs@r1", "corp.cf_bundled@r1"
+        spec_lua = (
+            f'IDENTITY = "{spec}" USER_MANAGED = true SETUP = {{ m = {{ '
+            "CHECK = function() return true end, INSTALL = function() end } }"
+        )
+
+        better = self.work / "better"
+        manifest = self.write_manifest(
+            f"""PACKAGES = {{ {{ spec = "{spec}", setup = {{ "m" }}, bundle = {{
+  identity = "{bundle}", source = {{ fetch = function(tmp_dir)
+    envy.write(tmp_dir .. "/stale.lua", "-- an earlier attempt's")
+    envy.write(tmp_dir .. "/specs/s.lua", [[{spec_lua}]])
+    envy.write(tmp_dir .. "/envy-bundle.lua",
+      [[BUNDLE = "{bundle}" SPECS = {{ ["{spec}"] = "specs/s.lua" }}]])
+    envy.commit_fetch({{ "envy-bundle.lua", "specs" }})
+    if not io.open("{self.lua_path(better)}") then
+      envy.commit_fetch("stale.lua")
+      error("hiccup")
+    end
+  end }} }} }} }}
+"""
+        )
+        run = self.install(manifest)
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("hiccup", run.stderr)
+
+        better.touch()
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.spec_entries(bundle)[0] / "pkg"
+        self.assertEqual(["envy-bundle.lua", "specs"], sorted(p.name for p in pkg.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

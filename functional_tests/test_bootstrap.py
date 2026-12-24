@@ -14,6 +14,8 @@ import os
 import platform as plat
 import re
 import shutil
+import signal
+import socket
 import socketserver
 import stat
 import subprocess
@@ -840,6 +842,43 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertTrue(any(p.endswith("SHA256SUMS") for p in self._server.request_paths))
         self._assert_only_curl_asked()
 
+    @unittest.skipIf(sys.platform == "win32", "the bash launcher's tools")
+    def test_products_named_like_the_bash_launchers_tools_never_run_for_it(self) -> None:
+        """An activated shell puts the bin dir first on PATH, where a product named curl or
+        tar is this very launcher: running one would start the launch over, without end.
+        Attested or unpinned, a cold launch runs the host's, and envy gets PATH back."""
+        names = ("uname", "mktemp", "curl", "tar", "sed", "cut", "head", "tr", "rm", "chmod",
+                 "sha256sum", "shasum", "openssl", "xattr", "aws")
+        script = (self._project_root / "src/resources/product_script").read_text("utf-8")
+        self._server.latest_body = b"1.2.3"
+        ran = self._temp_dir / "ran"
+        note = (f'echo "${{0##*/}}" >> "{ran}"\n'  # ends a launch that does start over
+                f'if [ "$(/usr/bin/wc -l < "{ran}")" -gt 20 ]; then exit 1; fi\n')
+        for header in (f'-- @envy version "1.2.3"\n-- @envy sha256sums "{self._server.sums_pin}"\n',
+                       ""):
+            with self.subTest(header=header):
+                bootstrap = self._stamp_bootstrap(
+                    self._write_project_with_header(header + '-- @envy bin "tools"'))
+                for name in names:
+                    text = script.replace("@@PRODUCT_NAME@@", name)
+                    self._write_verbatim(bootstrap.parent / name,
+                                         text.replace("set -Eeuo pipefail\n", note, 1))
+                    (bootstrap.parent / name).chmod(0o755)
+                path = os.pathsep.join((str(bootstrap.parent), os.environ["PATH"]))
+                self._server.request_paths.clear()
+                result = self._run_bootstrap(
+                    bootstrap,
+                    ["run", sys.executable, "-c", "import os; print(os.environ['PATH'])"],
+                    # A version-stamped envy would go on to download the pin itself.
+                    env_overrides={"PATH": path, "ENVY_NO_REEXEC": "1"},
+                    cache_dir=self.make_temp_dir("cache"),
+                )
+                self.assertFalse(ran.exists(), "a product ran for the launcher")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(result.stdout.strip().endswith(":" + path), result.stdout)
+                archives = [p for p in self._server.request_paths if p.endswith(_EXT)]
+                self.assertEqual(1, len(archives), self._server.request_paths)
+
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's PowerShell fallback")
     def test_the_powershell_fallbacks_run_system32s(self) -> None:
         """curl failing, envy.bat falls back to PowerShell -- System32's, never a namesake
@@ -868,6 +907,21 @@ class BootstrapIntegrationTest(EnvyTestCase):
         text = self._bootstrap_windows.read_text(encoding="utf-8")
         bare = re.findall(r"(?im)^(?!\s*rem\b).*?(?<![\\\w])powershell(?:\.exe)?\s+-", text)
         self.assertEqual([], bare)
+
+    def test_a_cold_launch_carries_any_argument(self) -> None:
+        """envy.bat looks through its arguments once it has downloaded envy: an unquoted `)`
+        or an empty one ends neither that scan nor the script."""
+        bootstrap = self._setup_test_project("simple.lua")
+        show = "import sys; print(sys.argv[1:])"
+        script = self._write_verbatim(bootstrap.parent.parent / "show.py", show)
+        args = ["foo(1).zip", "a b)", "", "/?", "x=y"]
+        manifest = bootstrap.parent.parent / "envy.lua"
+        self._write_verbatim(manifest, '-- @envy version "1.2.3"\n-- @envy bin "tools"\n')
+        result = self._run_bootstrap(
+            bootstrap, ["run", sys.executable, str(script), *args])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(any(p.endswith(_EXT) for p in self._server.request_paths))
+        self.assertEqual(repr(args), result.stdout.strip())
 
     @unittest.skipUnless(sys.platform == "win32", "envy.bat's :private_dir")
     def test_a_temp_that_takes_no_directory_fails_the_download_plainly(self) -> None:
@@ -977,6 +1031,29 @@ class BootstrapIntegrationTest(EnvyTestCase):
         cached = self._temp_dir / "cache" / "envy" / version / self._envy_binary.name
         self.assertEqual(cached.resolve(), self._running_binary(result.stderr).resolve())
         self.assertEqual([], list(tmp.iterdir()))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX signals")
+    def test_an_interrupted_download_leaves_no_temp(self) -> None:
+        bootstrap = self._setup_test_project("simple.lua")
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            with self.subTest(signal=name), socket.create_server(("127.0.0.1", 0)) as silent:
+                silent.settimeout(20)
+                tmp = self.make_temp_dir("tmp")
+                env = {**os.environ, "TMPDIR": str(tmp),
+                       "ENVY_CACHE_ROOT": str(self._temp_dir / "cache"),
+                       "ENVY_MIRROR": f"http://127.0.0.1:{silent.getsockname()[1]}"}
+                proc = subprocess.Popen([str(bootstrap), "version"], env=env,
+                                        start_new_session=True, stderr=subprocess.DEVNULL)
+                self.addCleanup(proc.kill)
+                with silent.accept()[0] as asked:  # curl's request, never answered
+                    asked.recv(1)
+                    self.assertEqual(1, len(os.listdir(tmp)))
+                    os.killpg(proc.pid, getattr(signal, name))  # as Ctrl-C and a hangup do
+                    self.assertNotEqual(0, proc.wait(timeout=20))
+                deadline = time.monotonic() + 5  # its `rm` can outlast a killed bash
+                while os.listdir(tmp) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual([], os.listdir(tmp))
 
     def test_a_download_that_cannot_install_runs_and_keeps_only_itself(self) -> None:
         """An unwritable cache: the download runs from temp, minus its archive and sums."""
@@ -1357,7 +1434,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
     def test_bootstrap_uses_fallback_when_version_missing(self) -> None:
         """Test that bootstrap resolves a version when @envy version is missing.
 
-        Without a latest file or GitHub access, falls through to FALLBACK_VERSION.
+        With no envy held, no mirror `latest` or GitHub, that is FALLBACK_VERSION.
         The mock server serves any .tar.gz path, so whichever version is resolved works.
         """
         bootstrap = self._setup_test_project(
@@ -1368,73 +1445,44 @@ class BootstrapIntegrationTest(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_uses_latest_file_when_version_missing(self) -> None:
-        """Test that bootstrap reads $CACHE/envy/latest when @envy version is absent."""
-        bootstrap = self._setup_test_project(
-            "missing_version.lua", fallback_version="9.9.9"
-        )
+    def _hold_envy(self, versions: dict[str, bytes | None]) -> Path:
+        """A cache holding each version: the real envy for None, else these bytes."""
         cache_dir = self._temp_dir / "cache"
+        for version, content in versions.items():
+            exe = cache_dir / "envy" / version / ("envy.exe" if sys.platform == "win32" else "envy")
+            exe.parent.mkdir(parents=True)
+            if content is None:
+                shutil.copy(self._envy_binary, exe)
+            else:
+                exe.write_bytes(content)
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        return cache_dir
 
-        # Pre-populate the latest pointer and binary
-        latest_ver = "5.5.5"
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text(latest_ver)
-        cached_binary = (
-            cache_dir
-            / "envy"
-            / latest_ver
-            / ("envy.exe" if sys.platform == "win32" else "envy")
-        )
-        cached_binary.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(self._envy_binary, cached_binary)
-        if sys.platform != "win32":
-            cached_binary.chmod(cached_binary.stat().st_mode | stat.S_IXUSR)
-
+    def test_an_unpinned_project_runs_the_newest_envy_held(self) -> None:
+        # By field, not by text, and past what could not run. The broken ones would fail.
+        cache_dir = self._hold_envy({"5.9.0": b"broken", "5.10.0": None, "5.10.0-rc1": b"broken",
+                                     "6.0.0": b"", "notes": b"broken"})
+        (cache_dir / "envy" / "7.0.0").mkdir()
+        bootstrap = self._setup_test_project("missing_version.lua", fallback_version="9.9.9")
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertNotIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_ignores_latest_when_version_present(self) -> None:
-        """Test that @envy version in manifest takes precedence over latest file."""
+    def test_a_pin_wins_over_a_newer_envy_held(self) -> None:
+        cache_dir = self._hold_envy({"1.2.3": None, "7.7.7": b"broken"})
         bootstrap = self._setup_test_project("simple.lua")
-        cache_dir = self._temp_dir / "cache"
-
-        # Pre-populate latest pointing to a different version
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text("7.7.7")
-
-        # Pre-populate the cache binary at the manifest version (1.2.3)
-        cached_binary = (
-            cache_dir
-            / "envy"
-            / "1.2.3"
-            / ("envy.exe" if sys.platform == "win32" else "envy")
-        )
-        cached_binary.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(self._envy_binary, cached_binary)
-        if sys.platform != "win32":
-            cached_binary.chmod(cached_binary.stat().st_mode | stat.S_IXUSR)
-
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertNotIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
-    def test_bootstrap_falls_through_stale_latest(self) -> None:
-        """Test that bootstrap falls through when latest points to missing binary."""
-        bootstrap = self._setup_test_project(
-            "missing_version.lua", fallback_version="9.9.9"
-        )
+    def test_a_cache_that_lost_its_envy_downloads_one(self) -> None:
         cache_dir = self._temp_dir / "cache"
-
-        # Write latest pointing to a version whose binary doesn't exist
-        (cache_dir / "envy").mkdir(parents=True, exist_ok=True)
-        (cache_dir / "envy" / "latest").write_text("0.0.1")
-
+        (cache_dir / "envy" / "0.0.1").mkdir(parents=True)
+        bootstrap = self._setup_test_project("missing_version.lua", fallback_version="9.9.9")
         result = self._run_bootstrap(bootstrap, ["version"], cache_dir)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-        # Should have fallen through and downloaded
         self.assertIn("Downloading", result.stderr)
         self.assertIn("envy version", result.stderr)
 
@@ -1631,7 +1679,7 @@ class BootstrapIntegrationTest(EnvyTestCase):
 
     # --- version resolution over the network ---------------------------------------
     #
-    # Priority: `@envy version` > $CACHE/envy/latest > $MIRROR/latest > the GitHub redirect
+    # Priority: `@envy version` > the newest held > $MIRROR/latest > the GitHub redirect
     # > FALLBACK_VERSION. Only the two network tiers can resolve a string that is not a
     # version, and a `v<that>/` URL 404s at download time -- reported as a 403 by any mirror
     # bucket without s3:ListBucket.
@@ -2198,6 +2246,21 @@ class BootstrapIntegrationTest(EnvyTestCase):
         result = self._run_mode(script, "shared", ["cache", "--root"])
 
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+    def test_an_unpinned_project_runs_the_newest_envy_the_mode_override_reaches(self) -> None:
+        """Blind to the override, the launcher finds `out/.envy` empty and asks the mirror."""
+        for held in ("5.9.0", "5.10.0"):
+            test_config.seed_cached_envy(self._sandbox_user_wide_root(), held)
+        (self._sandbox_user_wide_root() / "envy" / "5.9.0").joinpath(
+            "envy.exe" if sys.platform == "win32" else "envy").write_bytes(b"broken")
+        project, script = self._local_cache_project("mode-unpinned", version="")
+
+        result = self._run_mode(script, "shared", ["cache", "--root"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(self._sandbox_user_wide_root()), result.stdout.strip())
         self.assertEqual([], self._server.request_paths)
         self.assertFalse((project / "out").exists())
 

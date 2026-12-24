@@ -6,7 +6,6 @@
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_key.h"
-#include "platform.h"
 #include "reexec.h"
 #include "self_deploy.h"
 #include "tui.h"
@@ -14,6 +13,7 @@
 
 #include "cli_parse.h"
 
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -36,6 +36,10 @@ cmd_export::cmd_export(cfg cfg, std::optional<std::filesystem::path> const &cli_
     : cfg_{ std::move(cfg) }, cli_cache_root_{ cli_cache_root } {}
 
 void cmd_export::execute() {
+  cmd_print([this](std::string &out) { run(out); });
+}
+
+void cmd_export::run(std::string &out) {
   auto const [m, c]{ cmd_startup_load("export",
                                       cfg_.manifest_path,
                                       cli_cache_root_,
@@ -43,35 +47,7 @@ void cmd_export::execute() {
                                       cfg_.project_dir,
                                       cmd_load::MUTATE) };
 
-  // Collect target packages: all if no queries, matched subset otherwise
-  auto const targets{ [&] {
-    std::vector<pkg_cfg const *> t;
-    if (cfg_.queries.empty()) {
-      for (auto const *pkg : m->packages) { t.push_back(pkg); }
-      t = engine_filter_host_platform(t);
-    } else {
-      for (auto const &query : cfg_.queries) {
-        bool found{ false };
-        for (auto const *pkg : m->packages) {
-          if (pkg_key const key{ *pkg }; key.matches(query)) {
-            if (!util_platform_matches(pkg->platforms,
-                                       platform::os_name(),
-                                       platform::arch_name())) {
-              throw_runtime_error(
-                  { "export: '", query, "' is not available on this platform" });
-            }
-            t.push_back(pkg);
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          throw_runtime_error({ "export: no package matching '", query, "'" });
-        }
-      }
-    }
-    return t;
-  }() };
+  auto const targets{ engine_resolve_targets(m->packages, cfg_.queries, "export") };
 
   if (targets.empty()) {
     tui::info("No packages to export on this platform");
@@ -119,19 +95,24 @@ void cmd_export::execute() {
   eng.resolve_graph(targets);
   deploy_refresh(eng);
 
-  // Extend all targets to completion and wait
+  // Extend all targets to completion and wait. A failure still lists what was exported:
+  // those archives are finished, and their hashes are what a depot needs.
   for (auto const &key : target_keys) { eng.extend_to_completion(key); }
-  for (auto const &key : target_keys) { eng.wait_for_completion(key); }
+  std::exception_ptr failure;
+  try {
+    eng.wait_for_completion(target_keys);
+  } catch (run_failures const &) { failure = std::current_exception(); }
 
-  // Delete TUI sections, then print results in deterministic target order
+  // Delete TUI sections (after a failure they say who failed), then print results in
+  // deterministic target order
   for (auto const &key : target_keys) {
     pkg *p{ eng.find_exact(key) };
-    if (p && p->tui_section) { tui::section_delete(p->tui_section); }
+    if (p && p->tui_section && !failure) { tui::section_delete(p->tui_section); }
   }
   for (auto const &key : target_keys) {
-    auto const *line{ eng.get_export_result(key) };
-    if (line && !line->empty()) { tui::print_stdout("%s", line->c_str()); }
+    if (auto const *line{ eng.get_export_result(key) }) { out += *line; }
   }
+  if (failure) { std::rethrow_exception(failure); }
 }
 
 }  // namespace envy

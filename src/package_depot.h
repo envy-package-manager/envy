@@ -43,14 +43,12 @@ class package_depot_index {
   // Scans dir for .tar.zst files, maps their depot keys → absolute file paths.
   static package_depot_index build_from_directory(std::filesystem::path const &dir);
 
-  // Build from directory with accompanying checksums (filename → sha256 hex).
-  static package_depot_index build_from_directory(
-      std::filesystem::path const &dir,
-      std::unordered_map<std::string, std::string> const &checksums);
-
   // Merge another index into this one. Duplicate keys keep this index's entry;
   // a differing SHA256 is warned.
   void merge(package_depot_index other);
+
+  // Name every relative local archive from `root`.
+  void anchor(std::filesystem::path const &root);
 
   // Returns depot entry if an exact match is found.
   std::optional<depot_entry> find(std::string_view identity,
@@ -59,6 +57,9 @@ class package_depot_index {
                                   std::string_view hash_prefix) const;
 
   bool empty() const;
+
+  // Every entry's URL as a path, sorted: the archives build_from_directory found.
+  std::vector<std::filesystem::path> archives() const;
 
  private:
   // cache::key of the archive (label-free) → depot entry (URL + optional SHA256)

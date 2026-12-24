@@ -22,6 +22,15 @@ zstd -c < test.tar > test.tar.zst
 rm -f test.zip
 (cd source && zip -q -r ../test.zip root)
 
+# A symlink in a 7z, which no Python module writes. Its tree is made aside: a checkout on
+# Windows may not hold links.
+links=$(mktemp -d)
+trap 'rm -rf "$links"' EXIT
+mkdir -p "$links/top/dir"
+echo inner > "$links/top/dir/f.txt"
+ln -s dir/f.txt "$links/top/link.txt"
+bsdtar --format=7zip --uid 0 --gid 0 -cf links.7z -C "$links" top
+
 # Bare single-stream compressed fixtures (no tar wrapper)
 gzip  -c < source/bare/hello.txt > hello.txt.gz
 bzip2 -c < source/bare/hello.txt > hello.txt.bz2
@@ -39,4 +48,4 @@ printf '\x5d\x00\x00\x00\x00\x00\x00\x00envytot1' >> stated.tar.zst
 printf 'this is not gzip data' > corrupt.gz
 
 echo "Done! Created:"
-ls -lh test.tar* test.zip stated.tar.zst hello.txt.* corrupt.gz
+ls -lh test.tar* test.zip links.7z stated.tar.zst hello.txt.* corrupt.gz

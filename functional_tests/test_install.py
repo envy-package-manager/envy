@@ -57,11 +57,12 @@ def create_test_archive(output_path: Path) -> str:
 # Shared specs (used by multiple test classes)
 # =============================================================================
 
-# Simple user-managed package: no dependencies, check always false
+# Simple package: no dependencies, and a SETUP pair whose check is always false
 SPEC_SIMPLE = """IDENTITY = "local.simple@v1"
 DEPENDENCIES = {{}}
 
-USER_MANAGED = true
+FETCH = function() end
+INSTALL = function() end
 SETUP = {{
   main = {{
     CHECK = function(pkg_dir, options)

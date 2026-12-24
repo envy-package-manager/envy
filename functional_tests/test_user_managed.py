@@ -131,7 +131,7 @@ class TestUserManagedPackages(EnvyTestCase):
     # =========================================================================
 
     def test_simple_first_run_check_false_installs(self):
-        """First run with check=false acquires pair lock, runs install, purges cache."""
+        """First run with check=false takes the pair's lock and runs INSTALL."""
         env = {"ENVY_TEST_MARKER_SIMPLE": str(self.marker_simple)}
         result = self.run_spec(
             "simple", "local.user_managed_simple@v1", env_vars=env, setup=["main"]
@@ -141,13 +141,6 @@ class TestUserManagedPackages(EnvyTestCase):
         self.assertTrue(
             self.marker_simple.exists(), "Install should have created marker file"
         )
-
-        pkg_dir = self.cache_root / "packages" / "local.user_managed_simple@v1"
-        if pkg_dir.exists():
-            self.assertFalse(
-                any(pkg_dir.glob("*/pkg")),
-                "User-managed packages should not leave pkg/ in cache",
-            )
 
     def test_simple_second_run_check_true_skips(self):
         """Second run with check=true skips the pair, no lock acquired."""
@@ -222,24 +215,15 @@ class TestUserManagedPackages(EnvyTestCase):
         self.assertIn("running pair 'main' install", result.stderr)
         self.assertNotIn("satisfied (post-lock)", result.stderr)
 
-    def test_cache_state_after_install_fully_deleted(self):
-        """After install completes, the ephemeral pair entry is purged."""
+    def test_a_pair_leaves_nothing_in_the_cache(self):
         env = {"ENVY_TEST_MARKER_SIMPLE": str(self.marker_simple)}
 
-        result = self.run_spec("simple", "local.user_managed_simple@v1", env_vars=env)
-        self.assertEqual(result.returncode, 0)
-
-        asset_base = self.cache_root / "packages" / "local.user_managed_simple@v1"
-        if asset_base.exists():
-            remaining = list(asset_base.rglob("*"))
-            non_lock_files = [
-                r for r in remaining if r.is_file() and not r.name.endswith(".lock")
-            ]
-            self.assertEqual(
-                len(non_lock_files),
-                0,
-                f"User-managed should not leave files in cache, found: {non_lock_files}",
-            )
+        result = self.run_spec(
+            "simple", "local.user_managed_simple@v1", env_vars=env, setup=["main"]
+        )
+        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+        self.assertTrue(self.marker_simple.exists(), "the pair's INSTALL ran")
+        self.assertFalse((self.cache_root / "packages").exists())
 
     # =========================================================================
     # Fetch/stage/build with cache-managed
@@ -311,6 +295,7 @@ end
             "ctx_forbidden",
             "local.user_managed_ctx_isolation_forbidden@v1",
             env_vars={"ENVY_TEST_FORBIDDEN_API": "pkg_dir"},
+            setup=["main"],
         )
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
@@ -343,7 +328,9 @@ SETUP = {
         self.write_spec("ctx_allowed", spec_allowed)
 
         result = self.run_spec(
-            "ctx_allowed", "local.user_managed_ctx_isolation_allowed@v1"
+            "ctx_allowed",
+            "local.user_managed_ctx_isolation_allowed@v1",
+            setup=["main"],
         )
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 

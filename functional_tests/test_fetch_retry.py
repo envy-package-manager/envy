@@ -8,8 +8,10 @@ log prose: `download_retry` carries the attempt, the jittered delay, and the
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+import unittest
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -168,6 +170,14 @@ class FetchRetryTest(EnvyTestCase):
         )
         return run, destination
 
+    def fetch_through_proxy(self, status: int, **overrides) -> tuple:
+        """Fetch an https URL through a proxy that answers CONNECT with `status`; returns
+        (run, how many tunnels it was asked for)."""
+        address, asked = self.refusing_proxy(status)
+        self.base_url = "https://example.invalid"
+        run, _ = self.fetch("x", https_proxy=address, HTTPS_PROXY=address, **overrides)
+        return run, len(asked)
+
     def retries(self, run) -> list:
         return run.events("download_retry")
 
@@ -206,6 +216,21 @@ class FetchRetryTest(EnvyTestCase):
         self.assertFalse(destination.exists())
         self.assertEqual([], self.retries(run), "a 404 must not be retried")
         self.assertEqual(1, len(run.events("download_failed")))
+
+    @unittest.skipIf(sys.platform == "win32", "WinINet reads no proxy variables")
+    def test_a_refusing_proxy_is_named_with_its_status(self) -> None:
+        """Not 'HTTP error 0', which says neither what refused nor why."""
+        run, asked = self.fetch_through_proxy(403)
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("proxy returned HTTP 403", run.stderr)
+        self.assertIn("https://example.invalid/x", run.stderr)
+        self.assertEqual(1, asked, "a refusal is an answer: no retry")
+
+    @unittest.skipIf(sys.platform == "win32", "WinINet reads no proxy variables")
+    def test_a_struggling_proxy_is_tried_again(self) -> None:
+        run, asked = self.fetch_through_proxy(502, ENVY_FETCH_ATTEMPTS="2")
+        self.assertNotEqual(0, run.returncode)
+        self.assertEqual(2, asked, run.stderr)
 
     def test_retries_are_bounded_and_report_the_last_failure(self) -> None:
         """Three attempts total, then the failure surfaces to the user."""

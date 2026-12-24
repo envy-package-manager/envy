@@ -149,7 +149,7 @@ ENVY_TRACE_EVENT(deploy_script,
 
 ENVY_TRACE_EVENT(cache_entry_finalized,
                  ENVY_TRACE_FIELD_STR(entry_dir)
-                 // completed | purged_user_managed | cleaned_failure | kept_partial
+                 // completed | cleaned_failure | kept_partial
                  ENVY_TRACE_FIELD_STR(disposition))
 
 // --- io ---

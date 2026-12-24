@@ -463,33 +463,7 @@ TEST_CASE("package_depot_index: SHA256 in both manifests") {
 
 // --- build_from_directory tests (no SHA256 required) ---
 
-TEST_CASE("package_depot_index: build_from_directory with checksums") {
-  namespace fs = std::filesystem;
-  auto const tmp{ fs::temp_directory_path() / "envy-depot-dir-cksum-test" };
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
-
-  // Create a fake .tar.zst file
-  std::string const filename{ "arm.gcc@r2-darwin-arm64-blake3-aaaa.tar.zst" };
-  {
-    std::ofstream f{ tmp / filename };
-    f << "fake";
-  }
-
-  std::unordered_map<std::string, std::string> checksums;
-  checksums[filename] = kHashA;
-
-  auto index{ package_depot_index::build_from_directory(tmp, checksums) };
-  fs::remove_all(tmp, ec);
-
-  CHECK_FALSE(index.empty());
-  auto result{ index.find("arm.gcc@r2", "darwin", "arm64", "aaaa") };
-  REQUIRE(result.has_value());
-  REQUIRE(result->sha256.has_value());
-  CHECK(*result->sha256 == kHashA);
-}
-
-TEST_CASE("package_depot_index: build_from_directory without checksums has no sha256") {
+TEST_CASE("package_depot_index: build_from_directory vouches for nothing") {
   namespace fs = std::filesystem;
   auto const tmp{ fs::temp_directory_path() / "envy-depot-dir-nocksum-test" };
   std::error_code ec;
@@ -664,34 +638,12 @@ TEST_CASE("package_depot_index: build_from_entries skips unparseable stems") {
   CHECK(index.empty());
 }
 
-TEST_CASE("package_depot_index: build_from_directory checksums partial match") {
-  namespace fs = std::filesystem;
-  auto const tmp{ fs::temp_directory_path() / "envy-depot-dir-partial-test" };
-  std::error_code ec;
-  fs::create_directories(tmp, ec);
+TEST_CASE("package_depot_index: archives are sorted") {
+  auto const index{ package_depot_index::build_from_entries(
+      { { "/d/local.uv@r0-linux-x86_64-blake3-bbbb.tar.zst", std::nullopt },
+        { "/d/arm.gcc@r2-darwin-arm64-blake3-aaaa.tar.zst", std::nullopt } }) };
 
-  std::string const file_a{ "arm.gcc@r2-darwin-arm64-blake3-aaaa.tar.zst" };
-  std::string const file_b{ "local.uv@r0-linux-x86_64-blake3-bbbb.tar.zst" };
-  {
-    std::ofstream fa{ tmp / file_a };
-    fa << "fake-a";
-    std::ofstream fb{ tmp / file_b };
-    fb << "fake-b";
-  }
-
-  // Only provide checksum for file_a
-  std::unordered_map<std::string, std::string> checksums;
-  checksums[file_a] = kHashA;
-
-  auto index{ package_depot_index::build_from_directory(tmp, checksums) };
-  fs::remove_all(tmp, ec);
-
-  auto r1{ index.find("arm.gcc@r2", "darwin", "arm64", "aaaa") };
-  REQUIRE(r1.has_value());
-  REQUIRE(r1->sha256.has_value());
-  CHECK(*r1->sha256 == kHashA);
-
-  auto r2{ index.find("local.uv@r0", "linux", "x86_64", "bbbb") };
-  REQUIRE(r2.has_value());
-  CHECK_FALSE(r2->sha256.has_value());
+  CHECK(index.archives() == std::vector<std::filesystem::path>{
+                                "/d/arm.gcc@r2-darwin-arm64-blake3-aaaa.tar.zst",
+                                "/d/local.uv@r0-linux-x86_64-blake3-bbbb.tar.zst" });
 }

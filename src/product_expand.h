@@ -54,9 +54,8 @@ struct product_expand_cfg {
   std::filesystem::path const &state_root;  // command functions' pkg_state_dir root
   lua_State *held{ nullptr };               // p's Lua state if the caller holds its lock
   // COMMANDS text, which no package's phase runs (`p` null): the graph's provider of a
-  // name, installed, or null; and the bin dir a bare program is found past.
+  // name, installed, or null.
   function_ref<pkg *(std::string const &name)> project{};
-  std::filesystem::path project_bin{};
   std::string_view
       project_command{};  // the COMMANDS name running: its wrapper skipped too
 };
@@ -104,6 +103,7 @@ void product_run_phase_script(pkg *p,
                               std::filesystem::path const &state_root,
                               lua_State *held,
                               tui::section_handle section,
-                              std::filesystem::path const &cache_root);
+                              std::filesystem::path const &cache_root,
+                              std::string_view work = {});  // pkg_env_for_phase's
 
 }  // namespace envy

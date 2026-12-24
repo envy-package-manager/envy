@@ -1,11 +1,17 @@
 #include "envy_release.h"
 
+#include "fetch.h"
+#include "platform.h"
 #include "semver.h"
 #include "sha256.h"
+#include "tui_actions.h"
 #include "util.h"
 
+#include <algorithm>
 #include <sstream>
 #include <stdexcept>
+#include <variant>
+#include <vector>
 
 namespace envy {
 
@@ -148,6 +154,42 @@ std::string envy_release_load_sums(std::filesystem::path const &sums_file,
   }
 
   return { reinterpret_cast<char const *>(bytes.data()), bytes.size() };
+}
+
+std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
+                                        std::string_view version,
+                                        std::string const &op) {
+  auto const url{ envy_release_sums_url(mirror_base, version) };
+  scoped_path_cleanup const tmp{ [] {
+    return platform::create_unique_temp_dir("envy-sums");
+  } };
+  scoped_path_cleanup const sums{ tmp.path() / std::string{ kEnvyReleaseSumsFile } };
+  auto const &dest{ sums.path() };
+
+  auto const results{ tui_actions::fetch_tracked(
+      { fetch_request_from_url(url, dest) },
+      op,
+      { std::string{ kEnvyReleaseSumsFile } }) };
+  if (auto const *err{ std::get_if<std::string>(&results.at(0)) }) {
+    throw_runtime_error({ op,
+                          ": failed to download ",
+                          url,
+                          ": ",
+                          *err,
+                          "\n       envy ",
+                          version,
+                          " may not be published on that mirror." });
+  }
+
+  auto const text{ envy_release_load_sums(dest, std::nullopt, op) };
+  if (std::ranges::none_of(kEnvyReleaseTargets, [&](platform_target const &t) {
+        return envy_release_sums_lookup(text, envy_release_archive_name(t.os, t.arch))
+            .has_value();
+      })) {
+    throw_runtime_error({ op, ": ", url, " answered with no envy release's sums" });
+  }
+  auto const hash{ sha256(dest) };
+  return util_bytes_to_hex(hash.data(), hash.size());
 }
 
 void envy_release_verify_artifact(std::filesystem::path const &artifact,

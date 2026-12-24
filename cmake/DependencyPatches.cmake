@@ -138,11 +138,11 @@ function(envy_patch_libarchive_cmakelists source_dir binary_dir)
     unset(LIBARCHIVE_SOURCE)
 endfunction()
 
-# Runs templates/<template>.py.in over one AWS C library's sources. The stamp beside them
-# holds the configured script's hash, so a re-pin or an edited template patches afresh.
-function(envy_patch_aws_source source_dir template)
+# Runs templates/<template>.py.in over one library's sources. The stamp beside them holds
+# the configured script's hash, so a re-pin or an edited template patches afresh.
+function(envy_patch_source source_dir template)
     get_filename_component(_tree "${source_dir}" NAME)
-    set(_script "${CMAKE_BINARY_DIR}/_deps/aws-c-patches/${_tree}-${template}.py")
+    set(_script "${CMAKE_BINARY_DIR}/_deps/patches/${_tree}-${template}.py")
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/${template}.py.in"
         "${_script}" @ONLY)
     file(SHA256 "${_script}" _hash)
@@ -157,17 +157,29 @@ function(envy_patch_aws_source source_dir template)
     file(WRITE "${_stamp}" "${_hash}")
 endfunction()
 
+# Have libarchive verify what it reads, to the end, and read names and dates as given.
+function(envy_patch_libarchive_read source_dir)
+    set(LIBARCHIVE_SOURCE "${source_dir}/libarchive")
+    envy_patch_source("${source_dir}" libarchive_read_patch)
+endfunction()
+
+# Have libgit2 use a proxy, or none, where curl would.
+function(envy_patch_libgit2_proxy source_dir)
+    set(LIBGIT2_SOURCE "${source_dir}/src")
+    envy_patch_source("${source_dir}" libgit2_proxy_patch)
+endfunction()
+
 # Pin every aws-c-* configuration to the static release MSVC runtime, as envy builds.
 function(envy_patch_aws_c_static_runtime aws_c_common_dir)
     set(AWS_CFLAGS_PATH "${aws_c_common_dir}/cmake/AwsCFlags.cmake")
-    envy_patch_aws_source("${aws_c_common_dir}" aws_c_static_runtime_patch)
+    envy_patch_source("${aws_c_common_dir}" aws_c_static_runtime_patch)
 endfunction()
 
 # Align aws-c-common's AVX2 base64 encoder definition with its declaration; upstream's
 # Base64url change left it a parameter short and GCC LTO warns (-Wlto-type-mismatch).
 function(envy_patch_aws_c_base64_sig aws_c_common_dir)
     set(AWS_C_COMMON_ENCODING_AVX2 "${aws_c_common_dir}/source/arch/intel/encoding_avx2.c")
-    envy_patch_aws_source("${aws_c_common_dir}" aws_c_base64_sig_patch)
+    envy_patch_source("${aws_c_common_dir}" aws_c_base64_sig_patch)
 endfunction()
 
 # Ensure s2n's feature probes include aws-lc headers instead of falling back to system
@@ -175,16 +187,16 @@ endfunction()
 function(envy_patch_s2n_feature_probes s2n_dir aws_lc_dir)
     set(S2N_CMAKELISTS "${s2n_dir}/CMakeLists.txt")
     set(AWS_LC_INCLUDE_DIR "${aws_lc_dir}/include")
-    envy_patch_aws_source("${s2n_dir}" s2n_feature_probe_patch)
+    envy_patch_source("${s2n_dir}" s2n_feature_probe_patch)
 endfunction()
 
 # Remove -Wa,--noexecstack from aws-lc and s2n assembly builds to silence lto-wrapper
 # warnings during TSAN+LTO linking. Each tree is patched and stamped on its own.
 function(envy_patch_aws_noexecstack aws_lc_dir s2n_dir)
     set(AWS_LC_CRYPTO_CMAKELISTS "${aws_lc_dir}/crypto/CMakeLists.txt")
-    envy_patch_aws_source("${aws_lc_dir}" aws_lc_noexecstack_patch)
+    envy_patch_source("${aws_lc_dir}" aws_lc_noexecstack_patch)
     set(S2N_CMAKELISTS "${s2n_dir}/CMakeLists.txt")
-    envy_patch_aws_source("${s2n_dir}" s2n_noexecstack_patch)
+    envy_patch_source("${s2n_dir}" s2n_noexecstack_patch)
 endfunction()
 
 # Make libcurl’s pkg-config metadata reference the actual zlib target we

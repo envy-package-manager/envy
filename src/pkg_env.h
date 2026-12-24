@@ -2,15 +2,19 @@
 
 #include "env_ops.h"
 #include "pkg_phase.h"
+#include "platform.h"
+#include "tui.h"
 
 #include "sol/forward.hpp"
 
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace envy {
 
+class engine;
 struct pkg;
 struct phase_context;
 
@@ -39,7 +43,30 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
 // The pre-activation env plus the ENV of p's `phase` closure, deepest first (ties by key);
 // payload phases under deploy_active also get the bin dir behind it, and kEnvPhase, when
 // its launcher finds a manifest (deploy_launcher_finds_manifest).
-shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root);
+// Children learn who runs them; `work` says which SETUP verb: kWorkCheck or pkg_work_pair.
+shell_env_t pkg_env_for_phase(pkg *p,
+                              pkg_phase phase,
+                              std::filesystem::path const &root,
+                              std::string_view work = {});
+
+// What of a package runs above a call, beside its build or spec fetch ("").
+inline constexpr char kWorkCheck[]{ " CHECK" };             // any pair's
+inline constexpr char kWorkCheckAgain[]{ " CHECK again" };  // one below a CHECK
+std::string pkg_work_pair(std::string_view pair);           // a pair, holding its lock
+
+// Whether `p`'s `work` started this process, which it may be waiting for, or not.
+bool pkg_runs_above(pkg const *p, std::string_view work);
+
+// Whether what supplies DEFAULT_SHELL did.
+bool pkg_shell_above(engine const &eng);
+
+// For cache::ensure_*, a lock_wait_spinner that says when `p`'s `work` started this call,
+// and gives up in a few seconds unless that left it in the background: each awaits the
+// other.
+platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
+                                                  std::string_view work,
+                                                  tui::section_handle section,
+                                                  std::string what);
 
 // envy.run's base env: pkg_env_for_phase at the context's phase and root (builtin_shell
 // or not), or the pre-activation env when the context names no package or no root.

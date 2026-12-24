@@ -189,6 +189,7 @@ target_link_libraries(envy_thirdparty
         picojson::picojson
         tomlc17::tomlc17
         aws-c-s3
+        $<$<NOT:$<OR:$<PLATFORM_ID:Darwin>,$<PLATFORM_ID:Windows>>>:crypto>  # aws-lc: SHA-256
 )
 
 if(APPLE)

@@ -33,6 +33,11 @@ ENVY_SHELL.POWERSHELL -- Windows only; error on Unix
 
 Platform-incompatible shells throw at runtime; all constants exist on all platforms.
 
+`CMD` runs a script as the batch file it reads like: `%%i` in `for`, delayed expansion only
+after `setlocal enabledelayedexpansion`. With `check`, the first line to fail ends it with
+that errorlevel—inside blocks too, though not a line that only closes one (`)`), continues
+(`^`), leaves a quote open or ends in an `exit`. Give that a code: `tool || exit /b` ends with 0.
+
 A manifest `DEFAULT_SHELL` overrides which shell every string verb and bare `envy.run`
 uses (see `docs/architecture.md`). Bootstrap code always gets the platform built-in
 instead: a package in any bootstrap closure (`DEFAULT_SHELL`/`PACKAGE_DEPOTS` `DEPENDS`,
@@ -49,8 +54,11 @@ envy.debug(msg)  -- Decision narrative (shown with --verbose)
 envy.info(msg)   -- Informational
 envy.warn(msg)   -- Warning
 envy.error(msg)  -- Error (does not throw)
-envy.stdout(msg) -- Direct stdout (bypasses TUI)
+envy.stdout(msg) -- Stdout, in order with the log lines; a failed write fails the command
 ```
+
+`bin`, `activate`, `package`, `product` and `export` keep stdout for the tool or the value
+they print: `envy.stdout`, `print` and `io.write` go to stderr there.
 
 ### DISPLAY (spec global)
 
@@ -91,9 +99,15 @@ Execute shell script in phase context.
   - `quiet` — suppress output (default: false)
   - `capture` — capture stdout/stderr (default: false)
   - `check` — throw on non-zero exit (default: true)
-  - `interactive` — enable TTY passthrough (default: false)
+  - `interactive` — the script gets envy's stdin, and its output reaches stderr as written,
+    so prompts work (default: false); one runs at a time. With `capture`, a prompt shows
+    only once its line ends
 
 **Returns:** `{ exit_code, stdout, stderr }`
+
+**Failure** throws `envy.run: command failed (exit code N)` or `(terminated by signal N)`,
+then the command and both streams—each cut to its first 50 and last 200 lines. Nothing is
+printed unless the error goes uncaught.
 
 **Products:** `{{name}}` in `script` is a product, rendered for this run's shell, `env` and
 `cwd`; `{{{{x}}}}` is the text `{{x}}` (`docs/products.md`, "In phase strings"). Pass data
@@ -127,7 +141,8 @@ if res.exit_code ~= 0 then error("foo not installed") end
 
 **Default cwd by phase:**
 - FETCH: tmp_dir
-- STAGE/BUILD/INSTALL: stage_dir
+- STAGE/BUILD/INSTALL: stage_dir (`work/stage/`), whatever the spec defines; string verbs
+  too, and they find the fetched files at `../../fetch`
 - SETUP pair CHECK/INSTALL: project_root
 
 **Backgrounded processes:** `envy.run` returns when the shell exits, not when its
@@ -135,17 +150,26 @@ descendants do; output a backgrounded grandchild writes after that point is drop
 Redirect it to a file to keep it — `cmd >log 2>&1 &` (bash/sh), `start /b cmd >log 2>&1`
 (cmd), `Start-Process -RedirectStandardOutput log` (powershell).
 
+**What a script leaves behind:** a phase script that fails takes everything it backgrounded
+with it, bar what left its session (`setsid`); one that succeeds leaves it running. When a
+signal ends envy (Ctrl-C, SIGTERM, SIGHUP, SIGQUIT), phase scripts and all they started are
+killed outright; SETUP and `interactive` scripts get the signal and 2 s to clean up.
+`kill -9` of envy runs no cleanup: Linux still kills the shell itself, macOS nothing.
+
+**Terminal:** phase scripts have none — reading `/dev/tty` fails instead of waiting. SETUP
+scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interactive`.
+
 ---
 
 ## File Operations
 
-All relative paths resolve against phase's run_dir.
+All relative paths resolve against phase's run_dir. An empty path (`nil` included) is an error, `envy.exists` too—never the run_dir itself; write `"."` for that.
 
 ### envy.copy(src, dst)
-Copy file or directory recursively; creates parent directories.
+Copy file or directory recursively, as `cp -R` does; creates parent directories. A tree's symlinks stay links—even dangling, or pointing outside it—while a link named as `src` is followed. Merges into an existing directory, replacing files and links in the way. Copies are dated now: Python bytecode stays valid through `envy.move`, not a copy. A directory never copies into itself.
 
 ### envy.move(src, dst)
-Move/rename file or directory.
+Move/rename file, link or directory; a file or link moves into an existing directory.
 
 ### envy.remove(path)
 Delete file or directory recursively.
@@ -227,13 +251,14 @@ envy.extract(fetch_dir .. "/sdk.tar.gz", ".", { only = { "**", "!docs/**", "!**/
 
 ### envy.extract_all(src_dir, dest_dir, [opts])
 
-Extract all archives in directory; loose (non-archive) files are copied. Archives are
-known by extension (`.zip`, `.7z`, `.tar.*`, bare `.gz`, …), not content, so a `.jar` or
-`.whl` payload stays whole. Same options as `envy.extract`, plus `archives`: filename globs
-that unpack whatever the extension (`"*.pack"`), or with `!` keep an archive whole
-(`"!docs.zip"`); an inclusion matching no file is an error. `only` spans the whole
-directory (matching loose files by filename), so one entry per archive is enough to satisfy
-the list.
+Extract all archives in directory; loose (non-archive) files are copied, directories left
+(a default or table `STAGE` copies those too, whole; `only` matches their names). Files go
+in name order, a later one overwriting an earlier one's paths. Archives are known by extension
+(`.zip`, `.7z`, `.tar.*`, bare `.gz`, …), not content, so a `.jar` or `.whl` payload stays
+whole. Same options as `envy.extract`, plus `archives`: filename globs that unpack whatever
+the extension (`"*.pack"`), or with `!` keep an archive whole (`"!docs.zip"`); an inclusion
+matching no file is an error. `only` spans the whole directory (matching loose files by
+filename), so one entry per archive is enough to satisfy the list.
 
 ```lua
 -- Take just the requested tools out of a 10 GB toolchain tarball; leave the rest packed.
@@ -263,15 +288,15 @@ Download files to destination.
 - `{ { source = "..." }, { source = "..." } }` — array of specs
 
 **spec fields:**
-- `source` — required URL
-- `sha256` — optional hash for verification
+- `source` — required URL, or a local path: relative to the phase's run_dir here (in `FETCH`, tmp_dir), beside the spec when `FETCH` declares or returns it. A `file://` URL is percent-decoded; a plain path is taken as written, `#`, `?` and `%` included. A local directory is copied whole, its symlinks as links
+- `sha256` — optional hash for verification; empty is an error, as is one on a git source
 - `ref` — required for git URLs: full commit sha, or an advertised branch/tag name
 - `submodules` — git only: `true` for every submodule, `{ selectors }` by root-relative path (`!` excludes), or `function(sm)` returning a boolean per submodule found (`sm.name`, `.path`, `.url`, `.sha`); false prunes its subtree
 - `post_data` — optional form-urlencoded body; triggers HTTP POST (HTTP/HTTPS only)
-- `dest` — optional override for cache filename (use when URL lacks a recognizable filename)
+- `dest` — optional override for the saved filename, else the decoded last component of the URL's path. Names are compared without case on every platform: `FETCH` refuses a collision, `envy.fetch` saves the second as `name-2.ext`
 
 **opts:**
-- `dest` — required, destination directory
+- `dest` — required, destination directory; relative to the phase's run_dir. A git source's own directory in it must be new or empty
 
 **Returns:** basename(s) of downloaded files.
 
@@ -304,7 +329,7 @@ envy.fetch({
 
 ### envy.commit_fetch(files)
 
-Move verified files from tmp_dir to fetch_dir. FETCH phase only. On Windows each file must be released first (see architecture.md, fetch); one still open in this envy (an unclosed `io.open`) fails at once.
+Move verified files from tmp_dir to fetch_dir. FETCH phase only. Names are relative to tmp_dir and may nest (`sub/a.txt`); an absolute one or one that leaves it is an error. On Windows each file must be released first (see architecture.md, fetch); one still open in this envy (an unclosed `io.open`) fails at once. Commit all a build needs: `envy export` of a package without `EXPORTABLE` archives fetch_dir alone.
 
 **files formats:**
 - `"filename"` — single file, no hash check
@@ -321,7 +346,7 @@ end
 
 ### envy.verify_hash(file_path, expected_sha256) → bool
 
-Verify file SHA256 hash; returns true if match, false otherwise.
+Verify file SHA256 hash; returns true if match, false otherwise. Relative paths resolve against the phase's run_dir.
 
 ```lua
 if not envy.verify_hash(file, hash) then
@@ -338,7 +363,8 @@ Every path envy hands a spec — phase arguments, `envy.package`, `envy.product`
 own separator throughout. envy assembles paths from a cache root, manifest text and
 Lua fragments, any of which may be spelled either way, so joining alone would
 otherwise yield `C:/cache/pkg\file`. Two APIs naming the same location always agree
-on spelling: `envy.product("jf")` equals `envy.package(provider) .. "jf"` exactly.
+on spelling: `envy.product("jf")` equals `envy.path.join(envy.package(provider), "jf")`
+exactly. Phase directory arguments end in a separator; `envy.package` does not.
 
 Archive entry paths (`envy.extract`'s `only` patterns) stay forward-slash on every
 platform, matching the archive formats themselves.
@@ -412,9 +438,10 @@ to bring a whole subtree — so `envy.loadenv` and `require` reach the siblings 
 
 A spec's `source` table is legal only where the closure can be found again when the spec
 is fetched: a spec's `DEPENDENCIES`. A manifest `PACKAGES` entry rejects it (a manifest
-package has no parent spec whose Lua state would hold the function), and so does a
+package has no parent spec whose Lua state would hold the function), and so do a
+`source.dependencies` entry (its declarer's state loads only once it is installed) and a
 `weak = {...}` fallback (the lookup reads an entry's own `source`, never the tables nested
-under it). Both say so at parse rather than failing at fetch time. A *bundle's* custom
+under it). All say so at parse rather than failing at fetch time. A *bundle's* custom
 fetch is the looser case — legal in every declaration shape, including inline on a
 `PACKAGES` entry, because a manifest-declared bundle runs its fetch in the manifest's own
 state; see `docs/bundles.md`.

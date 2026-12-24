@@ -44,8 +44,11 @@ inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
 inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 // The manifests whose installs hold their install lock above a process. An install names
 // its own to the children it starts meanwhile, so a command they run skips its install
-// pass rather than wait on that lock. All three are JSON (run_chain.h).
+// pass rather than wait on that lock.
 inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
+// What started a process and waits for it, per manifest (pkg_runs_above). Like the three
+// before it, JSON (run_chain.h).
+inline constexpr char kEnvRunsAbove[]{ "ENVY_RUNS_ABOVE" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 
@@ -82,7 +85,8 @@ shell_env_t env_restore(shell_env_t const &live, bool lenient = false);
 // Make this process's environment `to`, given it is `from` now: only differences written.
 void env_write_process(shell_env_t const &from, shell_env_t const &to);
 
-// The process's pre-activation environment, captured once. What phases and Lua see.
+// The process's environment outside any project, captured once: activation undone, bin
+// dirs off PATH, no ENVY_PROJECT_ROOT. What phases and Lua see.
 shell_env_t const &env_pristine();
 
 // env_pristine() as a child this process starts gets it: kEnvInstalling as the innermost

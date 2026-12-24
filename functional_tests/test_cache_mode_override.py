@@ -244,6 +244,8 @@ class TestModeOverrideAndTheMarkerCommands(_ModeOverrideBase):
 
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn(f"Previous: {self.user_wide}", r.stdout)
+        self.assertEqual(1, len(list((self.user_wide / "activate").iterdir())),
+                         "shells activated under the override were not told to refresh")
         self.assertEqual({"local"}, self.recorded())
         self.assertEqual(self.local_tree(), self.root("shared"))
 

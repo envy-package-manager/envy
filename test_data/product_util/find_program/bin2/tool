@@ -1,0 +1,4 @@
+#!/bin/sh
+# envy-managed: a bin-dir script, as far as a PATH search can tell.
+# product_util_find_program fixture: found, never run.
+exit 1

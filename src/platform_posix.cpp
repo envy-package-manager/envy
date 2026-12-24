@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,7 +39,37 @@
 
 extern "C" char **environ;
 
+namespace {
+
+mode_t const s_umask{ [] {  // reading it sets it, for every thread: before there are any
+  mode_t const inherited{ ::umask(0) };
+  ::umask(inherited);
+  return inherited;
+}() };
+
+rlimit s_inherited_files{};
+bool s_files_raised{ false };
+
+}  // namespace
+
+// libarchive's umask(2) (cmake/deps/LibArchive.cmake), which it calls for every entry: a
+// script another thread forked meanwhile ran, and made files, with mask 0.
+extern "C" mode_t envy_umask(mode_t) { return s_umask; }
+
 namespace envy::platform {
+
+void raise_open_file_limit() {
+  constexpr rlim_t kWanted{ 10240 };  // OPEN_MAX, the most macOS accepts
+  if (::getrlimit(RLIMIT_NOFILE, &s_inherited_files) == -1) { return; }
+  rlimit raised{ s_inherited_files };
+  raised.rlim_cur = std::min(raised.rlim_max, kWanted);
+  if (raised.rlim_cur <= s_inherited_files.rlim_cur) { return; }
+  s_files_raised = ::setrlimit(RLIMIT_NOFILE, &raised) == 0;
+}
+
+void restore_open_file_limit() noexcept {
+  if (s_files_raised) { ::setrlimit(RLIMIT_NOFILE, &s_inherited_files); }
+}
 
 struct file_lock::impl {
   int fd;
@@ -190,12 +221,20 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
     // open-ended — the only kind worth announcing. The mutex above serializes threads of
     // this run, which the engine already keys apart, so it stays silent.
     if (::fcntl(fd, F_SETLK, &fl) == -1) {
-      bool const held{ errno == EAGAIN || errno == EACCES };
+      bool held{ errno == EAGAIN || errno == EACCES };
       if (held && !wait) {
         ::close(fd);
         return nullptr;
       }
-      if (held && on_contended) { on_contended(); }
+      try {
+        while (held && on_contended && on_contended()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds{ 100 });
+          held = ::fcntl(fd, F_SETLK, &fl) == -1;
+        }
+      } catch (...) {
+        ::close(fd);
+        throw;
+      }
 
       // The kernel's deadlock check treats each process as one owner, so two envys can
       // hit EDEADLK on a cycle no thread is in. No waiter here holds a lock: retry.
@@ -261,12 +300,27 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
   return std::filesystem::path{ buf.data() };
 }
 
-void touch_file(std::filesystem::path const &path) {
-  int const fd{ ::open(path.c_str(), O_CREAT | O_WRONLY, 0644) };
+void touch_file(std::filesystem::path const &path, std::string_view content) {
+  int const fd{ ::open(path.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644) };
   if (fd == -1) {
     throw_system_error(errno, std::system_category(), { "Failed to touch file: ", path });
   }
+  if (!content.empty() && ::write(fd, content.data(), content.size()) !=
+                              static_cast<ssize_t>(content.size())) {
+    int const err{ errno };
+    ::close(fd);
+    ::unlink(path.c_str());  // the caller fails, and a marker is believed if it exists
+    throw_system_error(err, std::system_category(), { "Failed to write file: ", path });
+  }
   ::close(fd);
+}
+
+std::int64_t file_date(std::filesystem::path const &path) {
+  struct stat st{};
+  if (::stat(path.c_str(), &st) != 0) {
+    throw_system_error(errno, std::system_category(), { "Failed to stat: ", path });
+  }
+  return st.st_mtime;
 }
 
 void flush_directory(std::filesystem::path const &) {
@@ -401,6 +455,13 @@ std::string volume_key(std::filesystem::path const &dir) {
              : std::to_string(static_cast<unsigned long long>(st.st_dev));
 }
 
+std::string hard_link_key(std::filesystem::path const &path) {
+  struct stat st;
+  if (::stat(path.c_str(), &st) || st.st_nlink < 2) { return {}; }
+  return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
+         std::to_string(static_cast<unsigned long long>(st.st_ino));
+}
+
 symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   // No account lacks the right; a filesystem can. A private directory means no name of
   // anyone else's is touched.
@@ -466,11 +527,6 @@ bool remove_empty_dir(std::filesystem::path const &path) {
   return ::rmdir(path.c_str()) == 0;
 }
 
-bool make_dir(std::filesystem::path const &path) {
-  // 0777 is the mode before the umask, which is what mkdir -p and create_directory use.
-  return ::mkdir(path.c_str(), 0777) == 0 || errno == EEXIST;
-}
-
 bool clone_file(std::filesystem::path const &src, std::filesystem::path const &dst) {
 #if defined(__APPLE__)
   // Carries the mode, the times and the xattrs with it, which a copy_file does not; none
@@ -525,6 +581,7 @@ int exec_process(std::filesystem::path const &binary,
   for (auto &e : env) { envp.push_back(e.data()); }
   envp.push_back(nullptr);
 
+  restore_open_file_limit();
   execve(binary.c_str(), argv, envp.data());
   throw_runtime_error({ "exec_process: execve failed: ", std::strerror(errno) });
 }

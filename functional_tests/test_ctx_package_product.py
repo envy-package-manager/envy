@@ -289,8 +289,8 @@ DEPENDENCIES = {{
 
 STAGE = function(fetch_dir, stage_dir, tmp_dir, options)
   local val = envy.product("tool")
-  -- "." spans either separator; envy.product returns the platform's own.
-  assert(val:match("bin.tool"), "expected product path")
+  -- As docs/lua_api.md has it: same spelling, whatever the platform's separator.
+  assert(val == envy.path.join(envy.package("local.product_provider@v1"), "bin/tool"), val)
 end
 
 INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)

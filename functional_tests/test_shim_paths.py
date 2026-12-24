@@ -56,6 +56,19 @@ class TestShimPaths(_ProductRunBase):
         proj = self.dumping_project("R&D ^x (y)")
         self.runs([self.wrapper(proj)], "x", "a&b")
 
+    @unittest.skipUnless(WINDOWS, "cmd's delayed expansion")
+    def test_an_exclamation_mark_in_the_bin_dirs_path_is_refused_by_name(self):
+        """envy.bat reads its own path under delayed expansion, which drops the `!`: it
+        must not report the envy.lua of a directory that isn't there as missing."""
+        proj = self.dumping_project("hot!fix (y)")
+        for argv in ([self.wrapper(proj)], [self.launcher(proj), "--version"]):
+            with self.subTest(argv=argv):
+                r = self.call(argv)
+                self.assertEqual(1, r.returncode, r.stderr)
+                self.assertIn("cannot run from a path containing '!'", r.stderr)
+                self.assertIn("hot!fix (y)", r.stderr)
+                self.assertNotIn("envy.lua not found", r.stderr)
+
     @unittest.skipUnless(WINDOWS, "the shim is Windows' product script")
     def test_a_non_ascii_bin_dir_runs_the_product(self):
         # The path crosses the environment as UTF-16 and reaches envy as UTF-8; no ANSI

@@ -35,14 +35,22 @@ struct phase_context {
   // `root` for dependencies' ENV in this phase: the package's tmp dir. Unset falls back to
   // lock's tmp dir; with neither, only the pre-activation env applies.
   std::optional<std::filesystem::path> env_root;
+
+  std::string work{};  // a SETUP verb's, for pkg_env_for_phase
 };
 
 // Get phase context from Lua registry (returns nullptr if not in phase execution)
 phase_context const *lua_phase_context_get(sol::this_state ts);
 
-// A path from Lua (UTF-8); a relative one anchors to the phase's run_dir, else its
-// stage_dir, else cwd.
-std::filesystem::path lua_phase_context_resolve(sol::this_state ts, std::string_view utf8);
+// What a relative path from Lua is relative to: the phase's run_dir, else its stage_dir,
+// else cwd.
+std::filesystem::path lua_phase_context_dir(sol::this_state ts);
+
+// A path from Lua (UTF-8), anchored there when relative. Empty throws naming `fn`: sol
+// reads nil as "", which would name that whole directory.
+std::filesystem::path lua_phase_context_resolve(sol::this_state ts,
+                                                std::string_view utf8,
+                                                char const *fn);
 
 // Whole-file IO for envy.* functions; paths resolve as above, errors name `fn` and the
 // path. A write creates parent directories and replaces the file atomically, exec bit
@@ -68,7 +76,8 @@ class phase_context_guard : unmovable {
                       lua_State *L,
                       std::optional<std::filesystem::path> run_dir = std::nullopt,
                       cache::scoped_entry_lock const *lock = nullptr,
-                      std::optional<std::filesystem::path> env_root = std::nullopt);
+                      std::optional<std::filesystem::path> env_root = std::nullopt,
+                      std::string work = {});
   ~phase_context_guard();
 
  private:

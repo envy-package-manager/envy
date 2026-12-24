@@ -61,25 +61,16 @@ struct temp_cache_fixture {
   std::unique_ptr<envy::cache> cache;
 };
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "repeated mark_install_complete calls are safe") {
-  auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
+TEST_CASE_FIXTURE(temp_cache_fixture,
+                  "an entry that cannot be marked complete throws and is abandoned") {
+  auto result{ cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef") };
   REQUIRE(result.lock != nullptr);
+  std::ofstream{ result.pkg_path / "output.txt" } << "installed";
 
-  // Write something to install_dir
-  auto install_file = result.lock->install_dir() / "output.txt";
-  {
-    std::ofstream ofs{ install_file };
-    ofs << "installed";
-  }  // Ensure file is closed before calling mark_install_complete
-
-  // Call mark_install_complete once (multiple calls tested in destructor idempotency)
-  result.lock->mark_install_complete();
-
-  // Should complete successfully without error
-  CHECK(true);
-
-  // Explicitly destroy the lock before fixture destructor runs
+  std::filesystem::create_directory(result.entry_path / "envy-complete");  // in its way
+  CHECK_THROWS_AS(result.lock->mark_install_complete(), std::system_error);
   result.lock.reset();
+  CHECK_FALSE(std::filesystem::exists(result.pkg_path));
 }
 
 TEST_CASE_FIXTURE(temp_cache_fixture, "cache root path") {
@@ -237,26 +228,30 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "ensure_pkg creates locks directory on dem
   result.lock.reset();
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "mark_fetch_complete creates sentinel") {
+TEST_CASE_FIXTURE(temp_cache_fixture,
+                  "an import's word is kept outside fetch/ and taken once") {
   auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
   REQUIRE(result.lock != nullptr);
 
-  CHECK_FALSE(result.lock->is_fetch_complete());
-  result.lock->mark_fetch_complete();
-  CHECK(result.lock->is_fetch_complete());
-  CHECK(std::filesystem::exists(result.lock->fetch_dir() / "envy-complete"));
+  CHECK_FALSE(result.lock->use_fetch_import());
+  result.lock->mark_fetch_imported();
+  CHECK(result.lock->is_fetch_imported());
+  CHECK(std::filesystem::is_empty(result.lock->fetch_dir()));
+  CHECK(result.lock->use_fetch_import());
+  CHECK_FALSE(result.lock->is_fetch_imported());
+  CHECK_FALSE(result.lock->use_fetch_import());
   result.lock.reset();
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete") {
-  // First acquisition: populate fetch/ and mark complete
+TEST_CASE_FIXTURE(temp_cache_fixture, "an imported fetch_dir and its marker preserved") {
+  // First acquisition: populate fetch/ and mark it imported
   {
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
     auto fetch_file = result.lock->fetch_dir() / "payload.tar.gz";
     std::ofstream{ fetch_file } << "large download";
-    result.lock->mark_fetch_complete();
+    result.lock->mark_fetch_imported();
   }
 
   // Second acquisition: verify fetch/ survived
@@ -264,7 +259,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete"
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
-    CHECK(result.lock->is_fetch_complete());
+    CHECK(result.lock->is_fetch_imported());
     auto fetch_file = result.lock->fetch_dir() / "payload.tar.gz";
     CHECK(std::filesystem::exists(fetch_file));
 
@@ -274,15 +269,14 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete"
   }
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when not marked complete") {
-  // First acquisition: populate fetch/ but don't mark complete (simulates crash)
+TEST_CASE_FIXTURE(temp_cache_fixture, "a failed attempt's fetch_dir preserved") {
+  // First acquisition: populate fetch/, complete nothing (simulates crash)
   {
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
     auto fetch_file = result.lock->fetch_dir() / "partial.tar.gz";
     std::ofstream{ fetch_file } << "incomplete";
-    // Note: intentionally not calling mark_fetch_complete()
   }
 
   // Second acquisition: verify fetch/ was preserved for per-file caching
@@ -290,7 +284,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when not marked compl
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
-    CHECK_FALSE(result.lock->is_fetch_complete());
+    CHECK_FALSE(result.lock->is_fetch_imported());
     auto fetch_file = result.lock->fetch_dir() / "partial.tar.gz";
     CHECK(std::filesystem::exists(fetch_file));
 
@@ -380,107 +374,6 @@ TEST_CASE_FIXTURE(temp_cache_fixture,
 }
 
 TEST_CASE_FIXTURE(temp_cache_fixture,
-                  "user-managed package with empty dirs purges entire entry_dir") {
-  std::filesystem::path entry_dir;
-
-  // Acquire lock, mark as user-managed, leave directories empty
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-    entry_dir = result.entry_path;
-
-    // Mark as user-managed (simulates check phase marking)
-    result.lock->mark_user_managed();
-
-    // Don't write any files, don't call mark_install_complete()
-  }
-  // Lock destructor should purge entire entry_dir
-
-  // Verify entire entry_dir was deleted
-  CHECK_FALSE(std::filesystem::exists(entry_dir));
-}
-
-TEST_CASE_FIXTURE(
-    temp_cache_fixture,
-    "user-managed package with fetch_dir populated purges entire entry_dir") {
-  std::filesystem::path entry_dir;
-  std::filesystem::path fetch_file;
-
-  // Acquire lock, mark as user-managed, populate fetch_dir
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-    entry_dir = result.entry_path;
-
-    // Write file to fetch_dir
-    fetch_file = result.lock->fetch_dir() / "downloaded.tar.gz";
-    std::ofstream{ fetch_file } << "large payload";
-
-    // Mark as user-managed
-    result.lock->mark_user_managed();
-
-    // Don't call mark_install_complete()
-  }
-  // Lock destructor should purge entire entry_dir (including fetch_dir)
-
-  // Verify entire entry_dir was deleted (including fetch_dir with contents)
-  CHECK_FALSE(std::filesystem::exists(entry_dir));
-  CHECK_FALSE(std::filesystem::exists(fetch_file));
-}
-
-TEST_CASE_FIXTURE(
-    temp_cache_fixture,
-    "user-managed package with install_dir populated purges entire entry_dir") {
-  std::filesystem::path entry_dir;
-
-  // Acquire lock, mark as user-managed, populate install_dir
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-    entry_dir = result.entry_path;
-
-    // Write file to install_dir
-    auto install_file = result.lock->install_dir() / "artifact.so";
-    std::ofstream{ install_file } << "compiled binary";
-
-    // Mark as user-managed
-    result.lock->mark_user_managed();
-
-    // Don't call mark_install_complete()
-  }
-  // Lock destructor should purge entire entry_dir (including install_dir)
-
-  // Verify entire entry_dir was deleted
-  CHECK_FALSE(std::filesystem::exists(entry_dir));
-}
-
-TEST_CASE_FIXTURE(temp_cache_fixture,
-                  "user-managed package with all dirs populated purges entire entry_dir") {
-  std::filesystem::path entry_dir;
-
-  // Acquire lock, mark as user-managed, populate fetch/stage/install dirs
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-    entry_dir = result.entry_path;
-
-    // Write files to all workspace directories
-    std::ofstream{ result.lock->fetch_dir() / "downloaded.tar.gz" } << "fetch payload";
-    std::ofstream{ result.lock->stage_dir() / "extracted.txt" } << "stage payload";
-    std::ofstream{ result.lock->install_dir() / "artifact.so" } << "install payload";
-
-    // Mark as user-managed
-    result.lock->mark_user_managed();
-
-    // Don't call mark_install_complete()
-  }
-  // Lock destructor should purge entire entry_dir (all subdirectories)
-
-  // Verify entire entry_dir was deleted
-  CHECK_FALSE(std::filesystem::exists(entry_dir));
-}
-
-TEST_CASE_FIXTURE(temp_cache_fixture,
                   "lock file deletion attempted on successful completion") {
   std::filesystem::path lock_path;
 
@@ -501,68 +394,6 @@ TEST_CASE_FIXTURE(temp_cache_fixture,
   // Lock destructor attempts to delete lock file
 
   // Lock file should be deleted (no other process holding it in this test)
-  CHECK_FALSE(std::filesystem::exists(lock_path));
-}
-
-TEST_CASE_FIXTURE(temp_cache_fixture,
-                  "lock file deletion attempted on user-managed purge") {
-  std::filesystem::path lock_path;
-
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-
-    lock_path = temp_root / "locks" / "packages.foo-darwin-arm64-blake3-deadbeef.lock";
-
-    // Verify lock file exists while lock is held
-    CHECK(std::filesystem::exists(lock_path));
-
-    // Mark as user-managed
-    result.lock->mark_user_managed();
-  }
-  // Lock destructor attempts to delete lock file
-
-  // Lock file should be deleted
-  CHECK_FALSE(std::filesystem::exists(lock_path));
-}
-
-TEST_CASE_FIXTURE(temp_cache_fixture,
-                  "user-managed complete cleanup: entry_dir and lock file both deleted") {
-  std::filesystem::path entry_dir;
-  std::filesystem::path lock_path;
-
-  {
-    auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
-    REQUIRE(result.lock != nullptr);
-
-    entry_dir = result.entry_path;
-    lock_path = temp_root / "locks" / "packages.foo-darwin-arm64-blake3-deadbeef.lock";
-
-    // Verify both exist while lock is held
-    CHECK(std::filesystem::exists(entry_dir));
-    CHECK(std::filesystem::exists(lock_path));
-
-    // Populate all directories to ensure they get cleaned up
-    std::ofstream{ result.lock->fetch_dir() / "download.tar.gz" } << "fetch data";
-    std::ofstream{ result.lock->stage_dir() / "staged.txt" } << "stage data";
-    std::ofstream{ result.lock->install_dir() / "binary.so" } << "install data";
-
-    // Verify subdirectories exist
-    CHECK(std::filesystem::exists(result.lock->fetch_dir() / "download.tar.gz"));
-    CHECK(std::filesystem::exists(result.lock->stage_dir() / "staged.txt"));
-    CHECK(std::filesystem::exists(result.lock->install_dir() / "binary.so"));
-
-    // Mark as user-managed
-    result.lock->mark_user_managed();
-  }
-  // scoped_entry_lock destructor runs first: purges entry_dir
-  // Then file_lock destructor runs: deletes lock file
-
-  // Verify complete cleanup: both entry_dir and lock file deleted
-  CHECK_FALSE(std::filesystem::exists(entry_dir));
-  CHECK_FALSE(std::filesystem::exists(entry_dir / "fetch"));
-  CHECK_FALSE(std::filesystem::exists(entry_dir / "stage"));
-  CHECK_FALSE(std::filesystem::exists(entry_dir / "work"));
   CHECK_FALSE(std::filesystem::exists(lock_path));
 }
 
@@ -630,6 +461,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture,
     // Populate both fetch/ and pkg/
     fetch_file = result.lock->fetch_dir() / "downloaded.tar.gz";
     std::ofstream{ fetch_file } << "big payload";
+    result.lock->mark_fetched();
     std::ofstream{ result.lock->install_dir() / "binary.so" } << "installed";
 
     result.lock->mark_preserve_fetch();

@@ -1,7 +1,10 @@
 #include "engine.h"
 
 #include "deploy.h"
+#include "envy_release.h"
+#include "fetch.h"
 #include "lua_ctx/lua_phase_context.h"
+#include "lua_error_formatter.h"
 #include "manifest.h"
 #include "package_depot.h"
 #include "phases/phase_build.h"
@@ -16,17 +19,23 @@
 #include "phases/phase_stage.h"
 #include "phases/phase_vendor.h"
 #include "pkg.h"
+#include "pkg_env.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
 #include "platform.h"
 #include "product_util.h"
 #include "tui.h"
+#include "tui_actions.h"
+#include "uri.h"
 #include "util.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
+#include <exception>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -36,6 +45,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -78,8 +88,16 @@ constexpr std::array<phase_func_t, pkg_phase_count> phase_dispatch_table{
 // "current" phase in legacy trace terms is the last completed step, w - 1.
 constexpr pkg_phase phase_from_watermark(int w) { return static_cast<pkg_phase>(w - 1); }
 
+constexpr std::string_view kSetupPairInfix{ "#setup:" };
+
+// Where a SETUP pair's key leaves its package's; npos for any other task's. A package's
+// options may spell the infix too, but they end in '}', which no pair's name holds.
+constexpr size_t setup_pair_at(std::string_view key) {
+  return key.ends_with('}') ? std::string_view::npos : key.rfind(kSetupPairInfix);
+}
+
 constexpr bool is_setup_pair_key(std::string_view key) {
-  return key.find("#setup:") != std::string_view::npos;
+  return setup_pair_at(key) != std::string_view::npos;
 }
 
 // Engine-owned task keys ("#depot", "#default_shell"): not packages, and pkg_key
@@ -88,6 +106,15 @@ constexpr bool is_engine_task_key(std::string_view key) { return key.starts_with
 
 // The synthetic package a manifest-wide DEFAULT_SHELL function authorizes against.
 constexpr char kDefaultShellConsumerIdentity[]{ "envy.DEFAULT_SHELL@v1" };
+
+// The verb `p` last ran, as specs spell it; on_start's work is the spec fetch's.
+std::string last_verb(pkg const *p) {
+  pkg_phase const phase{ p->current_phase };
+  std::string verb{ pkg_phase_name(phase == pkg_phase::none ? pkg_phase::spec_fetch
+                                                            : phase) };
+  for (char &c : verb) { c = static_cast<char>(std::toupper(c)); }
+  return verb;
+}
 
 // Machine-stable kind for the trace: which built-in, or which custom form.
 constexpr std::string_view shell_kind_name(resolved_shell const &shell) {
@@ -307,99 +334,6 @@ void trace_product_resolution(pkg const *consumer,
              .via = via);
 }
 
-void resolve_identity_ref(pkg *p,
-                          pkg::weak_reference *wr,
-                          engine::weak_resolution_result &result,
-                          std::vector<std::string> &ambiguity_messages,
-                          engine &eng) {
-  auto matches{ eng.find_matches(wr->query) };
-
-  if (matches.size() == 1) {
-    pkg *dep{ matches[0] };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    // A match can be interned but unstarted (DEFAULT_SHELL.DEPENDS is), and an edge
-    // only ratchets a target — it never spawns the worker that would satisfy it.
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    ++result.resolved;
-    return;
-  }
-
-  if (matches.size() > 1) {
-    // find_matches walks an unordered map; sort so one graph always reports one
-    // message.
-    util_sort(matches, [](pkg const *a, pkg const *b) {
-      return a->key.canonical() < b->key.canonical();
-    });
-    std::ostringstream oss;
-    oss << "Reference '" << wr->query << "' in spec '" << p->cfg->identity
-        << "' is ambiguous: ";
-    for (size_t i = 0; i < matches.size(); ++i) {
-      if (i) { oss << ", "; }
-      oss << matches[i]->key.canonical();
-    }
-    ambiguity_messages.push_back(oss.str());
-    return;
-  }
-
-  if (wr->fallback) {
-    wr->fallback->parent = p->cfg;
-
-    pkg *dep{ eng.ensure_pkg(wr->fallback) };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    ++result.fallbacks_started;
-  }
-}
-
-// `registry_provider` is the registry's answer for wr->query, already read under
-// the engine's mutex_ by the caller — worker threads publish into that map
-// concurrently, so it must never be traversed here.
-void resolve_product_ref(pkg *p,
-                         pkg::weak_reference *wr,
-                         engine::weak_resolution_result &result,
-                         pkg *registry_provider,
-                         engine &eng) {
-  if (registry_provider) {
-    pkg *dep{ registry_provider };
-
-    if (!wr->constraint_identity.empty() &&
-        dep->cfg->identity != wr->constraint_identity) {
-      throw_runtime_error({ "Product '",
-                            wr->query,
-                            "' in spec '",
-                            p->cfg->identity,
-                            "' must come from '",
-                            wr->constraint_identity,
-                            "', but provider is '",
-                            dep->cfg->identity,
-                            "'" });
-    }
-
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    record_resolution(p, wr, dep);
-    trace_product_resolution(p, wr, dep, "registry");
-    ++result.resolved;
-    return;
-  }
-
-  if (wr->fallback) {
-    wr->fallback->parent = p->cfg;
-
-    pkg *dep{ eng.ensure_pkg(wr->fallback) };
-    eng.wire_dependency(p, dep, wr->needed_by);
-    merge_setup_selection(dep, wr->setup, p->cfg);
-    eng.start_pkg_thread(dep, pkg_phase::spec_fetch);
-    record_resolution(p, wr, dep);
-    trace_product_resolution(p, wr, dep, "fallback");
-    ++result.fallbacks_started;
-  }
-}
-
 }  // namespace
 
 void engine::wire_dependency(pkg *parent,
@@ -452,11 +386,19 @@ void engine::wire_dependency(pkg *parent,
   propagate_closures(parent, dep);
 }
 
-engine::engine(cache &cache, manifest const *manifest)
+engine::engine(cache &cache, manifest const *manifest, platform_target target)
     : cache_(cache),
       manifest_(manifest),
+      target_(target),
       default_shell_decl_(manifest ? manifest->get_default_shell() : default_shell_decl{}),
-      core_(make_trace_observer()) {}
+      core_(make_trace_observer()) {
+  if (!manifest) { return; }
+  for (pkg_cfg const *cfg : manifest->packages) {
+    if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
+      manifest_setups_.emplace_back(*cfg, cfg);
+    }
+  }
+}
 
 engine::~engine() = default;  // core_ (declared last) fails + joins workers first
 
@@ -563,12 +505,53 @@ task_engine::task_config engine::make_pkg_task_config(pkg *p) {
     return false;
   };
 
+  cfg.describe_error = [p](std::string const &error) {
+    return format_pkg_error(*p->cfg, last_verb(p), error);
+  };
+
   cfg.on_failed = [this, p] {
-    if (!p->spec_fetch_completed) { on_spec_fetch_complete(); }
     if (p->lock) { p->lock.reset(); }  // on the acquiring thread, not at teardown
+    report_failed_pkg(p);
+    if (!p->spec_fetch_completed) { on_spec_fetch_complete(); }
   };
 
   return cfg;
+}
+
+void engine::log_failure(std::string const &key) {
+  auto const f{ core_.failure_of(key) };
+  if (resolving_ || f.error.empty() || !f.origin.empty()) { return; }
+  {
+    std::lock_guard const lock(mutex_);
+    if (!logged_failures_.insert(f.error).second) { return; }
+  }
+  tui::error("%s", f.error.c_str());
+}
+
+void engine::report_failed_pkg(pkg *p) {
+  auto const f{ core_.failure_of(p->key.canonical()) };
+  if (resolving_ || f.error.empty()) { return; }
+
+  std::string const pair_prefix{ f.key + std::string{ kSetupPairInfix } };
+  bool const own_pair{ f.origin.starts_with(pair_prefix) };
+  if (f.origin.empty() || own_pair) {
+    tui::section_set_outcome(
+        p->tui_section,
+        tui::section_frame{
+            .label = "[" + p->cfg->identity + "]",
+            .content = tui::static_text_data{
+                .text =
+                    "failed: " + (own_pair ? "SETUP." + f.origin.substr(pair_prefix.size())
+                                           : last_verb(p)) } });
+    log_failure(f.key);
+  } else {
+    tui::log_ctx_scope const log_ctx{ p->cfg->identity };
+    tui_actions::report_outcome(p->tui_section,
+                                p->cfg->identity,
+                                "skipped: " + f.origin + " failed",
+                                true,
+                                p->display);
+  }
 }
 
 std::unique_ptr<pkg> engine::make_pkg(pkg_cfg const *cfg,
@@ -610,7 +593,12 @@ pkg *engine::ensure_pkg(pkg_cfg const *cfg) {
     }
     result = it->second.get();
 
-    if (inserted) { ENVY_TRACE(spec_registered, cfg->identity, .key = key.canonical()); }
+    if (inserted) {
+      ENVY_TRACE(spec_registered, cfg->identity, .key = key.canonical());
+      for (auto const &[selected, entry] : manifest_setups_) {
+        if (selected == key) { merge_setup_selection(result, *entry->setup, nullptr); }
+      }
+    }
 
     // A second cfg for an existing key: the source is not part of the key, so make
     // sure the two declarations agree about what to fetch.
@@ -619,8 +607,11 @@ pkg *engine::ensure_pkg(pkg_cfg const *cfg) {
     }
 
     // Merge explicit SETUP selection across referrers (union). Selection is
-    // explicit-only: a referrer that omits `setup` requests nothing.
-    if (cfg->setup) { merge_setup_selection(result, *cfg->setup, cfg->parent); }
+    // explicit-only: a referrer that omits `setup` requests nothing. Another platform's
+    // entry selects nothing here, even in its own graph, whose fetch closures run.
+    if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
+      merge_setup_selection(result, *cfg->setup, cfg->parent);
+    }
 
     // Task creation must be atomic with the packages_ insert (still under
     // mutex_; engine mutex -> core mutex ordering, never reversed): a second
@@ -647,7 +638,9 @@ pkg *engine::find_exact(pkg_key const &key) const {
 pkg *engine::find_product_provider(std::string const &product_name) const {
   std::lock_guard const lock(mutex_);
   auto const it{ product_registry_.find(product_name) };
-  return it == product_registry_.end() ? nullptr : it->second;
+  if (it == product_registry_.end()) { return nullptr; }
+  pkg *const p{ it->second.p };
+  return product_util_offers(p, product_name) ? p : nullptr;
 }
 
 std::vector<product_info> engine::collect_all_products() const {
@@ -693,7 +686,8 @@ std::vector<product_info> engine::collect_all_products() const {
   }
 
   util_sort(infos, [](product_info const &a, product_info const &b) {
-    return a.product_name < b.product_name;
+    return std::tie(a.product_name, a.provider_canonical) <
+           std::tie(b.product_name, b.provider_canonical);
   });
 
   return infos;
@@ -730,9 +724,15 @@ void engine::extend_to_completion(pkg_key const &key) {
   core_.extend_to_done(key.canonical());
 }
 
-void engine::wait_for_completion(pkg_key const &key) {
-  std::string const canonical{ key.canonical() };
-  core_.wait_at(canonical, core_.step_count(canonical));
+void engine::wait_for_completion(std::vector<pkg_key> const &keys) {
+  bool failed{ false };
+  for (auto const &key : keys) {
+    std::string const canonical{ key.canonical() };
+    try {
+      core_.wait_at(canonical, core_.step_count(canonical));
+    } catch (task_failed_error const &) { failed = true; }
+  }
+  if (failed) { throw_if_failed(); }
 }
 
 void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pair_names) {
@@ -740,7 +740,7 @@ void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pa
   // target of a selected pair is itself selected.
   std::unordered_map<std::string, std::string> key_of;
   for (auto const &name : pair_names) {
-    key_of.emplace(name, parent->key.canonical() + "#setup:" + name);
+    key_of.emplace(name, parent->key.canonical() + std::string{ kSetupPairInfix } + name);
   }
 
   for (auto const &name : pair_names) {
@@ -763,9 +763,15 @@ void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pa
     cfg.step = [this, parent, name, section](int) {
       tui::log_ctx_scope const log_ctx{ parent->cfg->identity };
       run_setup_pair(parent, *this, name, section);
-      tui::section_delete(
-          section);  // the package's row is the outcome; a failure keeps this
+      tui::section_delete(section);  // the package's row is the outcome
       return false;
+    };
+    cfg.describe_error = [parent, name](std::string const &error) {
+      return format_pkg_error(*parent->cfg, "SETUP." + name, error);
+    };
+    cfg.on_failed = [this, key, section] {
+      tui::section_delete(section);
+      log_failure(key);
     };
 
     if (!core_.ensure_task(std::move(cfg))) {
@@ -776,17 +782,17 @@ void engine::run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pa
   // Edges are baked into each config, so start order is irrelevant.
   for (auto const &name : pair_names) { core_.start_task(key_of.at(name), 1); }
 
-  // Wait for every pair so one bad pair doesn't mask the others, but re-throw only the
-  // first verbatim: joining them would store a third string nothing can dedup against.
-  std::string first_error;
+  // Wait for every pair so one bad pair doesn't mask the others; each reports itself, so
+  // the package inherits only the first.
+  std::exception_ptr first_error;
   for (auto const &name : pair_names) {
     try {
       core_.wait_at(key_of.at(name), 1);
-    } catch (std::exception const &e) {
-      if (first_error.empty()) { first_error = e.what(); }
+    } catch (std::exception const &) {
+      if (!first_error) { first_error = std::current_exception(); }
     }
   }
-  if (!first_error.empty()) { throw_runtime_error({ first_error }); }
+  if (first_error) { std::rethrow_exception(first_error); }
 }
 
 void engine::extend_dependencies_to_completion(pkg *p) {
@@ -880,7 +886,7 @@ package_depot_index const *engine::depot_index_for(pkg *p) {
              .result = bootstrap ? "bootstrap" : (failed ? "failed" : "ready"));
 
   if (bootstrap) { return nullptr; }
-  if (failed) { throw_runtime_error({ depot_error_ }); }
+  if (failed) { core_.wait_at(kDepotTaskKey, 1); }  // throws what it died of
   return depot_index_ ? &*depot_index_ : nullptr;
 }
 
@@ -890,136 +896,117 @@ void engine::ensure_depot_task_started() {
     cfg.key = kDepotTaskKey;
     cfg.step_count = 1;
     cfg.on_start = [this] {
-      try {
-        depot_edge_deps_ = spawn_depot_dependencies();
-      } catch (std::exception const &e) {
-        depot_error_ = std::string{ "package depot: " } + e.what();
-        throw_runtime_error({ depot_error_ });  // task and waiters store one message
+      intern_depot_deps();
+      for (auto const &[_, deps] : depot_fn_deps_) {
+        for (pkg *dep : deps) { start_pkg_thread(dep, pkg_phase::completion); }
       }
     };
     cfg.edges = [this](int) {
       std::vector<task_engine::edge> edges;
-      edges.reserve(depot_edge_deps_.size());
-      for (pkg *dep : depot_edge_deps_) {
-        edges.push_back({ dep->key.canonical(),
-                          kDependencySatisfiedWatermark,
-                          kDependencyRunThroughWatermark });
+      for (auto const &[_, deps] : depot_fn_deps_) {
+        for (pkg *dep : deps) {
+          edges.push_back({ dep->key.canonical(),
+                            kDependencySatisfiedWatermark,
+                            kDependencyRunThroughWatermark });
+        }
       }
       return edges;
     };
     cfg.step = [this](int) {
-      try {
-        run_depot_step();
-      } catch (std::exception const &e) {
-        // Throw what the waiters get: a bare rethrow would store the unprefixed
-        // message here and defeat aggregated_failures' dedup.
-        depot_error_ = std::string{ "package depot: " } + e.what();
-        throw_runtime_error({ depot_error_ });
-      }
+      run_depot_step();
       return false;
     };
+    cfg.describe_error = [](std::string const &e) { return "package depot: " + e; };
     cfg.on_failed = [this] {
-      if (depot_error_.empty()) { depot_error_ = "package depot: dependency failed"; }
       depot_state_ = task_state::FAILED;
+      log_failure(kDepotTaskKey);
     };
 
     if (!core_.ensure_task(std::move(cfg))) {
       throw_runtime_error({ "depot task key collides with existing task" });
     }
-    core_.start_task(kDepotTaskKey, 1);
+    start_shared_task(kDepotTaskKey);
   });
 }
 
-std::vector<pkg *> engine::spawn_depot_dependencies() {
-  std::vector<pkg *> edge_deps;
-  std::unordered_set<pkg *> seen;
-
-  for (auto const &src : manifest_->package_depots) {
-    auto const *fn{ std::get_if<manifest::depot_fetch_fn>(&src) };
-    if (!fn) { continue; }
-
-    std::vector<pkg *> fn_deps;
-    if (!fn->depends.empty()) {
-      auto const cfgs{
-        engine_resolve_targets(manifest_->packages, fn->depends, "package-depot")
-      };
-      fn_deps.reserve(cfgs.size());
-      for (auto const *cfg : cfgs) {
-        pkg *dep{ ensure_pkg(cfg) };
-        mark_closure(dep, pkg_closure::depot_bootstrap, "a PACKAGE_DEPOTS dependency");
-        fn_deps.push_back(dep);
-        if (seen.insert(dep).second) {
-          edge_deps.push_back(dep);
-          // Run to full completion: depot deps may spawn after the resolution
-          // loop, so nothing else ratchets them.
-          start_pkg_thread(dep, pkg_phase::completion);
-        }
-      }
-    }
-    depot_fn_deps_.emplace_back(fn->lua_index, std::move(fn_deps));
+std::vector<pkg *> engine::intern_closure(std::vector<std::string> const &depends,
+                                          pkg_closure kind,
+                                          std::string const &what,
+                                          char const *reason) {
+  std::vector<pkg *> deps;
+  if (depends.empty()) { return deps; }  // no queries would name every package
+  for (auto const *cfg : engine_resolve_targets(manifest_->packages, depends, what)) {
+    deps.push_back(ensure_pkg(cfg));
+    mark_closure(deps.back(), kind, reason);
   }
+  return deps;
+}
 
-  return edge_deps;
+void engine::intern_depot_deps() {
+  if (!depot_fn_deps_.empty()) { return; }
+  for (auto const &src : manifest_->package_depots) {
+    if (auto const *const fn{ std::get_if<manifest::depot_fetch_fn>(&src) }) {
+      depot_fn_deps_.emplace_back(fn->lua_index,
+                                  intern_closure(fn->depends,
+                                                 pkg_closure::depot_bootstrap,
+                                                 "package-depot",
+                                                 "a PACKAGE_DEPOTS dependency"));
+    }
+  }
 }
 
 void engine::run_depot_step() {
   namespace fs = std::filesystem;
 
-  auto const depot_tmp{ fs::temp_directory_path() /
-                        ("envy-depot-" + std::to_string(platform::get_process_id())) };
+  scoped_path_cleanup const scratch{ [] {
+    return platform::create_unique_temp_dir("envy-depot");
+  } };
+  fs::path const &depot_tmp{ scratch.path() };
   std::error_code ec;
-  fs::create_directories(depot_tmp, ec);
 
-  try {
-    package_depot_index merged;
+  package_depot_index merged;
 
-    std::vector<std::string> urls;
-    for (auto const &src : manifest_->package_depots) {
-      if (auto const *uri{ std::get_if<manifest::depot_uri>(&src) }) {
-        urls.push_back(uri->url);
-      }
+  std::vector<std::string> urls;
+  for (auto const &src : manifest_->package_depots) {
+    if (auto const *uri{ std::get_if<manifest::depot_uri>(&src) }) {
+      urls.push_back(uri_anchor_local(uri->url, project_root()));
     }
-    merged.merge(package_depot_index::build(urls, depot_tmp));
-
-    for (auto const &[lua_index, deps] : depot_fn_deps_) {
-      std::vector<std::pair<std::string, std::string>> dep_paths;
-      dep_paths.reserve(deps.size());
-      for (pkg *dep : deps) {
-        dep_paths.emplace_back(dep->cfg->identity, dep->pkg_path.string());
-      }
-
-      phase_context ctx{ .eng = this,
-                         .p = nullptr,
-                         .run_dir = depot_tmp,
-                         .lock = nullptr,
-                         .builtin_shell = true };
-      auto const result{
-        manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths)
-      };
-
-      if (auto const *text{ std::get_if<std::string>(&result) }) {
-        // A newline-free string naming an existing file is a path to depot
-        // manifest text; anything else is the text itself. FETCH output is
-        // author-trusted, so SHA256 is not required (local paths importable).
-        std::string content{ *text };
-        if (text->find('\n') == std::string::npos && fs::exists(fs::path{ *text }, ec)) {
-          auto const data{ util_load_file(*text) };
-          content.assign(reinterpret_cast<char const *>(data.data()), data.size());
-        }
-        merged.merge(package_depot_index::build_from_text(content, false));
-      } else {
-        merged.merge(package_depot_index::build_from_entries(
-            std::get<std::vector<depot_entry>>(result)));
-      }
-    }
-
-    depot_index_ = std::move(merged);
-    depot_state_ = task_state::READY;
-  } catch (...) {
-    tree_remove_best_effort(depot_tmp);
-    throw;
   }
-  tree_remove_best_effort(depot_tmp);
+  merged.merge(package_depot_index::build(urls, depot_tmp));
+
+  for (auto const &[lua_index, deps] : depot_fn_deps_) {
+    std::vector<std::pair<std::string, std::string>> dep_paths;
+    dep_paths.reserve(deps.size());
+    for (pkg *dep : deps) {
+      dep_paths.emplace_back(dep->cfg->identity, dep->pkg_path.string());
+    }
+
+    phase_context ctx{ .eng = this,
+                       .p = nullptr,
+                       .run_dir = depot_tmp,
+                       .lock = nullptr,
+                       .builtin_shell = true };
+    auto const result{ manifest_->run_depot_fetch(lua_index, &ctx, depot_tmp, dep_paths) };
+
+    if (auto const *text{ std::get_if<std::string>(&result) }) {
+      // A file's name, from the tmp_dir FETCH ran in, is a path to depot manifest text;
+      // anything else is the text. The author is trusted, so no SHA256 is required.
+      std::string content{ *text };
+      if (fs::path const file{ depot_tmp / *text };
+          text->find('\n') == std::string::npos && fs::is_regular_file(file, ec)) {
+        auto const data{ util_load_file(file) };
+        content.assign(reinterpret_cast<char const *>(data.data()), data.size());
+      }
+      merged.merge(package_depot_index::build_from_text(content, false));
+    } else {
+      merged.merge(package_depot_index::build_from_entries(
+          std::get<std::vector<depot_entry>>(result)));
+    }
+  }
+
+  merged.anchor(project_root());
+  depot_index_ = std::move(merged);
+  depot_state_ = task_state::READY;
 }
 
 void engine::mark_closure(pkg *p, pkg_closure kind, std::string reason) {
@@ -1154,9 +1141,7 @@ resolved_shell engine::project_shell() {
   ensure_default_shell_task_started();
   core_.wait_global(
       [this] { return default_shell_state_.load() != task_state::NOT_READY; });
-  if (default_shell_state_ == task_state::FAILED) {
-    throw_runtime_error({ default_shell_error_ });
-  }
+  if (default_shell_state_ == task_state::FAILED) { throw_if_failed(); }
   return shell_resolve_default(&default_shell_);
 }
 
@@ -1182,9 +1167,25 @@ resolved_shell engine::default_shell(pkg *p) {
 
   if (builtin_shell_only(p)) { return shell_resolve_default(nullptr); }
   if (default_shell_state_ == task_state::FAILED) {
-    throw_runtime_error({ default_shell_error_ });
+    core_.wait_at(kDefaultShellTaskKey, 1);  // throws what it died of
   }
   return shell_resolve_default(&default_shell_);
+}
+
+default_shell_decl const *engine::hashed_shell(pkg const &p) const {
+  default_shell_decl const &d{ default_shell_decl_ };
+  return !p.runs_scripts || d.key.empty() || (d.is_function && builtin_shell_only(&p))
+             ? nullptr
+             : &d;
+}
+
+void engine::settle_default_shell(pkg *p) {
+  if (pkg_shell_above(*this)) { return; }  // it waits on this call: only a script may ask
+  try {
+    default_shell(p);
+  } catch (task_failed_error const &e) {
+    if (e.origin.empty()) { throw; }  // cancelled, and so is p
+  }
 }
 
 void engine::intern_default_shell_deps() {
@@ -1192,18 +1193,10 @@ void engine::intern_default_shell_deps() {
   if (!default_shell_deps_.empty()) { return; }  // the identities never change
 
   // DEPENDS names packages the manifest already declares, as PACKAGE_DEPOTS does.
-  auto const cfgs{ engine_resolve_targets(manifest_->packages,
-                                          default_shell_decl_.depends,
-                                          "DEFAULT_SHELL") };
-
-  std::vector<pkg *> deps;
-  deps.reserve(cfgs.size());
-  for (auto const *cfg : cfgs) {
-    pkg *dep{ ensure_pkg(cfg) };
-    mark_closure(dep, pkg_closure::default_shell, "a DEFAULT_SHELL dependency");
-    deps.push_back(dep);
-  }
-  default_shell_deps_ = std::move(deps);
+  default_shell_deps_ = intern_closure(default_shell_decl_.depends,
+                                       pkg_closure::default_shell,
+                                       "DEFAULT_SHELL",
+                                       "a DEFAULT_SHELL dependency");
 }
 
 void engine::ensure_default_shell_task_started() {
@@ -1214,17 +1207,12 @@ void engine::ensure_default_shell_task_started() {
     // Started here, not in resolve_graph, so a run that never asks for a shell never
     // builds the interpreter; to completion, since nothing else ratchets these.
     cfg.on_start = [this] {
-      try {
-        intern_default_shell_deps();  // no-op after resolve_graph, which does it first
-        ENVY_TRACE(default_shell_resolving,
-                   kDefaultShellConsumerIdentity,
-                   .depends = static_cast<std::int64_t>(default_shell_deps_.size()));
-        for (pkg *dep : default_shell_deps_) {
-          start_pkg_thread(dep, pkg_phase::completion);
-        }
-      } catch (std::exception const &e) {
-        default_shell_error_ = std::string{ "DEFAULT_SHELL: " } + e.what();
-        throw_runtime_error({ default_shell_error_ });  // one message, task and waiters
+      intern_default_shell_deps();  // no-op after resolve_graph, which does it first
+      ENVY_TRACE(default_shell_resolving,
+                 kDefaultShellConsumerIdentity,
+                 .depends = static_cast<std::int64_t>(default_shell_deps_.size()));
+      for (pkg *dep : default_shell_deps_) {
+        start_pkg_thread(dep, pkg_phase::completion);
       }
     };
     cfg.edges = [this](int) {
@@ -1238,27 +1226,26 @@ void engine::ensure_default_shell_task_started() {
       return edges;
     };
     cfg.step = [this](int) {
-      try {
-        run_default_shell_step();
-      } catch (std::exception const &e) {
-        // Throw what the waiters get, so task and waiter store one string (see #depot).
-        default_shell_error_ = std::string{ "DEFAULT_SHELL: " } + e.what();
-        throw_runtime_error({ default_shell_error_ });
-      }
+      run_default_shell_step();
       return false;
     };
+    cfg.describe_error = [](std::string const &e) { return "DEFAULT_SHELL: " + e; };
     cfg.on_failed = [this] {
-      if (default_shell_error_.empty()) {
-        default_shell_error_ = "DEFAULT_SHELL: dependency failed";
-      }
       default_shell_state_ = task_state::FAILED;
+      log_failure(kDefaultShellTaskKey);
     };
 
     if (!core_.ensure_task(std::move(cfg))) {
       throw_runtime_error({ "DEFAULT_SHELL task key collides with existing task" });
     }
-    core_.start_task(kDefaultShellTaskKey, 1);
+    start_shared_task(kDefaultShellTaskKey);
   });
+}
+
+void engine::start_shared_task(char const *key) {
+  try {
+    core_.start_task(key, 1);
+  } catch (std::exception const &) {}  // it is failed: every waiter gets the reason
 }
 
 void engine::run_default_shell_step() {
@@ -1372,32 +1359,85 @@ void engine::process_fetch_dependencies(pkg *p) {
   }
 }
 
+namespace {
+
+std::vector<pkg_cfg const *> filter_platform(std::vector<pkg_cfg const *> cfgs,
+                                             platform_target on) {
+  std::erase_if(cfgs, [&](auto const *cfg) {
+    return !util_platform_matches(cfg->platforms, on);
+  });
+  return cfgs;
+}
+
+}  // namespace
+
 std::vector<pkg_cfg const *> engine_filter_host_platform(
     std::vector<pkg_cfg const *> const &cfgs) {
-  std::vector<pkg_cfg const *> result;
-  result.reserve(cfgs.size());
-  for (auto const *cfg : cfgs) {
-    if (util_platform_matches(cfg->platforms,
-                              platform::os_name(),
-                              platform::arch_name())) {
-      result.push_back(cfg);
+  return filter_platform(cfgs, platform::host());
+}
+
+std::vector<foreign_platform> engine_foreign_platforms(manifest const &m) {
+  auto const roots_on{ [&](platform_target on) {
+    return filter_platform({ m.packages.begin(), m.packages.end() }, on);
+  } };
+  std::vector<foreign_platform> found{ { platform::host(), roots_on(platform::host()) } };
+  for (auto const on : kEnvyReleaseTargets) {
+    auto roots{ roots_on(on) };
+    if (!roots.empty() &&
+        std::ranges::find(found, roots, &foreign_platform::roots) == found.end()) {
+      found.push_back({ on, std::move(roots) });
     }
   }
-  return result;
+  found.erase(found.begin());
+  return found;
+}
+
+bool engine_visit_foreign(cache &c,
+                          manifest const &m,
+                          std::vector<foreign_platform> const &platforms,
+                          bool ignore_depot,
+                          function_ref<void(engine &)> visit) {
+  bool complete{ true };
+  fetch_once_scope const once;  // no server this host doesn't need may keep it waiting
+  for (auto const &[on, roots] : platforms) {
+    std::string const name{ std::string{ on.os } + "-" + std::string{ on.arch } };
+    engine eng{ c, &m, on };
+    eng.set_quiet_idle_outcomes(true);
+    eng.set_ignore_depot(ignore_depot);
+    auto const guess{ [&](function_ref<void()> step) {
+      try {
+        step();
+      } catch (unresolved_reference_error const &e) {
+        // Specs load as this host's: one of its branches may name a package only it has.
+        tui::debug("resolve: %s: %s", name.c_str(), e.what());
+      } catch (std::exception const &e) {
+        complete = false;
+        tui::warn("%s: its packages' products may be incomplete here: %s",
+                  name.c_str(),
+                  e.what());
+      }
+    } };
+    guess([&] { eng.resolve_graph(roots); });
+    guess([&] { visit(eng); });  // whatever did load
+    for (pkg const *p : eng.packages()) { tui::section_delete(p->tui_section); }
+  }
+  return complete;
 }
 
 std::vector<pkg_cfg const *> engine_resolve_targets(
     std::vector<pkg_cfg *> const &packages,
     std::vector<std::string> const &queries,
     std::string const &cmd_name) {
-  if (queries.empty()) { return { packages.begin(), packages.end() }; }
+  if (queries.empty()) {
+    return engine_filter_host_platform({ packages.begin(), packages.end() });
+  }
 
   std::vector<pkg_cfg const *> targets;
   for (auto const &query : queries) {
-    pkg_cfg const *const target{ manifest_match_query(packages, query, cmd_name) };
-    if (!util_platform_matches(target->platforms,
-                               platform::os_name(),
-                               platform::arch_name())) {
+    pkg_cfg const *const target{
+      manifest_match_query(packages, query, cmd_name, platform::host())
+    };
+    if (!target) {
       throw_runtime_error(
           { cmd_name, ": '", query, "' is not available on this platform" });
     }
@@ -1407,20 +1447,55 @@ std::vector<pkg_cfg const *> engine_resolve_targets(
   return targets;
 }
 
-std::string engine::aggregated_failures() const {
+std::vector<std::string> engine::failure_messages() const {
   std::vector<std::string> msgs;
-  for (auto const &[key, msg] : core_.collect_failures()) {
-    msgs.push_back(msg.empty() ? "Package failed: " + key : msg);
+  std::vector<std::string> cancelled;  // worth a line only when nothing says why
+  for (auto const &f : core_.collect_failures()) {
+    (f.error.empty() ? cancelled : msgs)
+        .push_back(f.error.empty() ? "Package failed: " + f.key : f.error);
   }
+  if (msgs.empty()) { msgs = std::move(cancelled); }
   util_sort(msgs);
   msgs.erase(std::ranges::unique(msgs).begin(), msgs.end());
+  return msgs;
+}
 
-  std::string out;
-  for (auto const &msg : msgs) {
-    if (!out.empty()) { out += '\n'; }
-    out += msg;
+void engine::throw_if_failed() {
+  run_failures report{ failure_messages() };
+  if (report.unsaid.empty()) { return; }
+
+  std::vector<std::string> failed;
+  std::vector<std::string> skipped;
+  for (auto const &f : core_.collect_failures()) {
+    if (f.error.empty()) { continue; }  // cancelled
+    auto const infix{ setup_pair_at(f.key) };
+    std::string const subject{ f.key.substr(0, infix) };
+    if (is_engine_task_key(subject)) {
+      if (f.origin.empty()) { failed.push_back(subject.substr(1)); }
+    } else if (f.origin.empty()) {
+      failed.push_back(subject + " (" +
+                       (infix == std::string::npos
+                            ? last_verb(find_exact(pkg_key{ subject }))
+                            : "SETUP." + f.key.substr(infix + kSetupPairInfix.size())) +
+                       ")");
+    } else if (infix == std::string::npos &&
+               !f.origin.starts_with(subject + std::string{ kSetupPairInfix })) {
+      skipped.push_back(subject);
+    }
   }
-  return out;
+  util_sort(failed);
+  util_sort(skipped);
+
+  {
+    std::lock_guard const lock(mutex_);
+    std::erase_if(report.unsaid, [this](std::string const &msg) {
+      return !logged_failures_.insert(msg).second;
+    });
+  }
+  report.unsaid.push_back(
+      "failed: " + util_join(failed) +
+      (skipped.empty() ? std::string{} : "; skipped: " + util_join(skipped)));
+  throw report;
 }
 
 void engine::run_full(std::vector<pkg_cfg const *> const &roots) {
@@ -1435,11 +1510,15 @@ std::vector<std::string> engine::resolved_roots() const {
 }
 
 void engine::run_to_completion() {
-  core_.extend_all_to_done();  // Launch all tasks running to completion
-  core_.join_all();            // Tolerates pair tasks spawned while joining
-
-  if (auto const failures{ aggregated_failures() }; !failures.empty()) {
-    throw_runtime_error({ failures });
+  std::unordered_set<pkg_key> wanted;
+  for (auto const &root : resolved_roots()) {
+    extend_dependencies_recursive(find_exact(pkg_key{ root }), wanted);
+  }
+  core_.wait_idle();  // DEFAULT_SHELL's packages too, but only their users fail with them
+  if (std::ranges::any_of(wanted, [&](pkg_key const &key) {
+        return core_.failed(key.canonical());
+      })) {
+    throw_if_failed();
   }
 }
 
@@ -1448,11 +1527,13 @@ void engine::register_products(pkg *p) {
   // nested, so this never inverts the resolution loop's mutex_ → deps_mutex
   // order. Sorted so a package declaring several colliding products always
   // reports the same one first.
-  auto const names{ [p] {
-    std::vector<std::string> n;
+  auto const names{ [&] {
+    std::vector<std::pair<std::string, bool>> n;
     std::lock_guard const deps_lock(p->deps_mutex);
     n.reserve(p->products.size());
-    for (auto const &[product_name, _] : p->products) { n.push_back(product_name); }
+    for (auto const &[product_name, entry] : p->products) {
+      n.emplace_back(product_name, entry.admits(target_, p->resolved_platforms));
+    }
     util_sort(n);
     return n;
   }() };
@@ -1460,14 +1541,25 @@ void engine::register_products(pkg *p) {
   if (names.empty()) { return; }
 
   std::lock_guard const lock(mutex_);
-  for (auto const &product_name : names) {
-    auto const [it, inserted]{ product_registry_.emplace(product_name, p) };
-    if (inserted || it->second == p) { continue; }
+  for (auto const &[product_name, here] : names) {
+    auto const [it, inserted]{ product_registry_.emplace(product_name,
+                                                         product_provider{ p, here }) };
+    product_provider &held{ it->second };
+    if (inserted || held.p == p) { continue; }
+
+    // One provider per platform. Another platform's rule breaks there, not here: its specs
+    // ran as this host's, so its graph is a guess.
+    if (!here || !held.here || target_ != platform::host()) {
+      if (here != held.here ? here : p->key.canonical() < held.p->key.canonical()) {
+        held = { p, here };
+      }
+      continue;
+    }
 
     // Whichever provider registered first is scheduling-dependent; name them in
     // sorted order so the message is reproducible.
-    auto const &a{ it->second->cfg->identity };
-    auto const &b{ p->cfg->identity };
+    std::string const &a{ held.p->key.canonical() };
+    std::string const &b{ p->key.canonical() };
     throw_runtime_error({ "Product '",
                           product_name,
                           "' provided by multiple specs: ",
@@ -1495,7 +1587,7 @@ void engine::validate_product_fallbacks() {
   std::vector<std::string> errors;
 
   for (auto const &[p, wr] : to_validate) {
-    if (!product_util_closure_provider(wr->resolved, wr->query)) {
+    if (!product_util_closure_provider(wr->resolved, wr->query, true)) {
       errors.push_back("Fallback for product '" + wr->query + "' in spec '" +
                        p->cfg->identity + "' resolved to '" + wr->resolved->cfg->identity +
                        "', which does not provide product transitively");
@@ -1523,7 +1615,7 @@ void engine::validate_product_commands() {
       if (!package->spec_fetch_completed) { continue; }  // half-loaded; each render checks
       std::lock_guard const deps_lock(package->deps_mutex);
       for (auto const &[name, entry] : package->products) {
-        if (entry.is_command() && entry.on_host(package->resolved_platforms)) {
+        if (entry.is_command() && entry.admits(target_, package->resolved_platforms)) {
           commands.emplace_back(package.get(), name);
         }
       }
@@ -1606,60 +1698,139 @@ void engine::validate_setup_selections() {
   }
 }
 
-engine::weak_resolution_result engine::resolve_weak_references() {
-  weak_resolution_result result{};
+bool engine::load_rest_of_manifest() {
+  if (std::exchange(whole_manifest_, true) || !manifest_) { return false; }
 
-  // One scan: anything spawned by this pass belongs to the next wave anyway, and
-  // resolve_graph only consults the counts below when this pass changed nothing.
-  auto const unresolved{ [this] {
-    std::vector<std::pair<pkg *, pkg::weak_reference *>> out;
+  auto const &entries{ manifest_->packages };
+  auto const rest{ filter_platform({ entries.begin(), entries.end() }, target_) };
+  for (auto const *cfg : rest) { ensure_pkg(cfg); }  // SETUP selections, before any runs
+  for (auto const *cfg : rest) {
+    start_pkg_thread(find_exact(pkg_key{ *cfg }), pkg_phase::spec_fetch);
+  }
+  return true;
+}
+
+engine::weak_pass engine::resolve_weak_references() {
+  struct reference {
+    pkg *p;
+    pkg::weak_reference *wr;
+    pkg *provider;  // a product's, as this pass found the graph
+  };
+
+  // No spec_fetch is in flight, so what the graph's specs depend on is in it.
+  std::vector<pkg *> graph{ packages() };
+  util_sort(graph, [](pkg const *a, pkg const *b) {  // the first to fall back decides what
+    return a->key.canonical() < b->key.canonical();  // the rest share
+  });
+
+  auto const unresolved{ [&] {
+    std::vector<reference> out;
     std::lock_guard const lock(mutex_);
-    for (auto &[key, package] : packages_) {
-      std::lock_guard const deps_lock(package->deps_mutex);
-      for (auto &wr : package->weak_references) {
-        if (!wr.resolved) { out.emplace_back(package.get(), &wr); }
+    for (pkg *p : graph) {
+      std::lock_guard const deps_lock(p->deps_mutex);
+      for (auto &wr : p->weak_references) {
+        if (wr.resolved) { continue; }
+        auto const it{ wr.is_product ? product_registry_.find(wr.query)
+                                     : product_registry_.end() };
+        // Whatever the entry's platforms: they pick no edge.
+        out.push_back({ p, &wr, it == product_registry_.end() ? nullptr : it->second.p });
       }
     }
+    // Before any a later spec brought in, which may want what these have yet to start.
+    auto const waited{ [](reference const &r) { return r.wr->deferred; } };
+    if (std::ranges::any_of(out, waited)) { std::erase_if(out, std::not_fn(waited)); }
     return out;
   }() };
 
-  std::vector<std::string> ambiguity_messages;
+  // Its answer can be anywhere in there, and so can what makes a package one a
+  // DEFAULT_SHELL function doesn't reach, which its hash says.
+  if ((!unresolved.empty() || default_shell_decl_.is_function) &&
+      load_rest_of_manifest()) {
+    return { .resolved = 1 };
+  }
 
-  for (auto [p, wr] : unresolved) {
-    if (wr->is_product) {
-      resolve_product_ref(p, wr, result, find_product_provider(wr->query), *this);
-    } else {
-      resolve_identity_ref(p, wr, result, ambiguity_messages, *this);
+  // The other packages `wr` names. A bundle has no payload of its own: it answers only a
+  // reference nothing else can.
+  auto const has_options{ [](pkg const *p, pkg::weak_reference const &wr) {
+    return wr.options == "{}" || p->cfg->serialized_options == wr.options;
+  } };
+  auto const matches_of{ [&](pkg const *consumer, pkg::weak_reference const &wr) {
+    std::vector<pkg *> matches;
+    for (pkg *p : graph) {
+      if (p != consumer && p->key.matches(wr.query) && has_options(p, wr)) {
+        matches.push_back(p);
+      }
     }
-  }
-
-  // Wait for the fallbacks' spec_fetch, then re-check. The snapshot's raw pointers hold:
-  // only wire_dependency_graph appends, once per package, inside a completed spec_fetch.
-  if (result.fallbacks_started > 0) { wait_for_resolution_phase(); }
-
-  for (auto [p, wr] : unresolved) {
-    if (wr->resolved) { continue; }
-    ++result.unresolved;
-    if (wr->fallback) { continue; }
-    result.missing_without_fallback.push_back(
-        (wr->is_product ? "Product '" : "Reference '") + wr->query + "' in spec '" +
-        p->cfg->identity + "' was not found");
-  }
-
-  if (!ambiguity_messages.empty()) {
-    core_.fail_all();
-    std::ostringstream oss;
-    for (size_t i{ 0 }; i < ambiguity_messages.size(); ++i) {
-      if (i) { oss << "\n"; }
-      oss << ambiguity_messages[i];
+    auto const is_bundle{ [](pkg const *p) { return p->cfg->is_bundle(); } };
+    if (wr.fallback || !std::ranges::all_of(matches, is_bundle)) {
+      std::erase_if(matches, is_bundle);
     }
-    throw_runtime_error({ oss.str() });
+    return matches;
+  } };
+
+  // One after another: a later reference sees the fallbacks earlier ones added.
+  weak_pass result;
+  std::vector<pkg *> started;
+  for (auto const &[p, wr, provider] : unresolved) {
+    auto const matches{ !wr->is_product ? matches_of(p, *wr)
+                        : provider      ? std::vector{ provider }
+                                        : std::vector<pkg *>{} };
+    std::string const options{ wr->options == "{}" ? std::string{} : wr->options };
+    std::string const what{ (wr->is_product ? "Product '" + wr->query
+                                            : "Reference '" + wr->query + options) +
+                            "' in spec '" + p->cfg->identity + "' " };
+    if (matches.size() > 1) {
+      std::vector<std::string> names;
+      for (pkg const *q : matches) { names.push_back(q->key.canonical()); }
+      util_sort(names);
+      result.unusable.push_back(what + "is ambiguous: " + util_join(names));
+      continue;
+    }
+    if (matches.empty() && !wr->fallback) {
+      result.missing.push_back(what + "was not found");
+      continue;
+    }
+    // The next pass answers, once that spec has loaded and named its products.
+    if (matches.empty() && wr->is_product &&
+        std::ranges::any_of(started, [&](pkg const *q) {
+          return q->cfg->identity == wr->fallback->identity;
+        })) {
+      wr->deferred = true;
+      continue;
+    }
+    if (!matches.empty() && !wr->constraint_identity.empty() &&
+        (matches.front()->cfg->identity != wr->constraint_identity ||
+         !has_options(matches.front(), *wr))) {
+      result.unusable.push_back(what + "must come from '" + wr->constraint_identity +
+                                options + "', but provider is '" +
+                                matches.front()->key.canonical() + "'");
+      continue;
+    }
+
+    pkg *const dep{ [&] {
+      if (!matches.empty()) { return matches.front(); }
+      wr->fallback->parent = p->cfg;
+      return ensure_pkg(wr->fallback);
+    }() };
+    if (std::ranges::find(graph, dep) == graph.end()) { graph.push_back(dep); }
+    wire_dependency(p, dep, wr->needed_by);
+    merge_setup_selection(dep, wr->setup, p->cfg);
+    record_resolution(p, wr, dep);
+    trace_product_resolution(p, wr, dep, matches.empty() ? "fallback" : "registry");
+    ++result.resolved;
+    started.push_back(dep);
   }
 
+  // A match can be interned but unstarted (DEFAULT_SHELL.DEPENDS is), and an edge only
+  // ratchets a target: it never spawns the worker that would satisfy it.
+  for (pkg *dep : started) { start_pkg_thread(dep, pkg_phase::spec_fetch); }
   return result;
 }
 
-void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
+void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots, bool alone) {
+  resolving_ = true;
+  whole_manifest_ = alone;
+
   // Register all roots before starting any thread so every manifest cfg's
   // SETUP selection is merged before a dependency thread can race ensure_pkg.
   std::vector<pkg *> root_pkgs;
@@ -1672,43 +1843,62 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
 
   // After root registration (its ensure_pkg calls may name the same packages) but
   // before any worker exists, so no string verb can outrun the shell's carve-out.
-  // Interning only: the #default_shell task is what starts them, so a command that
-  // never runs a string verb never builds the interpreter.
-  intern_default_shell_deps();
-
-  for (size_t i{ 0 }; i < root_pkgs.size(); ++i) {
-    start_pkg_thread(root_pkgs[i], pkg_phase::spec_fetch);
+  // Only their specs load here: the #default_shell task runs them, for the first package
+  // that needs it. Not in another platform's graph: DEFAULT_SHELL is this host's.
+  bool const host{ target_ == platform::host() };
+  if (host) { intern_default_shell_deps(); }
+  if (host && default_shell_decl_.is_function && manifest_) {
+    try {  // marked whether or not a depot is consulted: their hashes say which shell ran
+      intern_depot_deps();
+    } catch (std::exception const &) { depot_fn_deps_.clear(); }  // #depot's to report
   }
 
+  for (pkg *p : root_pkgs) { start_pkg_thread(p, pkg_phase::spec_fetch); }
+  for (pkg *p : default_shell_deps_) { start_pkg_thread(p, pkg_phase::spec_fetch); }
+
+  auto const joined{ [](std::vector<std::string> messages) {
+    util_sort(messages);
+    return util_join(messages, "\n");
+  } };
   size_t iteration{ 0 };
   while (true) {
     ++iteration;
     wait_for_resolution_phase();
 
-    if (auto const errors{ aggregated_failures() }; !errors.empty()) {
+    if (auto errors{ failure_messages() }; !errors.empty()) {
       core_.fail_all();
-      throw_runtime_error({ errors });
+      throw run_failures{ std::move(errors) };
     }
 
     // No registry sweep here: register_products publishes at each package's own
     // spec_fetch completion, so by this barrier the registry already holds
     // everything a sweep would have found.
-    weak_resolution_result const resolution{ resolve_weak_references() };
+    weak_pass pass{ resolve_weak_references() };
 
-    if (resolution.resolved || resolution.fallbacks_started) { continue; }
-    if (resolution.unresolved == 0) { break; }
+    if (host && !pass.unusable.empty()) {
+      core_.fail_all();
+      throw_runtime_error({ joined(std::move(pass.unusable)) });
+    }
+    if (pass.resolved) { continue; }
+
+    std::ranges::move(pass.unusable, std::back_inserter(pass.missing));  // a guess's
+    if (pass.missing.empty()) { break; }
 
     core_.fail_all();
-    std::ostringstream oss;
-    for (auto const &msg : resolution.missing_without_fallback) { oss << msg << "\n"; }
-    oss << "Dependency resolution made no progress at iteration " << iteration << " with "
-        << resolution.unresolved << " unresolved references";
-    throw unresolved_reference_error{ oss.str() };
+    std::string const count{ std::to_string(pass.missing.size()) };
+    throw unresolved_reference_error{ joined(std::move(pass.missing)) +
+                                      "\nDependency resolution made no progress at "
+                                      "iteration " +
+                                      std::to_string(iteration) + " with " + count +
+                                      " unresolved references" };
   }
 
-  validate_product_fallbacks();
-  validate_product_commands();
-  validate_setup_selections();
+  if (host) {  // another platform's graph never runs, and is a guess
+    validate_product_fallbacks();
+    validate_product_commands();  // runs its functions
+    validate_setup_selections();
+  }
+  resolving_ = false;
 }
 
 }  // namespace envy

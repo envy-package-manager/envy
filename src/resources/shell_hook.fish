@@ -50,25 +50,24 @@ end
 function _envy_set_prompt
     test "$ENVY_SHELL_NO_ICON" = 1; and return
     test "$_ENVY_UTF8" != 1; and return
-    test "$_ENVY_PROMPT_ACTIVE" = 1; and return
-    if functions -q fish_prompt; and not functions -q _envy_original_fish_prompt
-        functions -c fish_prompt _envy_original_fish_prompt
-        function fish_prompt
-            printf '🦝 '
-            _envy_original_fish_prompt
-        end
-        set -g _ENVY_PROMPT_ACTIVE 1
+    functions -q fish_prompt; or return
+    set -g _ENVY_PROMPT_ACTIVE 1
+    string match -q '*_ENVY_PROMPT_ACTIVE*' -- (functions fish_prompt | string collect); and return
+
+    # A name per wrap: a venv saves the prompt it finds, so an old wrapper may still run.
+    set -g _ENVY_PROMPT_WRAPS (math 0$_ENVY_PROMPT_WRAPS + 1)
+    set -l original _envy_original_fish_prompt_$_ENVY_PROMPT_WRAPS
+    functions -c fish_prompt $original
+    function fish_prompt -V original
+        set -l out ($original | string collect -N)  # first: it may read $status
+        test "$_ENVY_PROMPT_ACTIVE" = 1; and not string match -q '*🦝*' -- "$out"; and printf '🦝 '
+        printf '%s' "$out"
     end
 end
 
+# The wrapper stays, without its icon: fish_prompt may be someone else's by now.
 function _envy_unset_prompt
-    test "$_ENVY_PROMPT_ACTIVE" != 1; and return
-    if functions -q _envy_original_fish_prompt
-        functions -e fish_prompt
-        functions -c _envy_original_fish_prompt fish_prompt
-        functions -e _envy_original_fish_prompt
-    end
-    set -e _ENVY_PROMPT_ACTIVE
+    set -g _ENVY_PROMPT_ACTIVE 0
 end
 
 # A pin below 0.6.0 resolves an envy with no `activate`; running it just dumps usage.
@@ -164,4 +163,4 @@ function _envy_refresh --on-event fish_prompt
     test "$gen" != "$ENVY_ACTIVATE_GEN"; and _envy_hook refresh
 end
 
-_envy_hook
+_envy_hook; or true  # the first prompt shows this $status

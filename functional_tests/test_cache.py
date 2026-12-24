@@ -9,7 +9,6 @@ process are unit-tested in src/cache_tests.cpp.
 """
 
 import subprocess
-import time
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -104,18 +103,11 @@ class TestCacheLocking(EnvyTestCase):
     def finish(self, run: Run) -> int:
         return run.proc.wait(timeout=60)
 
-    def await_condition(self, predicate, run: Run, what: str, timeout: float = 30.0):
-        deadline = time.monotonic() + timeout
-        while not predicate():
-            self.assertIsNone(run.proc.poll(), f"{what}: run exited first")
-            self.assertLess(time.monotonic(), deadline, f"{what}: timed out")
-            time.sleep(0.02)
-
     def hold_in_install(self) -> Run:
         """A run parked inside INSTALL, holding the entry lock, until release appears."""
         self.hold.touch()
         holder = self.start()
-        self.await_condition(self.entered.exists, holder, "holder never entered INSTALL")
+        self.await_condition(self.entered.exists, "the holder inside INSTALL", holder.proc)
         return holder
 
     def start_blocked_waiter(self) -> Run:
@@ -123,8 +115,8 @@ class TestCacheLocking(EnvyTestCase):
         row = f"waiting for another envy to release {IDENTITY}"
         self.await_condition(
             lambda: row in waiter.err.read_text(encoding="utf-8", errors="replace"),
-            waiter,
-            "waiter drew no waiting row",
+            "a waiting row",
+            waiter.proc,
         )
         return waiter
 

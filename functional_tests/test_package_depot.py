@@ -1479,35 +1479,70 @@ class TestImportManifest(EnvyTestCase):
         # Should succeed (falls back to source build) but depot entry is rejected
         self.assertEqual(r.returncode, 0, f"import failed: {r.stderr}")
 
-    def test_import_dir_wrong_checksums_falls_back(self):
-        """Import --dir --checksums with wrong SHA256 falls back to source."""
-        archives = self._install_and_export()
-        self.assertEqual(len(archives), 1)
-
-        import_dir = self.make_temp_dir("import_dir")
-        shutil.copy2(archives[0], import_dir / archives[0].name)
-
-        wrong_hash = "0" * 64
+    def test_import_dir_refuses_an_archive_its_checksums_do_not_match(self):
+        """A bad hash fails before anything is imported or built, and as much for an
+        archive no manifest package would have used."""
+        used = self._install_and_export()[0]
+        unused = used.with_name(used.name.replace("local.depot_a@v1", "local.unused@v1"))
+        shutil.copy2(used, unused)
+        digest = hashlib.sha256(used.read_bytes()).hexdigest()
         checksums = self.test_dir / "checksums.txt"
-        checksums.write_text(
-            f"{wrong_hash}  {archives[0].name}\n", encoding="utf-8"
-        )
+        manifest = self._make_manifest()
+        for bad in ([used], [unused], [used, unused]):
+            with self.subTest(bad=[a.name for a in bad]):
+                checksums.write_text(
+                    "".join(
+                        f"{'0' * 64 if a in bad else digest}  {a.name}\n"
+                        for a in (used, unused)
+                    ),
+                    encoding="utf-8",
+                )
+                r = self._run(
+                    "import", "--dir", str(self.output_dir), "--checksums", str(checksums),
+                    "--manifest", str(manifest),
+                )
+                self.assertEqual(1, r.returncode, r.stderr)
+                for a in bad:
+                    self.assertIn(f"SHA256 mismatch for {a.name}", r.stderr)
+                self.assertEqual([], list(self.cache_root.glob("packages/*/*/envy-complete")))
 
-        m = self._make_manifest()
+    def test_import_one_archive_checks_its_checksum(self):
+        """--checksums holds for a single archive as it does for --dir: a listed hash must
+        match, and an archive the file does not list was never vouched for."""
+        archive = self._install_and_export()[0]
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        checksums = self.test_dir / "checksums.txt"
+        for line, error in (
+            (f"{'0' * 64}  {archive.name}\n", "SHA256 mismatch"),
+            (f"{digest}  other.tar.zst\n", "lists no SHA256"),
+            (f"{digest.upper()}  https://cdn.example/x/{archive.name}\n", None),
+        ):
+            with self.subTest(line=line):
+                checksums.write_text(line, encoding="utf-8")
+                r = self._run("import", str(archive), "--checksums", str(checksums))
+                imported = (self.cache_root / "packages").exists()
+                if error:
+                    self.assertEqual(1, r.returncode, r.stderr)
+                    self.assertIn(error, r.stderr)
+                    self.assertIn(archive.name, r.stderr)
+                    self.assertFalse(imported)
+                else:
+                    self.assertEqual(0, r.returncode, r.stderr)
+                    self.assertTrue(imported)
+
+    def test_import_dir_refuses_an_archive_its_checksums_omit(self):
+        archive = self._install_and_export()[0]
+        checksums = self.test_dir / "checksums.txt"
+        checksums.write_text(f"{'0' * 64}  other.tar.zst\n", encoding="utf-8")
         r = self._run(
-            "import",
-            "--dir",
-            str(import_dir),
-            "--checksums",
-            str(checksums),
-            "--manifest",
-            str(m),
+            "import", "--dir", str(self.output_dir), "--checksums", str(checksums),
+            "--manifest", str(self._make_manifest()),
         )
-        # Should succeed — falls back to source build after SHA256 mismatch
-        self.assertEqual(r.returncode, 0, f"import failed: {r.stderr}")
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertIn("lists no SHA256", r.stderr)
+        self.assertIn(archive.name, r.stderr)
 
-        pkg_dir = self.cache_root / "packages" / "local.depot_a@v1"
-        self.assertTrue(pkg_dir.exists(), "Should fall back to source build")
+
 def _make_tracking_handler(request_log, directory):
     """Create a handler class with its own isolated request log."""
 
@@ -2003,6 +2038,116 @@ end
         r = self._run("install", "--manifest", str(m))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("PACKAGE_DEPOTS", r.stderr + r.stdout)
+
+
+class TestDepotDependencies(EnvyTestCase):
+    """PACKAGE_DEPOTS DEPENDS are the depot's: no other package's graph sees them."""
+
+    def cached(self, name: str, extra: str = "") -> None:
+        self.write_spec(
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\n{extra}\nFETCH = function() end\n'
+            'INSTALL = function(install_dir) envy.write(install_dir .. "f", "") end\n',
+        )
+
+    @staticmethod
+    def entry(name: str, more: str = "") -> str:
+        return f'{{ spec = "local.{name}@v1", source = "{name}.lua"{more} }}'
+
+    def manifest(self, tool: str, *entries: str) -> Path:
+        return self.write_manifest(
+            f'PACKAGE_DEPOTS = {{ {{ DEPENDS = {{ "local.{tool}@v1" }},\n'
+            "  FETCH = function(ctx) return {} end } }\n"
+            "PACKAGES = { " + ", ".join(entries) + " }\n"
+        )
+
+    def test_a_depot_tool_may_carry_a_manifest_setup_selection(self):
+        """The depot CLI with a login pair, itself a dependency: the first miss started
+        the depot after the CLI's setup had run, which refused the selection."""
+        self.cached(
+            "jf",
+            "SETUP = { login = { CHECK = function() return true end,"
+            " INSTALL = function() end } }",
+        )
+        self.cached(
+            "a",
+            'DEPENDENCIES = { { spec = "local.jf@v1", source = "jf.lua",'
+            ' needed_by = "check" } }',
+        )
+        m = self.manifest("jf", self.entry("a"), self.entry("jf", ', setup = { "login" }'))
+        for query in ("local.jf", "local.a"):
+            r = self.install(m, query)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_a_weak_reference_in_a_depot_tool_fails_only_what_uses_the_depot_first(self):
+        """Resolved with the whole graph, it is wired like any edge. Reached only once the
+        depot starts, it is too late to resolve."""
+        self.cached("lib", 'PRODUCTS = { lib = "f" }')
+        self.cached("d", 'DEPENDENCIES = { { product = "lib" } }')
+        self.cached("z", 'PRODUCTS = { z = "f" }')
+        m = self.manifest("d", self.entry("lib"), self.entry("d"), self.entry("z"))
+        r = self.install(m, "local.z")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("package-depot dependency closure must use strong dependencies", r.stderr)
+        for cmd in (["product", "--json"], ["install", "--sync-only"], ["install"],
+                    ["install", "local.z"], ["product", "z"]):
+            r = self.run_envy(cmd[0], "--manifest", m, *cmd[1:])
+            self.assertEqual(0, r.returncode, f"{cmd}: {r.stderr}")
+
+    def test_a_depot_tool_answers_no_weak_reference(self):
+        """Not by being the depot's, that is: it joins a graph only when something misses the
+        cache, and never with --ignore-depot. Its PACKAGES row answers, whatever the flag."""
+        self.cached("fb", 'PRODUCTS = { fb = "f" }')
+        self.write_spec("aws.lua", 'IDENTITY = "x.aws@v1"\nFETCH = function() end\n'
+                                   "INSTALL = function() end\n")
+        self.cached("app", 'DEPENDENCIES = { { spec = "aws",'
+                           ' weak = { spec = "local.fb@v1", source = "fb.lua" } } }')
+        m = self.write_manifest(
+            'PACKAGE_DEPOTS = { { DEPENDS = { "x.aws@v1" },\n'
+            "  FETCH = function(ctx) return {} end } }\n"
+            f'PACKAGES = {{ {{ spec = "x.aws@v1", source = "aws.lua" }}, {self.entry("app")} }}\n'
+        )
+        for args in (["local.app"], ["local.app", "--ignore-depot"], []):
+            r = self.install(m, *args)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertFalse(self.pkg_complete("local.fb@v1"), args)
+        built = [p for p in (self.cache_root / "packages" / "local.app@v1").iterdir()
+                 if p.is_dir()]
+        self.assertEqual(1, len(built), built)
+
+    def test_a_cached_package_never_starts_the_depot(self):
+        self.cached("d")
+        self.cached("z")
+        m = self.manifest("d", self.entry("d"), self.entry("z"))
+        self.assertEqual(0, self.install(m).returncode)
+        test_config.rmtree(self.cache_root / "packages" / "local.d@v1")
+        r = self.install(m, "local.z")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertFalse(self.pkg_complete("local.d@v1"))
+
+    @unittest.skipIf(os.name == "nt", "exec keeps the pid only on POSIX")
+    def test_the_scratch_dir_is_never_one_that_exists(self):
+        """A link at $TMPDIR/envy-depot-<pid> sent the depot's manifests where it led."""
+        self.cached("z")
+        planted, tmp = self.make_temp_dir("planted"), self.make_temp_dir("tmp")
+        m = self.write_manifest(
+            "PACKAGE_DEPOTS = { { FETCH = function(ctx)\n"
+            '  io.open(ctx.tmp_dir .. "/m.txt", "w"):close()\n'
+            f'  local d = io.open("{planted.as_posix()}/m.txt")\n'
+            '  if d then d:close(); error("wrote through the planted link") end\n'
+            "  return {} end } }\n"
+            f"PACKAGES = {{ {self.entry('z')} }}\n"
+        )
+        r = test_config.run(
+            ["/bin/sh", "-c",
+             'ln -s "$1" "$TMPDIR/envy-depot-$$"; shift; exec "$@"', "sh", str(planted),
+             str(self.envy), "--cache-root", str(self.cache_root),
+             "install", "--manifest", str(m)],
+            env=dict(test_config.get_test_env(), TMPDIR=str(tmp)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual([], [p.name for p in tmp.iterdir() if not p.is_symlink()])
 
 
 if __name__ == "__main__":

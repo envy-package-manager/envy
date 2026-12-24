@@ -14,11 +14,7 @@ namespace envy {
 class engine;
 struct product_info;
 
-// 9 is `envy bin <name>`, a command or product; 8 is a native shim on Windows
-// (src/resources/product_shim.c); 7 sources the launcher; 6 finds it without a subshell;
-// 5 is one `envy product --run` line owning PATH, ENVY_PROJECT_ROOT and activation; 4
-// strict bash; 3 prefixed ENVY_.
-inline constexpr int kProductScriptVersion = 9;
+inline constexpr int kProductScriptVersion = 9;  // in each stamp; bump with the template
 
 // The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
 // script's bump leaves Windows bin dirs alone. Bump it to restamp shims of one source.
@@ -47,11 +43,9 @@ void deploy_prepare_bin_dir(std::filesystem::path const &bin_dir,
                             std::filesystem::path const &manifest_path,
                             envy_meta const &meta);
 
-// What the bin dir holds a file for: `products`, plus each of `m`'s COMMANDS on every
-// platform -- the product's file where one shares its name. Throws for two whose names
-// differ by case alone on an OS '@envy platforms' declares: NTFS and APFS hold one file.
-// Throws for one whose file would be the manifest itself ('@envy bin "."').
-std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+// The bin dir's files: `provided` and `m`'s COMMANDS, each name once. Throws for names one
+// file would serve on a declared case-insensitive OS, and for one that is the manifest's.
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> provided,
                                              manifest const &m);
 
 // install's bin-dir step: stamp declared launchers and product scripts; then delete

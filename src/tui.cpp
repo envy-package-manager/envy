@@ -1,10 +1,12 @@
 #include "tui.h"
 
 #include "platform.h"
+#include "termination.h"
 #include "util.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -14,6 +16,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -72,6 +75,7 @@ struct tui {
   bool initialized{ false };
   bool trace_stderr{ false };
   std::FILE *trace_file{ nullptr };
+  std::atomic<int> stdout_error{ 0 };  // errno of the first failed write
 } s_tui{};
 
 struct section_state {
@@ -95,6 +99,8 @@ struct tui_progress_state {
   std::mutex interactive_mutex;  // held by whoever owns the terminal, renderer included
   bool enabled{ true };
   std::atomic_bool cursor_hidden{ false };
+  std::atomic_bool painting{ false };  // a frame is in flight
+  std::atomic_bool paused{ false };    // by a signal handler: start none
 } s_progress{};
 
 std::atomic_bool envy::tui::g_trace_enabled{ false };
@@ -102,6 +108,7 @@ std::atomic_bool envy::tui::g_trace_enabled{ false };
 #ifdef ENVY_UNIT_TEST
 namespace envy::tui::test {
 int g_terminal_width{ 0 };
+int g_terminal_height{ 0 };
 bool g_isatty{ true };
 std::chrono::steady_clock::time_point g_now{};
 }  // namespace envy::tui::test
@@ -124,6 +131,21 @@ int get_terminal_width() {
   struct winsize ws;
   if (ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) { return ws.ws_col; }
   return 80;
+#endif
+}
+
+// Rows on screen, 0 when unknown.
+int get_terminal_height() {
+#ifdef ENVY_UNIT_TEST
+  return envy::tui::test::g_terminal_height;
+#elif defined(_WIN32)
+  CONSOLE_SCREEN_BUFFER_INFO csbi;  // the window: dwSize.Y counts the scrollback too
+  return GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &csbi)
+             ? csbi.srWindow.Bottom - csbi.srWindow.Top + 1
+             : 0;
+#else
+  struct winsize ws;
+  return ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 ? ws.ws_row : 0;
 #endif
 }
 
@@ -644,21 +666,45 @@ void pause_rendering() {
   emit_flush();
 }
 
+// The live region, no taller than `max_lines` (0: any height). The cursor cannot climb
+// past the top of the screen, so repainting a taller one scrolls copies of it away.
 int render_progress_sections_ansi(std::vector<section_state> const &sections,
                                   row_widths widths,
                                   int last_line_count,
                                   int width,
+                                  int max_lines,
                                   std::chrono::steady_clock::time_point now) {
-  std::vector<std::string> rendered_lines;
-
+  std::vector<std::vector<std::string>> frames;
+  std::size_t total{ 0 };
   for (auto const &sec : sections) {
-    if (!sec.has_content) { continue; }
-    std::string const frame{
-      render_section_frame(sec.cached_frame, widths, width, true, now)
-    };
-    for (auto &line : frame_lines_to_width(frame, width)) {
-      rendered_lines.push_back(std::move(line));
+    frames.push_back(
+        sec.has_content
+            ? frame_lines_to_width(
+                  render_section_frame(sec.cached_frame, widths, width, true, now),
+                  width)
+            : std::vector<std::string>{});
+    total += frames.back().size();
+  }
+
+  std::size_t room{ total };
+  if (max_lines > 0 && total > static_cast<std::size_t>(max_lines)) {
+    room = static_cast<std::size_t>(max_lines) - 1;  // the last line counts the rest
+    std::size_t left{ room };
+    for (bool const complete : { false, true }) {  // rows still working go first
+      for (std::size_t i{ 0 }; i < frames.size(); ++i) {
+        if (sections[i].complete != complete) { continue; }
+        frames[i].resize(std::min(frames[i].size(), left));
+        left -= frames[i].size();
+      }
     }
+  }
+
+  std::vector<std::string> rendered_lines;
+  for (auto &frame : frames) {
+    std::ranges::move(frame, std::back_inserter(rendered_lines));
+  }
+  if (room < total) {
+    rendered_lines.push_back("... " + std::to_string(total - room) + " more");
   }
 
   if (rendered_lines.empty() && last_line_count == 0) { return 0; }
@@ -828,9 +874,11 @@ void flush_messages(std::queue<log_entry> &pending) {
     } else if (auto *row_ptr{ std::get_if<section_line_event>(&entry) }) {
       emit(row_ptr->text);
     } else if (auto *stdout_ptr{ std::get_if<stdout_event>(&entry) }) {
-      if (!stdout_ptr->message.empty()) {
-        std::fwrite(stdout_ptr->message.data(), 1, stdout_ptr->message.size(), stdout);
-        std::fflush(stdout);
+      if (auto const &text{ stdout_ptr->message };
+          std::fwrite(text.data(), 1, text.size(), stdout) != text.size() ||
+          std::fflush(stdout) != 0) {
+        int none{ 0 };
+        s_tui.stdout_error.compare_exchange_strong(none, errno);
       }
     } else if (auto *trace_ptr{ std::get_if<envy::trace_record>(&entry) }) {
       if (s_tui.trace_stderr) {
@@ -867,11 +915,13 @@ void flush_messages(std::queue<log_entry> &pending) {
 }
 
 // Single render cycle: clear section area if needed, flush messages, render sections.
-// Returns the number of section lines rendered.
+// Returns the number of section lines rendered. `final_paint` shows every row: nothing
+// repaints it, and on a TTY the rows are the only record of each package's outcome.
 int render_cycle(std::queue<log_entry> &pending,
                  std::vector<section_state> const &sections,
                  row_widths widths,
-                 int last_line_count) {
+                 int last_line_count,
+                 bool final_paint) {
   int rendered_line_count{ 0 };
   bool const ansi{ is_ansi_supported() };
   auto const now{ get_now() };
@@ -892,7 +942,12 @@ int render_cycle(std::queue<log_entry> &pending,
     if (ansi) {
       int const effective_last{ has_messages ? 0 : last_line_count };
       rendered_line_count =
-          render_progress_sections_ansi(sections, widths, effective_last, width, now);
+          render_progress_sections_ansi(sections,
+                                        widths,
+                                        effective_last,
+                                        width,
+                                        final_paint ? 0 : get_terminal_height(),
+                                        now);
     } else {
       render_fallback_frame_unlocked(sections, now);
     }
@@ -901,8 +956,16 @@ int render_cycle(std::queue<log_entry> &pending,
   return rendered_line_count;
 }
 
-int render_once() {
+struct scoped_flag : envy::unmovable {
+  explicit scoped_flag(std::atomic_bool &f) : flag{ f } { flag = true; }
+  ~scoped_flag() { flag = false; }
+  std::atomic_bool &flag;
+};
+
+int render_once(bool final_paint = false) {
   std::lock_guard const terminal{ s_progress.interactive_mutex };
+  scoped_flag const painting{ s_progress.painting };  // first: a handler waits for it
+  if (s_progress.paused) { return 0; }
 
   std::queue<log_entry> pending;
   std::vector<section_state> sections_snapshot;
@@ -918,7 +981,9 @@ int render_once() {
     }
   }
 
-  int const rendered{ render_cycle(pending, sections_snapshot, widths, last_line_count) };
+  int const rendered{
+    render_cycle(pending, sections_snapshot, widths, last_line_count, final_paint)
+  };
 
   if (is_ansi_supported()) {
     std::lock_guard const state{ s_tui.mutex };
@@ -928,9 +993,10 @@ int render_once() {
 }
 
 void worker_thread() {
-  auto const tick{ [] {
+  envy::termination_block_signals();  // a handler on top of a frame would wait on itself
+  auto const tick{ [](bool final_paint) {
     try {
-      return render_once();
+      return render_once(final_paint);
     } catch (std::exception const &e) {
       std::fprintf(stderr, "[TUI render exception: %s]\n", e.what());
     } catch (...) { std::fprintf(stderr, "[TUI render exception: unknown]\n"); }
@@ -939,7 +1005,7 @@ void worker_thread() {
   } };
 
   while (!s_tui.stop_requested) {
-    tick();
+    tick(false);
     std::unique_lock<std::mutex> lock{ s_tui.mutex };
     s_tui.cv.wait_until(lock, std::chrono::steady_clock::now() + kRefreshIntervalMs, [] {
       return s_tui.stop_requested.load();
@@ -947,7 +1013,7 @@ void worker_thread() {
   }
 
   // The last frame closes the live region with the newline it has been withholding.
-  if (tick() > 0) {
+  if (tick(true) > 0) {
     emit("\n");
     emit_flush();
   }
@@ -1093,6 +1159,8 @@ void shutdown() {
 }
 
 bool is_tty() { return platform::is_tty(); }
+
+int stdout_error() { return s_tui.stdout_error; }
 
 void trace(std::string spec, trace_event_t event) {
   if (!g_trace_enabled) { return; }
@@ -1334,6 +1402,27 @@ bool section_has_content(section_handle h) {
   return it != s_progress.sections.end() && it->has_content;
 }
 
+void pause_from_signal() noexcept {
+  s_progress.paused = true;
+  for (int i{ 0 }; i < 200 && s_progress.painting; ++i) {  // a terminal may be stuck
+    std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+  }
+  if (!s_progress.cursor_hidden.exchange(false)) { return; }
+  constexpr char kRestore[]{ "\x1b[?7h\x1b[?25h" };  // kAnsiEnableWrap, kAnsiShowCursor
+#ifdef _WIN32
+  DWORD written{ 0 };  // required of a synchronous write
+  ::WriteFile(::GetStdHandle(STD_ERROR_HANDLE),
+              kRestore,
+              sizeof(kRestore) - 1,
+              &written,
+              nullptr);
+#else
+  [[maybe_unused]] auto const n{ ::write(STDERR_FILENO, kRestore, sizeof(kRestore) - 1) };
+#endif
+}
+
+void resume_from_signal() noexcept { s_progress.paused = false; }
+
 void acquire_interactive_mode() {
   s_progress.interactive_mutex.lock();  // a frame in flight finishes; none starts after
   pause_rendering();
@@ -1390,7 +1479,9 @@ std::string render_section_frame(section_frame const &frame) {
                                 now);
 }
 
-int paint_live_region(std::vector<section_frame> const &frames, int last_line_count) {
+int paint_live_region(std::vector<section_frame> const &frames,
+                      int last_line_count,
+                      bool final_paint) {
   std::vector<section_state> sections;
   std::size_t label_width{ 0 };
   for (auto const &frame : frames) {
@@ -1401,6 +1492,7 @@ int paint_live_region(std::vector<section_frame> const &frames, int last_line_co
                                        { label_width, 0 },
                                        last_line_count,
                                        g_terminal_width > 0 ? g_terminal_width : 80,
+                                       final_paint ? 0 : g_terminal_height,
                                        std::chrono::steady_clock::now());
 }
 

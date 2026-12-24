@@ -237,7 +237,7 @@ DEPENDENCIES = {
       local t = io.open(tmp_dir .. "/tool.lua", "w")
       t:write('IDENTITY = "test.tool@v1"\\n')
       t:write('DEPENDENCIES = {}\\n')
-      t:write('FETCH = function(d, o) end\\n')
+      t:write('FETCH = function(d, o) end\\nINSTALL = function() end\\n')
       t:close()
       envy.commit_fetch({"envy-bundle.lua", "tool.lua"})
     end } },
@@ -245,6 +245,7 @@ DEPENDENCIES = {
 }
 
 FETCH = function(dir, options) end
+INSTALL = function() end
 """
             spec_path = os.path.join(tmpdir, "root.lua")
             with open(spec_path, "w") as f:

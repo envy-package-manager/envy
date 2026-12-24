@@ -93,6 +93,7 @@ struct pkg_cfg : unmovable {
   struct local_source {
     std::filesystem::path file_path;   // Can be file or directory
     std::filesystem::path declared{};  // key form: project-relative, or canonical absolute
+    std::string sha256{};  // of a project's own archive: another's has the same `declared`
   };
 
   struct git_source {
@@ -102,7 +103,9 @@ struct pkg_cfg : unmovable {
     std::optional<glob_filter> submodules;  // none when unset, all when empty
   };
 
-  struct fetch_function {};  // Spec defines custom fetch()
+  struct fetch_function {     // Spec defines custom fetch()
+    std::string fingerprint;  // sol_util_fingerprint's
+  };
 
   struct weak_ref {};  // Reference-only or weak dependency (no source)
 
@@ -112,6 +115,7 @@ struct pkg_cfg : unmovable {
     // Which parsed declaration this is. Copies of one `source = { fetch = ... }` share
     // it — one alias reached twice is one declaration — two parses never do.
     std::uint64_t decl_id{ next_custom_fetch_decl_id() };
+    std::string fingerprint;  // the function's, by sol_util_fingerprint
   };
 
   // Bundle source: spec comes from within a bundle
@@ -203,6 +207,11 @@ struct pkg_cfg : unmovable {
   // function waiting on the entry.
   static pkg_cfg *parse_fetch_dependency(sol::object const &entry,
                                          pkg_decl_origin const &origin);
+
+  // Every entry of a `source = { fetch, dependencies }` table's `dependencies`, a spec's
+  // or a bundle's; empty when it has none.
+  static std::vector<pkg_cfg *> parse_fetch_dependencies(sol::table const &source_table,
+                                                         pkg_decl_origin const &origin);
 
   // Serialize sol::object to canonical string for stable package option hashing
   static std::string serialize_option_table(sol::object const &val);
@@ -298,6 +307,18 @@ std::optional<glob_filter> pkg_cfg_parse_submodules(sol::table const &table,
 // scheme, where `submodules` is an error. Every shape that names a git source reads it so.
 std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &table,
                                                             uri_info const &info,
+                                                            std::string_view context);
+
+// Throw if `table` carries a field only a source string reads: beside a fetch function, or
+// no source at all, it would select or verify nothing and say so to nobody.
+void pkg_cfg_reject_source_fields(sol::table const &table, std::string_view context);
+
+// An entry's `options`, serialized; "{}" when absent. Anything but a table throws.
+std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context);
+
+// An entry's `setup`: the SETUP pairs it selects, nullopt when absent. Selection is
+// explicit-only and unions across referrers, manifest and dependency entries alike.
+std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,
                                                             std::string_view context);
 
 // Throw if `table` carries 'platforms': it filters manifest PACKAGES entries and nothing

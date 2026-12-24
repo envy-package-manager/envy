@@ -8,6 +8,7 @@ Tests use structured trace events, not timing, to assert phase ordering.
 import hashlib
 import io
 import os
+import subprocess
 import tarfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 from . import test_config
 from .env import EnvyTestCase
 from .test_config import make_manifest, parse_export_line
-from .trace_parser import PkgPhase, TraceParser
+from .trace_parser import PkgPhase, TraceParser, parse_phase
 
 
 def create_test_archive(output_path: Path) -> str:
@@ -152,12 +153,11 @@ STAGE = {{strip = 1}}
         self.assertEqual(len(export_files), 0)
 
     def test_dependency_does_not_wait_for_export(self):
-        """Package B (depends on A) starts building before A finishes exporting.
+        """Package B (depends on A) waits for A's payload and setup, never its export.
 
-        Proven via trace: B's build phase_start occurs before A's completion.
-        Since export is between install and completion, if B starts building
-        before A completes, B did not wait for A's export.
+        Proven by the edges, not the order: A installs only once B's build waits on it.
         """
+        release = self.test_dir / "release"
         archive_lua = self.lua_path(self.archive_path)
 
         # Package A: exportable, dependency of B
@@ -170,6 +170,7 @@ FETCH = {{
 }}
 
 STAGE = {{strip = 1}}
+INSTALL = [[{self.wait_for_file_cmd(release)}; echo x > installed]]
 """
         spec_a_path = self.test_dir / "dep_a.lua"
         spec_a_path.write_text(spec_a, encoding="utf-8")
@@ -199,66 +200,42 @@ STAGE = {{strip = 1}}
         )
 
         trace_file = self.cache_root / "trace.jsonl"
-        result = self.run_envy(
-            "export",
-            "-o",
-            str(self.output_dir),
-            "--ignore-depot",
-            "--manifest",
-            str(manifest),
-            trace_file=trace_file,
-        )
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
+        def build_waits() -> list:
+            """B's waits on A once past its CHECK."""
+            try:
+                waits = TraceParser(trace_file).filter_by_spec_and_event(
+                    "local.dep_b@v1", "phase_blocked"
+                )
+            except (OSError, ValueError):  # envy is still writing it
+                return []
+            return [w for w in waits if w.raw["waiting_for"] == "local.dep_a@v1"
+                    and w.phase > PkgPhase.PKG_CHECK]
+
+        proc = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root),
+             f"--trace=file:{trace_file}", "export", "-o", str(self.output_dir),
+             "--ignore-depot", "--manifest", str(manifest)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            self.await_condition(build_waits, "B's build wait on A", proc)
+        finally:
+            release.touch()
+            stdout, stderr = proc.communicate(timeout=test_config.floored_timeout(30))
+        self.assertEqual(proc.returncode, 0, f"stderr: {stderr}")
+
+        # Both export, so A has an export B could wrongly wait on.
         parser = TraceParser(trace_file)
+        self.assertIn(PkgPhase.PKG_EXPORT, parser.get_phase_sequence("local.dep_a@v1"))
+        self.assertIn(PkgPhase.PKG_EXPORT, parser.get_phase_sequence("local.dep_b@v1"))
 
-        # Get phase_complete events for A and phase_start events for B
-        a_export_start = parser.filter_by_spec_and_event(
-            "local.dep_a@v1", "phase_start"
-        )
-        a_export_start = [
-            e for e in a_export_start if e.phase == PkgPhase.PKG_EXPORT
-        ]
-
-        a_completion = parser.filter_by_spec_and_event(
-            "local.dep_a@v1", "phase_complete"
-        )
-        a_completion = [
-            e for e in a_completion if e.phase == PkgPhase.COMPLETION
-        ]
-
-        b_build_start = parser.filter_by_spec_and_event(
-            "local.dep_b@v1", "phase_start"
-        )
-        b_fetch_start = [
-            e for e in b_build_start if e.phase == PkgPhase.PKG_FETCH
-        ]
-
-        # Both packages should have exported
-        self.assertTrue(len(a_export_start) > 0, "A should have export phase")
-
-        # A's export should have started (verifies it's a target)
-        a_phases = parser.get_phase_sequence("local.dep_a@v1")
-        b_phases = parser.get_phase_sequence("local.dep_b@v1")
-        self.assertIn(PkgPhase.PKG_EXPORT, a_phases)
-        self.assertIn(PkgPhase.PKG_EXPORT, b_phases)
-
-        # Key assertion: B did NOT wait for A's completion.
-        # The dependency wait is for kDependencySatisfiedPhase (install+1 = export),
-        # not completion. So B starts its fetch/build after A enters export,
-        # but before A reaches completion.
-        # Verify this via trace ordering: B's fetch must start before A completes.
-        if a_completion and b_fetch_start:
-            # Compare causal order — B's fetch should start before A's completion
-            self.assertLessEqual(
-                b_fetch_start[0].seq,
-                a_completion[0].seq,
-                "B's fetch should start before or at A's completion "
-                "(B should not wait for A's full completion)",
-            )
+        for wait in build_waits():
+            last_needed = parse_phase(wait.raw["target_phase"])
+            self.assertLessEqual(last_needed, PkgPhase.PKG_SETUP, wait.raw)
 
         # Both packages should have produced export output
-        lines = [l for l in result.stdout.strip().split("\n") if l.strip()]
+        lines = [l for l in stdout.strip().split("\n") if l.strip()]
         self.assertEqual(len(lines), 2, f"Expected 2 export lines, got: {lines}")
 
     def test_export_produces_valid_archive(self):

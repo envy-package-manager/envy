@@ -65,14 +65,20 @@ std::optional<std::string> product_util_bin_name_error(std::string_view name);
 // names.
 std::vector<product_placeholder> product_util_placeholders(std::string_view text);
 
-// The package in `root`'s dependency closure, `root` included, whose PRODUCTS declares
-// `name`; null if none. The product registry admits one provider per name, so at most one.
-pkg *product_util_closure_provider(pkg *root, std::string const &name);
+// Whether `p` declares `name` for this host: the entry's platforms and `p`'s admit it.
+bool product_util_offers(pkg *p, std::string const &name);
+
+// The one package in `root`'s dependency closure, `root` included, that offers `name` here
+// or, with `any_platform`, declares it at all; null if none.
+pkg *product_util_closure_provider(pkg *root,
+                                   std::string const &name,
+                                   bool any_platform = false);
 
 // The package whose PRODUCTS declares `name` for `consumer`. A product dependency pins it
 // to its provider, which must declare it -- unless a weak fallback resolved it, which may
-// provide it transitively. Unpinned, `consumer`'s closure decides. Null if nothing does;
-// throws "not found in provider" when a pin names a package that does not declare it.
+// provide it transitively. Unpinned, `consumer`'s closure decides. Null if nothing offers
+// it here; throws "not found in provider" when a pin names a package that does not declare
+// it.
 pkg *product_util_owner(pkg *consumer, std::string const &name);
 
 // An argv as Lua holds one -- a list of strings, a program first, placeholders parsed --
@@ -179,15 +185,14 @@ void product_util_check_payload(pkg *p,
 
 // Where `program` runs from, UTF-8 in and out: absolute as is; relative anchored at
 // `root`, the project root, where SETUP runs; bare, searched on `path_list` with relative
-// entries anchored at `base` (where it will run), past `bin_dir` when it names one of
-// `owners` -- whose own deployed wrappers would only run envy again. nullopt: a bare name
-// found nowhere.
+// entries anchored at `base` (where it will run) -- past every bin-dir script envy wrote,
+// in any project, when it names one of `owners`: such a script would only run envy again.
+// nullopt: a bare name found nowhere.
 std::optional<std::string> product_util_find_program(
     std::string const &program,
     std::initializer_list<std::string_view> owners,
     std::filesystem::path const &root,
     std::string const &path_list,
-    std::filesystem::path const &base,
-    std::filesystem::path const *bin_dir);
+    std::filesystem::path const &base);
 
 }  // namespace envy

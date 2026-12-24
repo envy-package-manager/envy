@@ -139,7 +139,8 @@ def _wrap_cmd(cmd):
     return cmd
 
 
-def _floored_timeout(timeout: float, env=os.environ) -> float:
+def floored_timeout(timeout: float, env=os.environ) -> float:
+    """`timeout`, or ENVY_TEST_TIMEOUT where larger: how long to wait for what must happen."""
     try:
         return max(timeout, float(env.get("ENVY_TEST_TIMEOUT", "0")))
     except ValueError:
@@ -167,7 +168,7 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     A `timeout` is floored at ENVY_TEST_TIMEOUT: a budget sized for a fast host must not
     fail a slow runner (valgrind) whose watchdog would wait it out."""
     if kwargs.get("timeout") is not None:
-        kwargs["timeout"] = _floored_timeout(kwargs["timeout"])
+        kwargs["timeout"] = floored_timeout(kwargs["timeout"])
     kwargs.setdefault("encoding", "utf-8")
     kwargs.setdefault("errors", "replace")
     if "text" not in kwargs and "encoding" in kwargs:
@@ -176,6 +177,12 @@ def run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
     if args and not kwargs.get("shell"):
         args[0] = _wrap_cmd(args[0])
     return _outwait_text_file_busy(lambda: subprocess.run(*args, **kwargs))
+
+
+def after_sh(setup: str, cmd) -> list[str]:
+    """`cmd` as run by a shell that first ran `setup`: its limits, traps and descriptors
+    (POSIX). preexec_fn would run Python in a fork of the threaded runner."""
+    return ["/bin/sh", "-c", f'{setup}; exec "$@"', "sh", *map(str, cmd)]
 
 
 def serve_in_thread(server: socketserver.BaseServer) -> threading.Thread:
@@ -358,7 +365,8 @@ def pty_collect(proc, primary: int, secondary: int, timeout: float) -> tuple[int
             proc.kill()
             proc.wait()
             return None, b"".join(chunks)
-        return proc.returncode, b"".join(chunks)
+        # Not returncode: the end of the output can beat the exit poll() reports.
+        return proc.wait(), b"".join(chunks)
     finally:
         os.close(secondary)
         os.close(primary)

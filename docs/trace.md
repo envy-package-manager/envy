@@ -60,7 +60,7 @@ To add an event: add it to `trace_events.def` and `trace_event_t` (in `trace.h`)
 | `default_shell_resolved` | shell:str (bash\|sh\|cmd\|powershell\|file\|inline) |
 | `product_resolved` | product:str, provider:str, via:str (registry\|fallback) |
 | `deploy_script` | product:str, platform:str, action:str (created\|updated\|unchanged\|removed) |
-| `cache_entry_finalized` | entry_dir:str, disposition:str (completed\|purged_user_managed\|cleaned_failure\|kept_partial) |
+| `cache_entry_finalized` | entry_dir:str, disposition:str (completed\|cleaned_failure\|kept_partial) |
 | `download_start` | url:str, destination:str |
 | `download_complete` | url:str, bytes:i64, duration_ms:i64 |
 | `download_failed` | url:str, error:str |

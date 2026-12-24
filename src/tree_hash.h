@@ -97,6 +97,18 @@ void tree_scan_one(tree_scan_string const &dir, std::vector<tree_scan_entry> &ou
 // The stored target of a symlink. Throws if it cannot be read.
 std::string tree_scan_link_target(tree_scan_string const &path);
 
+// Recreate `entries`, tree_list's for `src`, under `dst`, as `cp -R` does: links stay
+// links, and a copy is dated now, so a build sees it changed. A file or link in the way,
+// other than `dst` itself, is replaced, never written through; the rest of `dst` stays.
+// `on_file` gets the files done so far, from any thread. Errors start with `who`; returns
+// the files copied.
+std::uint64_t tree_copy(std::filesystem::path const &src,
+                        std::filesystem::path const &dst,
+                        std::vector<tree_entry> const &entries,
+                        std::string_view who,
+                        unsigned threads = 0,
+                        function_ref<void(std::uint64_t)> on_file = {});
+
 // Delete `entries` under `root`, then `root` itself, across `threads` workers: files
 // unlink in parallel, directories rmdir deepest-first from the same sorted list. One
 // syscall per entry, where std::filesystem::remove_all re-resolves every path from the

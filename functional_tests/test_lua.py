@@ -15,8 +15,10 @@ class EnvyLuaTests(unittest.TestCase):
         self._project_root = Path(__file__).resolve().parent.parent
         self._envy_binary = test_config.get_envy_executable()
 
-    def _run_envy(self, *args: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
+    def _run_envy(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ if env is None else env)
         env.setdefault("ENVY_CACHE_DIR", str(self._project_root / "out" / "cache"))
         return test_config.run(
             [str(self._envy_binary), *args],
@@ -55,6 +57,36 @@ class EnvyLuaTests(unittest.TestCase):
         self.assertEqual(0, result.returncode)
         self.assertEqual("hello", result.stdout.strip())
         self.assertEqual("", result.stderr.strip())
+
+    def test_logging_nil_hands_printf_no_null_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "nil.lua"
+            script.write_text(
+                "envy.stdout(nil) envy.warn(nil) envy.stdout('end')", encoding="utf-8"
+            )
+            result = self._run_envy("lua", str(script))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("end", result.stdout)
+        self.assertNotIn("(null)", result.stdout + result.stderr)
+
+    def test_script_fetches_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "source.txt"
+            source.write_text("fetched", encoding="utf-8")
+            script = Path(tmpdir) / "fetch.lua"
+            script.write_text(
+                f'envy.fetch("{source.as_posix()}", '
+                f'{{ dest = "{Path(tmpdir).as_posix()}/dest" }})\n',
+                encoding="utf-8",
+            )
+
+            result = self._run_envy("lua", str(script))
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(
+                "fetched", (Path(tmpdir) / "dest" / "source.txt").read_text("utf-8")
+            )
 
     def test_abspath_from_spec(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -171,6 +203,35 @@ class EnvyLuaTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("envy.toml.decode: ", result.stderr)
+
+    def test_output_does_not_depend_on_the_users_locale(self) -> None:
+        """Payload bytes are keyed without the locale, so nothing Lua computes may read it."""
+        def available(name: str) -> bool:  # asked of a child: a locale is process-wide
+            probe = "import locale, sys; locale.setlocale(locale.LC_ALL, sys.argv[1])"
+            return not test_config.run([sys.executable, "-c", probe, name],
+                                       capture_output=True).returncode
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script = Path(tmpdir) / "locale.lua"
+            script.write_text(
+                "local t = { 'b', 'B', 'a', 'A' }\n"
+                "table.sort(t)\n"
+                "envy.stdout(table.concat({ table.concat(t, ' '), 2.25,\n"
+                "  envy.json.encode({ x = 2.25 }), envy.json.decode('{\"x\": 2.5}').x * 2,\n"
+                "  select(2, ('Z\\u{fc}rich'):gsub('%W', '')), tostring(os.setlocale) }, '|'))\n",
+                encoding="utf-8",
+            )
+            base = {k: v for k, v in os.environ.items() if k != "LANG" and k[:3] != "LC_"}
+            outputs = set()
+            for name in filter(available, ("C", "en_US.UTF-8", "de_DE.UTF-8")):
+                with self.subTest(locale=name):
+                    result = self._run_envy("lua", str(script), env={**base, "LC_ALL": name})
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertRegex(
+                        result.stdout, r'^A B a b\|2\.25\|\{"x":2\.25\}\|5\.0\|\d\|nil$'
+                    )
+                    outputs.add(result.stdout)
+            self.assertEqual(1, len(outputs), outputs)  # how many bytes of an umlaut are %W
 
 
 if __name__ == "__main__":

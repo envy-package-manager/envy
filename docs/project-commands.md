@@ -78,7 +78,8 @@ product's own when `run` is absent.
   as `install`'s do (`armgcc`, `fi.armgcc`, `fi.armgcc@r1`). One whose package's
   `platforms` exclude the host is dropped quietly, so one flat list serves every OS—no
   `if` cascade—where a typed `envy install fi.apt` off Linux still errors; a list emptied
-  so runs no pass. A query matching nothing, or more than one package, is an error on every host, at load.
+  so runs no pass. A query matching nothing, or two packages of one platform, is an error
+  on every host, at load.
 
 `true` and a list are passes of the `install` entry point, parsed as `envy install` would
 be there (`ENVY_IGNORE_DEPOT` included), and wait on the manifest's install lock as it

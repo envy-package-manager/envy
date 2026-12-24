@@ -7,6 +7,7 @@ Tests loading Lua code from declared dependencies:
 - Standard require() within bundles
 """
 
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -266,6 +267,38 @@ PACKAGES = {{
         result = self.run_install(manifest=manifest)
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+
+    def test_a_bundle_declared_twice_keeps_the_earliest_needed_by(self):
+        """Declaration order must not decide when a bundle's helpers can be loaded."""
+        bundle = self.create_bundle_with_helper(
+            "test.twice@v1",
+            {"test.member@v1": "specs/member.lua"},
+            "lib/h.lua",
+            "return { said = 'hi' }\n",
+        )
+        head = f'{{ bundle = "test.twice@v1", source = "{self.lua_path(bundle)}"'
+        fetch, build, absent = (
+            f"{head}{field} }}"
+            for field in (', needed_by = "fetch"', ', needed_by = "build"', "")
+        )
+        for entries in ((fetch, build), (build, fetch), (fetch, absent), (absent, fetch)):
+            with self.subTest(entries=entries):
+                self.create_spec(
+                    "consumer",
+                    'IDENTITY = "local.consumer@v1"\n'
+                    f"DEPENDENCIES = {{ {', '.join(entries)} }}\n"
+                    "FETCH = function()\n"
+                    '  assert(envy.loadenv_spec("test.twice@v1", "lib.h").said == "hi")\n'
+                    "end\nINSTALL = function() end\n",
+                )
+                shutil.rmtree(self.cache_root / "packages", ignore_errors=True)
+                result = self.run_install(
+                    self.create_manifest(
+                        'PACKAGES = { { spec = "local.consumer@v1",'
+                        ' source = "consumer.lua" } }\n'
+                    )
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_loadenv_spec_at_global_scope_errors(self):
         """envy.loadenv_spec() at global scope produces error."""

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 TEST_CASE("tui init can only run once") {
@@ -57,6 +58,7 @@ struct captured_output {
   }
 
   captured_output() {
+    envy::tui::sections_clear();  // the rows other tests' failed packages kept
     envy::tui::set_output_handler(
         [this](std::string_view value) { messages.emplace_back(value); });
   }
@@ -457,6 +459,39 @@ TEST_CASE("interactive_mode_guard RAII") {
 
   // If we can create another guard without deadlock, RAII worked
   { envy::tui::interactive_mode_guard guard2; }
+}
+
+TEST_CASE("no frame hides the cursor a signal handler has shown") {
+  bool const was_tty{ std::exchange(envy::tui::test::g_isatty, true) };
+  std::atomic<int> hides{ 0 };
+  envy::tui::set_output_handler([&](std::string_view bytes) {
+    if (bytes == "\x1b[?25l") { ++hides; }
+  });
+  auto const hidden{ [&](int times, std::chrono::milliseconds budget) {
+    auto const deadline{ std::chrono::steady_clock::now() + budget };
+    while (hides < times && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    }
+    return hides >= times;
+  } };
+
+  envy::tui::run(envy::tui::level::TUI_INFO);
+  auto const row{ envy::tui::section_create() };
+  envy::tui::section_set_content(row,
+                                 { .label = "[local.a@v1]",
+                                   .content = envy::tui::spinner_data{
+                                       .text = "busy",
+                                       .start_time = std::chrono::steady_clock::now() } });
+  CHECK(hidden(1, std::chrono::seconds{ 3 }));
+  envy::tui::pause_from_signal();
+  CHECK_FALSE(hidden(2, std::chrono::milliseconds{ 200 }));
+  envy::tui::resume_from_signal();
+  CHECK(hidden(2, std::chrono::seconds{ 3 }));
+
+  envy::tui::section_delete(row);
+  envy::tui::shutdown();
+  envy::tui::set_output_handler([](std::string_view) {});
+  envy::tui::test::g_isatty = was_tty;
 }
 
 TEST_CASE("interactive_mode_guard exception safety") {
@@ -1378,6 +1413,32 @@ TEST_CASE_FIXTURE(captured_output, "a shrinking live region leaves no blank line
   CHECK(envy::tui::test::paint_live_region({ row("[pkg]", "installed") }, 3) == 1);
   CHECK(stream().find('\n') == std::string::npos);
   CHECK(stream().find("\x1b[0J") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(captured_output, "a live region never outgrows the terminal") {
+  envy::tui::test::g_terminal_width = 120;
+  envy::tui::test::g_isatty = true;
+  envy::tui::test::g_terminal_height = 4;
+
+  std::vector<envy::tui::section_frame> rows;
+  for (int i{ 0 }; i < 6; ++i) {
+    rows.push_back({ .label = "[p" + std::to_string(i) + "]",
+                     .content = envy::tui::static_text_data{ .text = "busy" } });
+  }
+
+  CHECK(envy::tui::test::paint_live_region(rows, 0) == 4);
+  CHECK(stream().find("[p2]") != std::string::npos);
+  CHECK(stream().find("[p3]") == std::string::npos);
+  CHECK(stream().find("... 3 more") != std::string::npos);
+
+  messages.clear();
+  CHECK(envy::tui::test::paint_live_region({ rows.begin(), rows.begin() + 4 }, 4) == 4);
+  CHECK(stream().find("more") == std::string::npos);  // exactly a screenful fits
+
+  messages.clear();
+  CHECK(envy::tui::test::paint_live_region(rows, 4, true) == 6);  // nothing repaints it
+  CHECK(stream().find("[p5]") != std::string::npos);
+  envy::tui::test::g_terminal_height = 0;
 }
 
 TEST_CASE("a child's children indent one level further, at any depth") {

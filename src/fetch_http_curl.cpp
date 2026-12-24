@@ -6,9 +6,11 @@
 
 #include "curl/curl.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -135,14 +137,19 @@ std::string response_summary(CURL *handle) {
   // A status code explains itself, and the bytes counted would be the error page, not
   // the payload. Everything else needs to say how far the transfer got.
   if (kind == fetch_error_kind::HTTP_STATUS) {
-    auto const status{ get_info<long>(handle, CURLINFO_RESPONSE_CODE).value_or(0) };
+    // No response means a proxy refused the tunnel: its answer is the one there is.
+    auto const origin{ get_info<long>(handle, CURLINFO_RESPONSE_CODE).value_or(0) };
+    auto const status{
+      origin ? origin : get_info<long>(handle, CURLINFO_HTTP_CONNECTCODE).value_or(0)
+    };
     // 429 and 503 usually name their own cooldown; curl reduces both the delta-seconds
     // and the HTTP-date spellings of Retry-After to seconds from now.
     auto const retry_after{
       get_info<curl_off_t>(handle, CURLINFO_RETRY_AFTER).value_or(0)
     };
     throw fetch_error(kind,
-                      "HTTP error " + std::to_string(status) + from_effective_url(handle),
+                      (origin ? "HTTP error " : "proxy returned HTTP ") +
+                          std::to_string(status) + from_effective_url(handle),
                       static_cast<int>(status),
                       retry_after > 0
                           ? std::optional{ std::chrono::seconds{
@@ -190,7 +197,7 @@ std::filesystem::path fetch_http_download(std::string_view url,
   if (!output.is_open()) {
     throw fetch_error(fetch_error_kind::LOCAL,
                       "fetch_http_download: failed to open destination: " +
-                          resolved_destination.string());
+                          resolved_destination.string() + ": " + std::strerror(errno));
   }
 
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{ curl_easy_init(),
@@ -211,9 +218,10 @@ std::filesystem::path fetch_http_download(std::string_view url,
     setopt(CURLOPT_FOLLOWLOCATION, 1L);
     setopt(CURLOPT_FAILONERROR, 1L);
     setopt(CURLOPT_NOSIGNAL, 1L);
-    setopt(CURLOPT_CONNECTTIMEOUT, 30L);
+    auto const patience{ fetch_current_patience() };
+    setopt(CURLOPT_CONNECTTIMEOUT, static_cast<long>(patience.connect.count()));
     setopt(CURLOPT_LOW_SPEED_LIMIT, 1L);
-    setopt(CURLOPT_LOW_SPEED_TIME, 60L);
+    setopt(CURLOPT_LOW_SPEED_TIME, static_cast<long>(patience.silence.count()));
     setopt(CURLOPT_USERAGENT, fetch_user_agent().c_str());
     setopt(CURLOPT_WRITEFUNCTION, curl_write_file);
     setopt(CURLOPT_WRITEDATA, &output);

@@ -2,9 +2,11 @@
 
 #include "lua_envy.h"
 #include "semver.h"
+#include "sol_util.h"
 #include "util.h"
 
 #include <cstdlib>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -298,29 +300,50 @@ void validate_choices_constraint(std::string const &ctx,
   }
 }
 
+constexpr std::string_view kConstraintKeys[]{ "choices",
+                                              "range",
+                                              "required",
+                                              "type",
+                                              "validate" };
+
+// One schema entry, read before any value is: a constraint envy would ignore must fail
+// every run, not only the one that sets the option.
+struct option_constraint {
+  std::optional<sol::table> choices;
+  std::optional<std::string> range;
+  bool required;
+  std::optional<std::string> type;
+  std::optional<sol::protected_function> validate;
+};
+
+option_constraint parse_constraint(std::string const &key,
+                                   sol::table const &entry,
+                                   std::string const &identity) {
+  std::string const what{ "OPTIONS schema entry '" + key + "' for " + identity };
+  sol_util_reject_unknown_keys(entry, kConstraintKeys, what);
+  return {
+    .choices = sol_util_get_optional<sol::table>(entry, "choices", what),
+    .range = sol_util_get_optional<std::string>(entry, "range", what),
+    .required = sol_util_get_optional<bool>(entry, "required", what).value_or(false),
+    .type = sol_util_get_optional<std::string>(entry, "type", what),
+    .validate = sol_util_get_optional<sol::protected_function>(entry, "validate", what),
+  };
+}
+
 void validate_single_option(std::string const &key,
-                            sol::table const &constraint,
+                            option_constraint const &constraint,
                             sol::object const &value,
                             std::string const &identity) {
   auto const ctx{ "option '" + key + "'" };
 
   // 1. type check
-  sol::object type_obj{ constraint["type"] };
-  if (type_obj.valid() && type_obj.get_type() != sol::type::lua_nil &&
-      type_obj.get_type() != sol::type::string) {
-    throw_runtime_error({ ctx, " schema 'type' must be a string for ", identity });
-  }
-  bool const has_type{ type_obj.valid() && type_obj.get_type() == sol::type::string };
-  std::string type_str;
-  if (has_type) {
-    type_str = type_obj.as<std::string>();
-    validate_type_constraint(ctx, type_str, value, identity);
-  }
+  bool const has_type{ constraint.type.has_value() };
+  std::string const type_str{ constraint.type.value_or("") };
+  if (has_type) { validate_type_constraint(ctx, type_str, value, identity); }
 
   // 2. range check
-  sol::object range_obj{ constraint["range"] };
-  if (range_obj.valid() && range_obj.get_type() == sol::type::string) {
-    std::string const range_str{ range_obj.as<std::string>() };
+  if (constraint.range) {
+    std::string const &range_str{ *constraint.range };
     if (has_type && type_str == "semver") {
       // The type check already rejected an unparseable value; should one get here, it
       // misses rather than comparing as the zero-initialized 0.0.0.
@@ -353,7 +376,7 @@ void validate_single_option(std::string const &key,
         std::string const val_str{ value.as<std::string>() };
         char *end_ptr{ nullptr };
         num_val = std::strtod(val_str.c_str(), &end_ptr);
-        if (end_ptr != val_str.c_str() + val_str.size()) {
+        if (val_str.empty() || end_ptr != val_str.c_str() + val_str.size()) {
           throw_runtime_error(
               { ctx, " value '", val_str, "' is not numeric for ", identity });
         }
@@ -373,24 +396,17 @@ void validate_single_option(std::string const &key,
   }
 
   // 3. choices check
-  sol::object choices_obj{ constraint["choices"] };
-  if (choices_obj.valid() && choices_obj.get_type() != sol::type::lua_nil) {
-    if (choices_obj.get_type() != sol::type::table) {
-      throw_runtime_error({ ctx, " schema 'choices' must be a table for ", identity });
-    }
-    bool const is_list{ has_type && type_str == "list" };
+  if (constraint.choices) {
     validate_choices_constraint(ctx,
-                                choices_obj.as<sol::table>(),
+                                *constraint.choices,
                                 value,
-                                is_list,
+                                type_str == "list",
                                 identity);
   }
 
   // 4. custom validate function
-  sol::object validate_fn_obj{ constraint["validate"] };
-  if (validate_fn_obj.valid() && validate_fn_obj.get_type() == sol::type::function) {
-    sol::protected_function validate_fn{ validate_fn_obj.as<sol::protected_function>() };
-    sol::protected_function_result result{ validate_fn(value) };
+  if (constraint.validate) {
+    sol::protected_function_result result{ (*constraint.validate)(value) };
     if (!result.valid()) {
       sol::error err = result;
       throw_runtime_error({ ctx, " validation failed: ", err.what(), " for ", identity });
@@ -426,24 +442,24 @@ void validate_options_schema(sol::table const &schema,
 
   // Check each schema entry
   for (auto const &[key_obj, constraint_obj] : schema) {
-    if (key_obj.get_type() != sol::type::string) { continue; }
+    if (key_obj.get_type() != sol::type::string) {
+      throw_runtime_error(
+          { "OPTIONS schema keys must be option names, as in { version = {} }, for ",
+            identity });
+    }
     std::string const key{ key_obj.as<std::string>() };
 
     if (constraint_obj.get_type() != sol::type::table) {
       throw_runtime_error(
           { "OPTIONS schema entry for '", key, "' must be a table for ", identity });
     }
-    sol::table const constraint{ constraint_obj.as<sol::table>() };
-
-    // Check required
-    bool const required{ constraint["required"].valid() &&
-                         constraint["required"].get_type() == sol::type::boolean &&
-                         constraint["required"].get<bool>() };
-
+    auto const constraint{
+      parse_constraint(key, constraint_obj.as<sol::table>(), identity)
+    };
     sol::object value{ has_opts ? opts_table[key] : sol::object(sol::lua_nil) };
     bool const present{ value.valid() && value.get_type() != sol::type::lua_nil };
 
-    if (required && !present) {
+    if (constraint.required && !present) {
       throw_runtime_error({ "option '", key, "' is required for ", identity });
     }
 
@@ -452,25 +468,33 @@ void validate_options_schema(sol::table const &schema,
 
   // Reject unknown options
   if (has_opts) {
-    for (auto const &[key_obj, value_obj] : opts_table) {
-      if (key_obj.get_type() != sol::type::string) { continue; }
-      std::string const key{ key_obj.as<std::string>() };
-
-      sol::object schema_entry{ schema[key] };
-      if (!schema_entry.valid() || schema_entry.get_type() == sol::type::lua_nil) {
-        std::ostringstream oss;
-        oss << "unknown option '" << key << "' for " << identity << "; valid options:";
-        for (auto const &[sk, sv] : schema) {
-          if (sk.get_type() == sol::type::string) { oss << " " << sk.as<std::string>(); }
-        }
-        throw_runtime_error({ oss.str() });
+    for (auto const &[key_obj, _] : opts_table) {
+      if (sol::object const entry{ schema.get<sol::object>(key_obj) };
+          entry.valid() && entry.get_type() != sol::type::lua_nil) {
+        continue;
       }
+      lua_State *const L{ key_obj.lua_state() };
+      key_obj.push();
+      std::string const shown{ luaL_tolstring(L, -1, nullptr) };  // `{ "debug" }` is '1'
+      lua_pop(L, 2);
+
+      std::vector<std::string> valid;
+      for (auto const &[name, _] : schema) { valid.push_back(name.as<std::string>()); }
+      util_sort(valid);
+      std::string list;
+      for (auto const &name : valid) { list += " " + name; }
+      throw_runtime_error(
+          { "unknown option '", shown, "' for ", identity, "; valid options:", list });
     }
   }
 }
 
 void lua_envy_options_install(sol::table &envy_table) {
-  envy_table["options"] = [](sol::this_state ts, sol::table schema) {
+  envy_table["options"] = [](sol::this_state ts, sol::object const &schema) {
+    if (schema.get_type() != sol::type::table) {
+      throw_runtime_error({ "envy.options: schema must be a table, got ",
+                            sol_type_display_name(schema.get_type()) });
+    }
     sol::state_view lua{ ts };
     sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
@@ -481,7 +505,7 @@ void lua_envy_options_install(sol::table &envy_table) {
       identity = id_obj.as<std::string>();
     }
 
-    validate_options_schema(schema, opts, identity);
+    validate_options_schema(schema.as<sol::table>(), opts, identity);
   };
 }
 

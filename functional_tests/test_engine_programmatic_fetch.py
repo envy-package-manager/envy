@@ -113,6 +113,30 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
+    def test_returned_names_follow_the_index(self):
+        """A table with explicit indices iterates in any order; its names must not."""
+        for i in range(1, 5):
+            (self.test_files_dir / f"f{i}").write_text(str(i), encoding="utf-8")
+        entries = {i: self.lua_path(f"f{i}") for i in range(1, 5)}
+        strings = ", ".join(f'[{i}] = "{p}"' for i, p in entries.items())
+        tables = ", ".join(f'[{i}] = {{ source = "{p}" }}' for i, p in entries.items())
+        spec = self.write_spec(
+            "ordered.lua",
+            f"""IDENTITY = "local.ordered@v1"
+function FETCH(tmp_dir)
+  for _, list in ipairs({{ {{ {strings} }}, {{ {tables} }} }}) do
+    local names = envy.fetch(list, {{ dest = tmp_dir }})
+    assert(table.concat(names, " ") == "f1 f2 f3 f4", table.concat(names, " "))
+  end
+  local ok, err = pcall(envy.commit_fetch, {{ "f1", extra = "f2" }})
+  assert(not ok and tostring(err):find("it has the key 'extra'", 1, true), tostring(err))
+end
+function INSTALL() end
+""",
+        )
+        result = self.run_spec("local.ordered@v1", spec)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_fetch_single_table(self):
         """envy.fetch({url="..."}) returns scalar basename."""
         spec_content = f"""IDENTITY = "local.prog_fetch_table@v1"

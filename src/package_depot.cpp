@@ -4,9 +4,11 @@
 #include "fetch.h"
 #include "tui.h"
 #include "tui_actions.h"
+#include "uri.h"
 #include "util.h"
 
 #include <cctype>
+#include <deque>
 #include <filesystem>
 #include <sstream>
 #include <string>
@@ -130,6 +132,7 @@ package_depot_index package_depot_index::build(std::vector<std::string> const &d
 
   std::vector<manifest_download> downloads;
   downloads.reserve(depot_urls.size());
+  std::deque<scoped_path_cleanup> files;  // each on its own, for a signal's sake
 
   std::vector<fetch_request> requests;
   requests.reserve(depot_urls.size());
@@ -141,7 +144,8 @@ package_depot_index package_depot_index::build(std::vector<std::string> const &d
   for (size_t i{ 0 }; i < depot_urls.size(); ++i) {
     auto &dl{ downloads.emplace_back() };
     dl.url = depot_urls[i];
-    dl.dest = tmp_dir / ("depot-manifest-" + std::to_string(i) + ".txt");
+    auto const name{ "depot-manifest-" + std::to_string(i) + ".txt" };
+    dl.dest = files.emplace_back(tmp_dir / name).path();
 
     try {
       requests.push_back(fetch_request_from_url(dl.url, dl.dest));
@@ -244,12 +248,6 @@ package_depot_index package_depot_index::build_from_entries(
 
 package_depot_index package_depot_index::build_from_directory(
     std::filesystem::path const &dir) {
-  return build_from_directory(dir, {});
-}
-
-package_depot_index package_depot_index::build_from_directory(
-    std::filesystem::path const &dir,
-    std::unordered_map<std::string, std::string> const &checksums) {
   namespace fs = std::filesystem;
 
   package_depot_index index;
@@ -266,14 +264,8 @@ package_depot_index package_depot_index::build_from_directory(
       continue;
     }
 
-    std::string const filename{ p.filename().string() };
-    auto const it{ checksums.find(filename) };
-    std::optional<std::string> sha256_hash;
-    if (it != checksums.end()) { sha256_hash = it->second; }
-
-    index.entries_.try_emplace(
-        std::move(*key),
-        depot_entry{ fs::absolute(p).string(), std::move(sha256_hash) });
+    index.entries_.try_emplace(std::move(*key),
+                               depot_entry{ fs::absolute(p).string(), std::nullopt });
   }
 
   return index;
@@ -289,6 +281,10 @@ void package_depot_index::merge(package_depot_index other) {
   }
 }
 
+void package_depot_index::anchor(std::filesystem::path const &root) {
+  for (auto &[_, entry] : entries_) { entry.url = uri_anchor_local(entry.url, root); }
+}
+
 std::optional<depot_entry> package_depot_index::find(std::string_view identity,
                                                      std::string_view platform,
                                                      std::string_view arch,
@@ -298,5 +294,12 @@ std::optional<depot_entry> package_depot_index::find(std::string_view identity,
 }
 
 bool package_depot_index::empty() const { return entries_.empty(); }
+
+std::vector<std::filesystem::path> package_depot_index::archives() const {
+  std::vector<std::filesystem::path> paths;
+  for (auto const &[_, entry] : entries_) { paths.emplace_back(entry.url); }
+  util_sort(paths);
+  return paths;
+}
 
 }  // namespace envy

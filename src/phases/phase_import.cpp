@@ -16,6 +16,7 @@
 #include "util.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -33,7 +34,7 @@ bool directory_has_entries(std::filesystem::path const &dir) {
 }  // namespace
 
 depot_import depot_import_archive(std::filesystem::path const &archive,
-                                  cache::scoped_entry_lock const &lock,
+                                  cache::scoped_entry_lock &lock,
                                   tui::section_handle section,
                                   std::string const &identity,
                                   std::string const &name) {
@@ -46,15 +47,19 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   tui::log_ctx_scope const log_ctx{ identity };  // `envy import <archive>` sets none
 
   try {
-    tui_actions::extract_tracked(archive, staging, {}, section, identity, name);
+    std::optional<std::int64_t> date;
+    tui_actions::extract_tracked(archive,
+                                 staging,
+                                 { .newest = &date },
+                                 section,
+                                 identity,
+                                 name);
+    lock.source_date() = date;
 
-    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. The
-    // marker goes first: a clear stops at a held file, and a fetch/ it half-emptied must
-    // not still read as complete to the next install.
+    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. An
+    // earlier import's word goes first: a clear that a held file stops leaves half of it.
     auto const take{ [&](fs::path const &from, fs::path const &to) {
-      if (std::error_code ec; !fs::remove(to / "envy-complete", ec) && ec) {
-        throw fs::filesystem_error("import: cannot invalidate", to, ec);
-      }
+      lock.use_fetch_import();
       if (auto const ec{ tree_remove_insisting(to) }) {
         throw fs::filesystem_error("import: cannot clear", to, ec);
       }
@@ -64,8 +69,11 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
       take(staging / "pkg", lock.install_dir());
       return depot_import::PKG;
     }
-    if (directory_has_entries(staging / "fetch")) {
+    if (fs::is_directory(staging / "fetch")) {  // empty when FETCH supplies nothing
+      fs::remove(staging / "fetch" /
+                 "envy-complete");  // an older envy's; verbs see fetch/
       take(staging / "fetch", lock.fetch_dir());
+      lock.mark_fetch_imported();
       return depot_import::FETCH;
     }
     return depot_import::NOTHING;
@@ -79,16 +87,15 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   }
 }
 
-void run_import_phase(pkg *p, engine &eng) {
+void run_import_phase(pkg *p, engine &) {
   phase_trace_scope const phase_scope{ p->cfg->identity,
                                        pkg_phase::pkg_import,
                                        std::chrono::steady_clock::now() };
 
   if (!p->lock) { return; }  // Cache hit or user-managed (never locks) — no work
+  if (p->lock->is_fetch_imported()) { return; }  // `envy import <archive>` already did it
 
-  // Blocks until every depot manifest is fetched (the #depot task, started on
-  // first use); depot-bootstrap packages get nullptr and build from source.
-  auto const *depot{ eng.depot_index_for(p) };
+  auto const *depot{ p->depot };
   if (!depot || depot->empty()) { return; }  // No depot configured / exempt
 
   auto const [platform, arch]{ [&] {
@@ -151,7 +158,7 @@ void run_import_phase(pkg *p, engine &eng) {
       }
 
       // SHA256 verification when present (text manifests always supply it;
-      // only build_from_directory without checksums omits it).
+      // only build_from_directory omits it).
       if (location->sha256) {
         // The URL, not the path: every depot archive lands on the same fixed temp
         // filename, so the row would read "depot-archive.tar.zst" for every package.
@@ -207,7 +214,6 @@ void run_import_phase(pkg *p, engine &eng) {
       tui::debug("import: depot import complete at %s", p->pkg_path.string().c_str());
       return;
     case depot_import::FETCH:
-      p->lock->mark_fetch_complete();
       tui::section_set_content(p->tui_section,
                                tui::section_frame{ .label = label,
                                                    .content = tui::static_text_data{

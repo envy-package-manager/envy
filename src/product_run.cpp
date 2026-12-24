@@ -16,22 +16,22 @@ namespace envy {
 
 void product_run_install(engine &eng, std::vector<pkg *> const &providers) {
   for (pkg *p : providers) { eng.extend_dependencies_to_completion(p); }
-  for (pkg *p : providers) { eng.wait_for_completion(p->key); }
+  std::vector<pkg_key> keys;
+  keys.reserve(providers.size());
+  for (pkg const *p : providers) { keys.push_back(p->key); }
+  eng.wait_for_completion(keys);
 }
 
 std::string product_run_program(std::string const &value,
                                 std::initializer_list<std::string_view> owners,
                                 std::string_view what,
                                 activation_anchor const &anchor,
-                                envy_meta const &meta,
                                 std::string const *path_list) {
-  auto const bin{ envy_meta_bin_dir(anchor.root, meta) };
   auto found{ product_util_find_program(value,
                                         owners,
                                         anchor.root,
                                         path_list ? *path_list : std::string{},
-                                        std::filesystem::current_path(),
-                                        bin.empty() ? nullptr : &bin) };
+                                        std::filesystem::current_path()) };
   if (!found) { throw_runtime_error({ what, " runs '", value, "', not found on PATH" }); }
   return std::move(*found);
 }
@@ -62,7 +62,6 @@ tool_plan product_run_plan(engine &eng,
                                      { program },
                                      std::string{ verb } + ": '" + name + "'",
                                      anchor,
-                                     m.meta,
                                      env_get(to, "PATH"));
   return { .argv = std::move(argv), .live = std::move(live), .to = std::move(to) };
 }

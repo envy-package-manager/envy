@@ -1,5 +1,6 @@
 #include "env_ops.h"
 
+#include "bootstrap.h"
 #include "platform.h"
 #include "sol_util.h"
 #include "util.h"
@@ -100,17 +101,9 @@ std::vector<std::string> segments(sol::object const &obj,
     return out;
   }
 
-  // pairs skips nil holes, so `{ a, maybe_nil, b }` keeps a and b in order.
-  std::vector<std::pair<long long, sol::object>> items;
-  for (auto const &[k, v] : obj.as<sol::table>()) {
-    if (k.get_type() != sol::type::number) {
-      throw_runtime_error(
-          { context, ": ", field, " must be a string or a list of strings" });
-    }
-    items.emplace_back(k.as<long long>(), v);
-  }
-  util_sort(items, [](auto const &a, auto const &b) { return a.first < b.first; });
-  for (auto const &[_, v] : items) { add(v); }
+  // Holes are skipped, so `{ a, maybe_nil, b }` keeps a and b in order.
+  std::string const what{ std::string{ context } + ": " + std::string{ field } };
+  for (auto const &[_, v] : sol_util_indexed(obj.as<sol::table>(), what)) { add(v); }
   return out;
 }
 
@@ -316,12 +309,50 @@ void env_write_process(shell_env_t const &from, shell_env_t const &to) {
   }
 }
 
+namespace {
+
+// Whether a PATH entry is a project's bin dir, by the launcher envy wrote there. A link to
+// a launcher claims nothing: ~/bin may hold one among the user's own tools.
+bool is_bin_dir(std::string_view entry) {
+  if (entry.size() > 1 && entry.front() == '"' &&
+      entry.back() == '"') {  // as cmd reads it
+    entry = entry.substr(1, entry.size() - 2);
+  }
+  if (entry.empty()) { return false; }
+  auto const launcher{ bootstrap_script_path(util_path_from_utf8(entry),
+                                             platform::native()) };
+  std::error_code ec;
+  return std::filesystem::symlink_status(launcher, ec).type() ==
+             std::filesystem::file_type::regular &&
+         bootstrap_is_envy_managed(launcher);
+}
+
+// A CHECK probing its tool by name would find that tool's script in a bin dir `envy run`
+// or CI put on PATH, which installs -- and checks -- again.
+void drop_bin_dirs(shell_env_t &env) {
+  auto const *const path{ env_get(env, "PATH") };
+  if (!path) { return; }
+  std::string out;
+  for (std::size_t at{ 0 }; at <= path->size();) {
+    std::size_t const end{ std::min(path->find(env_path_sep(), at), path->size()) };
+    std::string_view const entry{ std::string_view{ *path }.substr(at, end - at) };
+    if (!is_bin_dir(entry)) { out.append(entry) += env_path_sep(); }
+    at = end + 1;
+  }
+  if (!out.empty()) { out.pop_back(); }
+  env_put(env, "PATH", std::move(out));
+}
+
+}  // namespace
+
 shell_env_t const &env_pristine() {
   static shell_env_t const pristine{ [] {  // an enclosing phase or run is not this one's
     shell_env_t env{ env_restore(shell_getenv()) };
     env_erase(env, kEnvPhase);
     env_erase(env, kEnvRunInstalled);
     env_erase(env, kEnvRunCommands);
+    env_erase(env, "ENVY_PROJECT_ROOT");  // `envy run` leaves no state to undo it by
+    drop_bin_dirs(env);
     return env;
   }() };
   return pristine;
@@ -337,6 +368,7 @@ std::optional<std::string> g_installing;
 
 shell_env_t env_for_children() {
   shell_env_t env{ env_pristine() };
+  drop_bin_dirs(env);  // again: this process's own install may have written one since
   std::lock_guard const lock{ g_installing_mutex };
   if (g_installing) { env_put(env, kEnvInstalling, *g_installing); }
   return env;

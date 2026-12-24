@@ -16,7 +16,6 @@
 #include "git2.h"
 
 #include <algorithm>
-#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -24,7 +23,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 namespace envy {
@@ -95,25 +93,11 @@ std::optional<fs::path> move_aside(fs::path const &path) {
   return {};
 }
 
-constexpr int kWriteTries{ 8 };
-
-// Envys refreshing one bin dir at once write the same bytes: one holding the file, or
-// moving it aside, refuses another's write, whose next try finds the bytes there.
-template <typename Write>
-auto retry_refused(Write const &write) {
-  for (int attempt{ 1 };; ++attempt) {
-    try {
-      return write();
-    } catch (std::system_error const &e) {
-      if (e.code() != std::errc::permission_denied || attempt == kWriteTries) { throw; }
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds{ attempt });
-  }
-}
-
-// A launcher, through retry_refused; true if it was written.
+// A launcher, through util_retry_refused; true if it was written.
 bool write_launcher(fs::path const &bin_dir, platform_id plat) {
-  return retry_refused([&] { return bootstrap_write_script(bin_dir, plat); });
+  bool wrote{ false };
+  util_retry_refused([&] { wrote = bootstrap_write_script(bin_dir, plat); });
+  return wrote;
 }
 
 // Goes now if nothing runs it, else at a later prune.
@@ -159,7 +143,8 @@ script_write write_product_file(fs::path const &path,
       return script_write::UPDATED;
     }
   } };
-  script_write const done{ retry_refused(write_or_move_aside) };
+  script_write done{};
+  util_retry_refused([&] { done = write_or_move_aside(); });
   if (done == script_write::UPDATED && !existing.empty() &&
       !bootstrap_head_is_envy_managed(existing)) {
     tui::warn("deploy: replaced %s, which envy did not write: the name is a product's",
@@ -546,8 +531,27 @@ void deploy_finalize(std::filesystem::path const &bin_dir,
   if (!counts.shim.empty()) { warn_if_git_ignores(counts.shim); }  // one probe, if any
 }
 
-std::vector<product_info> deploy_bin_entries(std::vector<product_info> products,
+std::vector<product_info> deploy_bin_entries(std::vector<product_info> provided,
                                              manifest const &m) {
+  // One entry per name, for every platform any of its providers serves with a script.
+  std::vector<product_info> products;
+  for (auto &p : provided) {
+    auto const same{
+      std::ranges::find(products, p.product_name, &product_info::product_name)
+    };
+    if (same == products.end()) {
+      products.push_back(std::move(p));
+    } else if (p.script && !same->script) {
+      *same = std::move(p);
+    } else if (p.script && (p.platforms.empty() || same->platforms.empty())) {
+      same->platforms.clear();
+    } else if (p.script) {
+      same->platforms.insert(same->platforms.end(),
+                             p.platforms.begin(),
+                             p.platforms.end());
+    }
+  }
+
   // Everywhere: off its platforms a command's entry runs nothing, rather than not exist
   // for a hook or build script that calls it on every OS.
   for (auto const &c : m.commands) {

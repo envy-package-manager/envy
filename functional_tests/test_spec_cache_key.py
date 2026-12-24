@@ -7,13 +7,13 @@ cache would answer with another. Each test here redeclares one identity against 
 second source and requires envy to fetch it rather than reuse the first entry.
 """
 
+import gzip
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
-import time
 import unittest
 from pathlib import Path
 
@@ -200,7 +200,7 @@ class TestCheckoutIndependentKeys(EnvyTestCase):
 
 class TestLocalArchiveKeyLocation(EnvyTestCase):
     """A local archive bundle inside its declaring project keys relative to that project,
-    however the path is spelled, so checkouts share it; one outside keys on the canonical
+    however the path is spelled, and on its content, so checkouts share it; one outside keys on the canonical
     absolute path it resolves to, so one spelling reaching two archives is two entries."""
 
     IDENTITY = "test.loc-bundle@r1"
@@ -217,10 +217,17 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
             SPEC.format(identity=member, marker=marker), encoding="utf-8"
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(dest, "w:gz") as tf:
+        # No times: checkouts of one project hold the same bytes.
+        with gzip.GzipFile(dest, "wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tf:
             for path in sorted(src.rglob("*")):
-                tf.add(path, arcname=path.relative_to(src).as_posix(), recursive=False)
+                tf.add(path, arcname=path.relative_to(src).as_posix(), recursive=False,
+                       filter=self.untimed)
         return dest
+
+    @staticmethod
+    def untimed(member: tarfile.TarInfo) -> tarfile.TarInfo:
+        member.mtime = 0
+        return member
 
     def body(self, source: str) -> str:
         """`source` is a Lua expression: a literal, or a call such as envy.abspath."""
@@ -280,6 +287,15 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
         self.assert_entries(
             1, self.project(a, '"vendor/b.tar.gz"'), self.project(b, '"vendor/b.tar.gz"')
         )
+
+    def test_inside_replaced_is_a_new_entry(self):
+        """Another project's archive at the same place, or this one's own next version."""
+        root = self.make_temp_dir("a") / "proj"
+        self.pack(root / "vendor" / "b.tar.gz")
+        manifest = self.project(root, '"vendor/b.tar.gz"')
+        self.install_ok(manifest)
+        self.pack(root / "vendor" / "b.tar.gz", marker="next")
+        self.assert_entries(2, manifest)
 
     def test_inside_absolute_is_shared_across_checkouts(self):
         """`envy.abspath` spells a different absolute path in every checkout."""
@@ -471,11 +487,12 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
             )
             self.addCleanup(lambda: run.poll() is None and run.kill())
             started = f'"spec":"{self.IDENTITY}"'  # its fetch phase began: the key is fixed
-            self.wait_for(
+            self.await_condition(
                 lambda: run.poll() is not None
                 or (trace.exists() and any(
                     "phase_start" in line and started in line
-                    for line in trace.read_text(encoding="utf-8").splitlines()))
+                    for line in trace.read_text(encoding="utf-8").splitlines())),
+                "the spec's fetch phase",
             )
             link.unlink()
             link.symlink_to("b.tar.gz")
@@ -504,12 +521,6 @@ class TestLocalArchiveKeyLocation(EnvyTestCase):
         spec_locks = [n for n in names if n.startswith("spec.")]
         self.assertEqual(1, len(spec_locks), names)
         return spec_locks[0]
-
-    def wait_for(self, done, timeout: float = 30.0):
-        deadline = time.monotonic() + timeout
-        while not done():
-            self.assertLess(time.monotonic(), deadline, "timed out")
-            time.sleep(0.02)
 
     def test_outside_moved_is_a_new_entry(self):
         """Same bytes at a new path outside the project: the source changed, so it misses."""

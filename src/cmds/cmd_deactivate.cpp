@@ -7,7 +7,6 @@
 
 #include "cli_parse.h"
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -35,8 +34,7 @@ void cmd_deactivate::execute() {
 
   shell_env_t const live{ shell_getenv() };
   std::string const script{ env_script(sh, live, env_restore(live)) };
-  std::fwrite(script.data(), 1, script.size(), stdout);
-  std::fflush(stdout);
+  tui::print_stdout("%s", script.c_str());
 
   if (auto const *root{ env_get(live, kEnvStateRoot) }) {
     activation_announce("leaving", *root, "environment restored");
