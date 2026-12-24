@@ -203,9 +203,13 @@ bundle bump moves no entry.
 
 `shell …` is the `DEFAULT_SHELL` a `STAGE`, `BUILD` or `INSTALL`, or a function `FETCH`, may
 run scripts in: absent for one that has none, and for the platform's own shell. A value
-counts as written, a project file it names by its content; a function by its source lines,
-what it captured and its `DEPENDS`' hashes. Checkouts share either, unless the function names
-`envy.PROJECT_ROOT`: capture the file's path outside it instead.
+counts as written, a project file it names by its content; a function without `DEPENDS` runs
+first, and counts as the value it returns. One with `DEPENDS` can't run before they install, so
+it counts by its source lines, what it captured and their hashes. **What it reads as it runs is
+in no hash**—a changed file or variable rebuilds nothing—so read it outside, to be captured;
+envy warns of `os.getenv`, `io.open` and `io.lines`, not of what `envy.run` prints. Checkouts
+share all three, unless a `DEPENDS` function names `envy.PROJECT_ROOT`: capture the file's path
+outside it instead.
 
 ## `envy product`
 

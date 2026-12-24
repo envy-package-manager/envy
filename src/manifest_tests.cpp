@@ -2381,7 +2381,8 @@ TEST_CASE("DEFAULT_SHELL: run_default_shell_fn evaluates the deferred function")
       fs::path("/fake/envy.lua")) };
 
   REQUIRE(m->get_default_shell().is_function);
-  CHECK(std::get<envy::shell_choice>(m->run_default_shell_fn(nullptr)) == kNativeChoice);
+  CHECK(std::get<envy::shell_choice>(*m->run_default_shell_fn(nullptr).value) ==
+        kNativeChoice);
 }
 
 TEST_CASE("DEFAULT_SHELL: a failing function reports the Lua error") {

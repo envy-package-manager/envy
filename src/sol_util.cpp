@@ -265,6 +265,7 @@ void fingerprint(lua_State *L,
                  int const index,
                  std::filesystem::path const &root,
                  std::vector<void const *> &seen,
+                 std::vector<std::filesystem::path> *files,
                  std::string &out) {
   auto const text{ [&](std::string_view s) {
     (out += std::to_string(s.size()) + ":").append(s);
@@ -285,6 +286,7 @@ void fingerprint(lua_State *L,
                                ? util_path_inside(path, root)
                                : std::nullopt }) {
       auto const digest{ sha256(path) };
+      if (files) { files->push_back(path); }
       text(inside->generic_string());
       out += util_bytes_to_hex(digest.data(), digest.size());
     } else {
@@ -312,7 +314,7 @@ void fingerprint(lua_State *L,
       reserve();
       lua_pushvalue(L, -1);
       std::string key;
-      fingerprint(L, lua_gettop(L), root, seen, key);
+      fingerprint(L, lua_gettop(L), root, seen, files, key);
       keys.emplace_back(std::move(key), lua_gettop(L) - 1);
     }
     util_sort(keys);
@@ -320,7 +322,7 @@ void fingerprint(lua_State *L,
       out += key;
       lua_pushvalue(L, at);
       lua_rawget(L, index);
-      fingerprint(L, lua_gettop(L), root, seen, out);
+      fingerprint(L, lua_gettop(L), root, seen, files, out);
       lua_pop(L, 1);
     }
     lua_settop(L, base);
@@ -335,7 +337,7 @@ void fingerprint(lua_State *L,
     lua_pushglobaltable(L);
     bool const globals{ lua_rawequal(L, -1, -2) != 0 };
     lua_pop(L, 1);
-    if (!globals) { fingerprint(L, lua_gettop(L), root, seen, out); }
+    if (!globals) { fingerprint(L, lua_gettop(L), root, seen, files, out); }
     lua_pop(L, 1);
   }
   out += '.';
@@ -344,12 +346,13 @@ void fingerprint(lua_State *L,
 }  // namespace
 
 std::string sol_util_fingerprint(sol::object const &value,
-                                 std::filesystem::path const &project_root) {
+                                 std::filesystem::path const &project_root,
+                                 std::vector<std::filesystem::path> *files) {
   lua_State *const L{ value.lua_state() };
   value.push(L);
   std::vector<void const *> seen;
   std::string out;
-  fingerprint(L, lua_gettop(L), project_root, seen, out);
+  fingerprint(L, lua_gettop(L), project_root, seen, files, out);
   lua_pop(L, 1);
   auto const digest{ blake3_hash(out.data(), out.size()) };
   return util_bytes_to_hex(digest.data(), digest.size());

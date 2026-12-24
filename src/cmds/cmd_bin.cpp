@@ -64,6 +64,7 @@ struct calling_phase {
   std::filesystem::path root;
   std::vector<std::string> roots;  // what its command resolved: the same weak providers
   std::string hash;                // pkg_cache_hash of `pkg` there
+  std::string shell;               // engine::hashed_shell of it
 };
 
 // None under `--manifest`, or unless kEnvPhase names this script's bin dir: another run's.
@@ -96,7 +97,8 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
                         .phase = *phase,
                         .root = util_path_from_utf8(text("root")),
                         .roots = std::move(roots),
-                        .hash = text("hash") };
+                        .hash = text("hash"),
+                        .shell = text("shell") };
 }
 
 // The tool as that phase runs it, in the caller's env and cwd; nothing installs, so a
@@ -404,6 +406,7 @@ std::optional<exec_request> plan_run(
         }) };
         if (it != entries.end()) { roots.push_back(*it); }
       }
+      eng.adopt_shell_key(at->shell);
       eng.resolve_graph(roots);
       return plan_phase_tool(eng, *m, *at, name, cfg.product, std::move(live));
     }

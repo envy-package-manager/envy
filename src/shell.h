@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -50,12 +51,15 @@ using default_shell_cfg_t = std::optional<default_shell_value>;
 
 // DEFAULT_SHELL as declared, parsed but not necessarily evaluated. A value form
 // resolves at manifest load; a function form cannot, because naming an envy-managed
-// interpreter needs `depends` installed first — so it is evaluated on first use.
+// interpreter needs `depends` installed first — so it is evaluated on first use, to
+// another of these: a value form, keyed as one.
 struct default_shell_decl {
   std::vector<std::string> depends;  // package identities, resolved against PACKAGES
   bool is_function{ false };
   default_shell_cfg_t value;  // set only when !is_function
   std::string key;            // for hashes, less `depends`; empty: the platform built-in
+  std::set<std::string> unkeyed_env;  // what the function that gave this read as it ran,
+  std::set<std::filesystem::path> unkeyed_files;  // less files the function's key counts
 };
 
 // The platform's built-in shell: envy.run's absent DEFAULT_SHELL.

@@ -947,6 +947,23 @@ class TestPhaseProducts(EnvyTestCase):
                 "  SHELL = function() return ENVY_SHELL.BASH end }\n")
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_shell_function_answers_for_the_whole_build(self):
+        """A dependency's ENV sets what the function read: bin/zz still finds the entry."""
+        tool = self.printer("tool", "zz", 'ENV = { FLAVOR = "theirs" }\n')
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\n'
+            'DEPENDENCIES = { { spec = "local.tool@v1", source = "tool.lua" } }\n'
+            'INSTALL = "zz > out && echo $SHELL_FLAVOR >> out"\n')
+        shell = ('DEFAULT_SHELL = function() return { inline = { "/usr/bin/env", "SHELL_FLAVOR="'
+                 ' .. (os.getenv("FLAVOR") or "ours"), "/bin/sh", "-c" } } end\n')
+        m = self.manifest(("local.tool@v1", tool), ("local.own@v1", own), header=shell)
+        r = self.install_with_scripts(m)
+        self.assertEqual(0, r.returncode, r.stderr)
+        out = next(self.cache_root.glob("packages/local.own@v1/*/pkg/out"))
+        self.assertEqual("pinned\nours\n", out.read_text())
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_check_that_needs_its_own_package_is_false(self):
         """bin/zz runs the pairs of zz's package first, so this CHECK again, and so on: the
         second below it says so and fails, instead of filling the process table."""

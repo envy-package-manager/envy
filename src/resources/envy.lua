@@ -552,6 +552,7 @@ BUNDLES = nil
 
 ---A shell function takes no arguments. It is evaluated on first use, so it may call
 ---envy.product()/envy.package() to name an interpreter listed in DEPENDS.
+---With DEPENDS, what it reads as it runs is in no package's hash: read it outside.
 ---@alias envy.default_shell_fn fun(): integer|envy.shell_config
 
 ---Default shell configuration for all phases. DEPENDS lists PACKAGES identities,

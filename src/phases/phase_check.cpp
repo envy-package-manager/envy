@@ -153,8 +153,8 @@ std::string cache_hash(pkg const &p, hash_memo &memo) {
   std::string const key{ [&] {
     std::string k{ p.cfg->format_key() };
     for (auto const &h : hashes) { (k += '|') += h; }
-    if (auto const *const shell{ p.eng ? p.eng->hashed_shell(p) : nullptr }) {
-      (k += "|shell ") += shell->key;
+    if (auto const shell{ p.eng ? p.eng->hashed_shell(p) : "" }; !shell.empty()) {
+      (k += "|shell ") += shell;
       for (pkg const *d : p.eng->project_shell_deps()) {
         (k += '|') += cache_hash(*d, memo);
       }

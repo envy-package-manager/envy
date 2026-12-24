@@ -131,7 +131,7 @@ class engine : unmovable {
   // `p`, or one in ANY bootstrap closure, gets the platform built-in instead:
   // that work runs before the manifest shell can exist. Throws the evaluation
   // failure to every caller.
-  resolved_shell default_shell(pkg *p);
+  resolved_shell default_shell(pkg const *p);
 
   // Waits until default_shell(p) answers at once: for a caller about to take a lock whose
   // code may never ask, so a failure is left to whoever does.
@@ -143,9 +143,13 @@ class engine : unmovable {
   // DEFAULT_SHELL's DEPENDS, installed once project_shell() returns.
   std::vector<pkg *> const &project_shell_deps() const { return default_shell_deps_; }
 
-  // The DEFAULT_SHELL `p`'s hash names: null when its scripts run in the platform's own.
-  // Settled by check: whatever could make `p` a bootstrap package has loaded.
-  default_shell_decl const *hashed_shell(pkg const &p) const;
+  // The DEFAULT_SHELL key in `p`'s hash: empty when its scripts run in the platform's own.
+  // A function without DEPENDS runs for it, as default_shell does. Settled by check:
+  // whatever could make `p` a bootstrap package has loaded.
+  std::string hashed_shell(pkg const &p);
+
+  // In a phase's script: the key that phase's envy found, whose environment this isn't.
+  void adopt_shell_key(std::string key) { adopted_shell_key_ = std::move(key); }
 
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
@@ -320,7 +324,8 @@ class engine : unmovable {
   std::vector<pkg *> default_shell_deps_;
   std::once_flag default_shell_task_once_;
   std::atomic<task_state> default_shell_state_{ task_state::NOT_READY };
-  default_shell_cfg_t default_shell_;
+  default_shell_decl default_shell_;  // the function's answer
+  std::optional<std::string> adopted_shell_key_;
   std::unique_ptr<pkg> default_shell_consumer_;
 
   // Depot state machine: importers block on the global condition until READY/
