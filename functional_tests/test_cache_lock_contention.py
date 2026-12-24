@@ -547,10 +547,21 @@ class TestCacheLockContention(EnvyTestCase):
                 self.assertTrue((entry / "envy-complete").exists())
                 self.assertEqual([], list((self.cache_root / "locks").iterdir()))
 
-    def test_a_shell_that_fails_after_the_archive_did_fails_the_package(self):
+    def test_a_shell_that_fails_matters_only_if_the_archive_did_too(self):
+        """Not even to an import that waits for another package first."""
+        self.write_spec("dep.lua", 'IDENTITY = "local.dep@v1"\nFETCH = function() end\n'
+                                   "INSTALL = function() end\n")
+        edge = ('DEPENDENCIES = { { spec = "local.dep@v1", source = "dep.lua",'
+                ' needed_by = "import" } }\n')
+        for built in (self.BUILT, edge + self.BUILT):
+            with self.subTest(edge=built != self.BUILT):
+                test_config.rmtree(self.cache_root / "packages")
+                self.shell_fails(built)
+
+    def shell_fails(self, built: str) -> None:
         index = self.make_temp_dir("index") / "depot.txt"
         index.touch()
-        self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{self.BUILT}\n')
+        self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{built}\n')
         m = self.write_manifest(
             f'PACKAGE_DEPOTS = {{ "{index.as_posix()}" }}\n'
             'DEFAULT_SHELL = function() if os.getenv("BAD") then error("no shell today") end\n'
@@ -563,7 +574,7 @@ class TestCacheLockContention(EnvyTestCase):
         env = {**test_config.get_test_env(), "BAD": "1"}
         test_config.rmtree(self.cache_root / "packages")
         whole = self.install(m, env=env, timeout=30)
-        self.assertEqual({"local.tool@v1": "imported"}, whole.outcomes(), whole.stderr)
+        self.assertEqual("imported", whole.outcomes().get("local.tool@v1"), whole.stderr)
 
         test_config.rmtree(self.cache_root / "packages")
         self.spoil(index, {"tool": next(out.glob("local.tool@*"))}, "wrong bytes")

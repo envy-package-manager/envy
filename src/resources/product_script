@@ -13,7 +13,9 @@ if [[ -L "${BASH_SOURCE[0]}" && ( -L "$ENVY_SCRIPT_DIR/@@PRODUCT_NAME@@" ||
     case "$ENVY_LINK" in /*) ;; *) ENVY_LINK="${ENVY_REAL%/*}/$ENVY_LINK" ;; esac
     ENVY_REAL="$(CDPATH= cd -P "${ENVY_LINK%/*}/" && pwd -P)/${ENVY_LINK##*/}"
   done
-  if ! [[ "$ENVY_SCRIPT_DIR/envy" -ef "${ENVY_REAL%/*}/envy" ]]; then
+  # A launcher's project is where it is, so one hard-linked elsewhere is another's.
+  if ! [[ ( -L "$ENVY_SCRIPT_DIR/envy" || "$ENVY_SCRIPT_DIR" -ef "${ENVY_REAL%/*}/" ) &&
+    "$ENVY_SCRIPT_DIR/envy" -ef "${ENVY_REAL%/*}/envy" ]]; then
     echo "ERROR: ${BASH_SOURCE[0]} is a link, which envy can't run: run $ENVY_REAL," \
       "or activate its project" >&2
     exit 1

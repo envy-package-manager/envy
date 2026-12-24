@@ -120,9 +120,15 @@ script_write write_product_file(fs::path const &path,
           " is a directory, but that name is a product's in the bin dir" });
   }
   std::string const existing{ util_read_file_or_empty(path) };
-  // A link's bytes are another bin dir's, where its launcher is: never this one's script.
-  if (fs::is_symlink(path, ec)) { fs::remove(path, ec); }
+  bool const linked{ fs::is_symlink(path, ec) };
   auto const write{ [&] {
+    if (linked) {  // even to these bytes: another bin dir's script has its launcher there
+      util_write_file(path,
+                      content,
+                      platform == platform_id::WINDOWS ? util_file_mode::DEFAULT
+                                                       : util_file_mode::EXECUTABLE);
+      return script_write::UPDATED;
+    }
     return platform == platform_id::WINDOWS
                ? util_write_if_changed(path, content, util_file_mode::DEFAULT)
                : util_write_script(path, content, platform);

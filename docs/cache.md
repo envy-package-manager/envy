@@ -92,7 +92,7 @@ This uses the same locking strategy as spec and package installation (see Lockin
 - Lock files (`locks/...`) exist only while holding the lock—`cache::scoped_entry_lock` destroys them on destruction.
 
 ### Read-Only Caches
-A cache envy may not write—baked into an image, mounted read-only, another user's—serves all it holds. Two things go to the project's `.envy/` instead: `install.{hash16}.lock`, since installs of one project still take turns at its vendored trees, and the script a file shell runs a `COMMANDS` string from (`commands/`). If that can't be written either, only `ENVY_INSTALLING` refuses an install below itself. Whatever else must write—a missing package or spec, a SETUP pair whose CHECK says no—fails, naming itself and the cache. Only a refused write counts (`EACCES`, `EPERM`, `EROFS`); a lock file that can't be opened in a `locks/` that can be written is another user's, and an error.
+A cache envy may not write—baked into an image, mounted read-only, another user's—serves all it holds. There is no install lock then: installs of one project take turns at each vendored destination by its own (`docs/architecture.md`, "The swap"), and `ENVY_INSTALLING` alone refuses an install below itself. The script a file shell runs a `COMMANDS` string from goes to the project's `.envy/commands/`. Whatever else must write—a missing package or spec, a SETUP pair whose CHECK says no—fails, naming itself and the cache. Only a refused write counts (`EACCES`, `EPERM`, `EROFS`); a lock file that can't be opened in a `locks/` that can be written is another user's, and an error.
 
 ### Cache-Managed Packages (Standard)
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.

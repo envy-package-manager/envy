@@ -67,6 +67,8 @@ vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
 // Beside `dest`: where its copy is built, and what it replaces is moved to be deleted. One
 // fixed name, so the next run clears what a killed one left.
 std::filesystem::path vendor_staging_path(std::filesystem::path const &dest);
+// Held while `dest` is replaced, by way of its staging path.
+std::filesystem::path vendor_lock_path(std::filesystem::path const &dest);
 
 // vendor_resolve checks the path as written; this checks where it resolves to, since a
 // symlinked component would put the wipe-and-recopy outside the project.

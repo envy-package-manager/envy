@@ -69,6 +69,11 @@ fs::path vendor_staging_path(fs::path const &dest) {
   return dest.parent_path() / (name += dest.filename());
 }
 
+fs::path vendor_lock_path(fs::path const &dest) {
+  fs::path name{ ".envy-lock-" };  // no destination's staging path
+  return dest.parent_path() / (name += dest.filename());
+}
+
 vendor_plan vendor_resolve(std::vector<vendor_request> const &requests,
                            std::optional<std::string> const &vendor_root,
                            fs::path const &project_root,

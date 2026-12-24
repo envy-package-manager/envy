@@ -265,7 +265,7 @@ class cache : unmovable {
 
   // Held by an install of `manifest` for its run; one per manifest, whatever the cache
   // entries. With `wait` false it never waits: empty while another install holds it.
-  // In the project's .envy/ if the cache can't be written; nullopt if neither can.
+  // nullopt when the cache can't be written: what it holds whole installs all the same.
   std::optional<platform::file_lock> lock_install(
       path const &manifest,
       bool wait,

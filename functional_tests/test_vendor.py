@@ -429,15 +429,82 @@ class TestVendorRefresh(VendorTestCase):
         for a `git add` to commit. A dry run still writes nothing."""
         dest = self.install_once()
         leftover = dest.with_name(f".envy-tmp-{dest.name}")
+        lock = dest.with_name(f".envy-lock-{dest.name}")
         for args, stays in ((["vendor", "--all", "--dry-run"], True),
                             (["vendor", "--all"], False), (["install"], False)):
             with self.subTest(args=args):
-                (leftover / "src").mkdir(parents=True, exist_ok=True)
-                (leftover / "src" / "half.c").write_text("half")
-                run = self.run_envy(*args, "--manifest", self.manifest_path)
-                self.assertVendored(run, "local.nanocobs@r3", "up_to_date", "current",
-                                    dry_run=stays)
-                self.assertEqual(stays, leftover.exists())
+                for lefts in ((leftover, lock), (leftover,), (lock,)):
+                    if leftover in lefts:
+                        (leftover / "src").mkdir(parents=True, exist_ok=True)
+                        (leftover / "src" / "half.c").write_text("half")
+                    if lock in lefts:
+                        lock.touch()
+                    run = self.run_envy(*args, "--manifest", self.manifest_path)
+                    self.assertVendored(run, "local.nanocobs@r3", "up_to_date", "current",
+                                        dry_run=stays)
+                    for left in lefts:
+                        self.assertEqual(stays, left.exists(), left)
+                        if stays:
+                            test_config.rmtree(left) if left.is_dir() else left.unlink()
+
+    @POSIX_ONLY
+    def test_a_destination_another_envy_is_writing_is_waited_for(self):
+        """Its cache may be another, so no install lock says so."""
+        dest = self.install_once()
+        whole = self.make_temp_dir("whole") / "copy"
+        shutil.copytree(dest, whole)
+        for state in ("absent", "dirty"):
+            with self.subTest(dest=state):
+                if state == "absent":
+                    test_config.rmtree(dest)
+                else:
+                    (dest / "stray").write_text("x")
+                before = self.tree_of(dest)
+                lock = dest.with_name(f".envy-lock-{dest.name}")
+                fd = test_config.lock_exclusive(lock)
+                try:
+                    proc = test_config.popen(
+                        [str(self.envy), "--cache-root", str(self.cache_root), "install",
+                         "--manifest", str(self.manifest_path)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        proc.wait(timeout=1)
+                    self.assertEqual(before, self.tree_of(dest))
+                    (dest / "stray").unlink(missing_ok=True)
+                    shutil.copytree(whole, dest, dirs_exist_ok=True)
+                    made = (dest / "LICENSE").stat().st_ino
+                    lock.unlink()
+                finally:
+                    os.close(fd)
+                _, err = proc.communicate(timeout=30)
+                self.assertEqual(0, proc.returncode, err)
+                self.assertEqual(made, (dest / "LICENSE").stat().st_ino, "it was whole by then")
+                self.assertEqual([dest.name], [p.name for p in dest.parent.iterdir()])
+
+    def test_installs_at_once_from_two_caches(self):
+        """An install lock is its cache's: these two hold one each."""
+        for i in range(300):
+            self.write_payload(f"many/{i}", f"{i}\n")
+        dest = self.install_once()
+        whole = self.tree_of(dest)
+        caches = [self.cache_root, self.make_temp_dir("other-cache")]
+        for _ in range(4):  # the first round fills the second cache
+            for state in ("absent", "dirty"):
+                with self.subTest(dest=state):
+                    if state == "absent":
+                        test_config.rmtree(dest)
+                    else:
+                        (dest / "stray").write_text("x")
+                    procs = [test_config.popen(
+                        [str(self.envy), "--cache-root", str(root), "install",
+                         "--manifest", str(self.manifest_path)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                        for root in caches]
+                    errs = [proc.communicate(timeout=60)[1] for proc in procs]
+                    for proc, err in zip(procs, errs):
+                        self.assertEqual(0, proc.returncode, err)
+                    self.assertEqual(whole, self.tree_of(dest))
+                    self.assertEqual([dest.name], [p.name for p in dest.parent.iterdir()])
 
     def test_a_rebuilt_payload_is_not_judged_by_the_digest_of_the_one_it_replaced(self):
         """A kill before envy-complete left the digest of the payload it threw away, and

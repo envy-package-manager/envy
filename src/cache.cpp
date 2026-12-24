@@ -369,20 +369,21 @@ struct cache_impl {
   path packages_dir() const { return root_ / "packages"; }
   path locks_dir() const { return root_ / "locks"; }
 
-  static std::string keyed_lock(std::string_view kind, std::string_view key) {
+  path keyed_lock(std::string_view kind, std::string_view key) const {
     auto const digest{ blake3_hash(key.data(), key.size()) };
-    return std::string{ kind } + "." + util_bytes_to_hex(digest.data(), 8) + ".lock";
+    return locks_dir() /
+           (std::string{ kind } + "." + util_bytes_to_hex(digest.data(), 8) + ".lock");
   }
 
-  // Whether `e`, from taking `lock`, says its directory can't be written: another user's
-  // lock file in one that can be is theirs to end.
+  // Whether `e`, from taking `lock`, says locks/ can't be written: another user's lock file
+  // in one that can be is theirs to end.
   static bool unwritable(std::system_error const &e, path const &lock) {
     if (!cache_write_refused(e.code())) { return false; }
     if (std::error_code ec; !std::filesystem::exists(lock, ec)) { return true; }
     try {
       platform::file_lock const beside{ util_temp_sibling(lock) };
       return false;
-    } catch (std::system_error const &) { return true; }
+    } catch (std::system_error const &b) { return cache_write_refused(b.code()); }
   }
 
   // Waits for `lock`, which work that writes takes; `why` says what does, for a cache that
@@ -800,26 +801,24 @@ std::optional<platform::file_lock> cache::lock_install(
     path const &manifest,
     bool wait,
     platform::file_lock::contended_cb_t on_contended) {
-  path const real{ util_canonical_path(manifest) };
-  std::string const name{ impl::keyed_lock("install", util_normalized_path(real)) };
-  for (path const &dir : { m->locks_dir(), real.parent_path() / ".envy" }) {
-    try {
-      std::filesystem::create_directories(dir);
-      return wait ? platform::file_lock{ dir / name, on_contended }
-                  : platform::file_lock::try_acquire(dir / name);
-    } catch (std::system_error const &e) {
-      if (!impl::unwritable(e, dir / name)) { throw; }
-      tui::debug("cache: no install lock there: %s", e.what());
-    }
+  path const lock{ m->keyed_lock("install",
+                                 util_normalized_path(util_canonical_path(manifest))) };
+  try {
+    std::filesystem::create_directories(m->locks_dir());
+    return wait ? platform::file_lock{ lock, std::move(on_contended) }
+                : platform::file_lock::try_acquire(lock);
+  } catch (std::system_error const &e) {
+    if (!impl::unwritable(e, lock)) { throw; }
+    tui::debug("cache: read-only, so no install lock: %s", e.what());
+    return std::nullopt;
   }
-  return std::nullopt;
 }
 
 platform::file_lock cache::lock_setup(std::string const &package,
                                       std::string const &pair,
                                       platform::file_lock::contended_cb_t on_contended) {
   return m->lock_to_write(
-      m->locks_dir() / impl::keyed_lock("setup", package + "|setup:" + pair),
+      m->keyed_lock("setup", package + "|setup:" + pair),
       std::move(on_contended),
       "SETUP." + pair + " of " + package + " has to run");
 }

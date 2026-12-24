@@ -66,8 +66,8 @@ void await_other_builds(pkg *p,
   auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };
     sol::state_view lua{ *lua_acc };
-    if (hit && !edge_first && lua["EXPORTABLE"] == true) {  // the archive is the payload
-      return std::pair{ false, false };
+    if (hit && lua["EXPORTABLE"] == true) {  // the archive is the payload: no verb runs
+      return std::pair{ false, edge_first && pair_below };
     }
     auto const any{ [&](sol::type type) {
       return std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {

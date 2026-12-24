@@ -450,8 +450,9 @@ macOS and Windows.
 **The swap.** The old copy moves to `.envy-tmp-<leaf>` beside the destination and is wiped
 there; the new one is built there and renamed into place. Interrupted anywhere, the
 destination is absent or whole—never half a copy the next run takes for an edit—and that
-run clears the leftover. The manifest's install lock, which `envy vendor` takes as `envy
-install` does, keeps two runs off the name.
+run clears the leftover. Two runs take turns by `.envy-lock-<leaf>`, held only to replace the
+destination or clear a leftover: the manifest's install lock is its cache's, and runs may use
+two caches, or one they can't write.
 
 **The copy.** Directories first, on the calling thread, in the sorted order `tree_list`
 already guarantees; then every file and symlink across a pool sized like the hasher's

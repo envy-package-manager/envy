@@ -381,8 +381,8 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     } else {
       std::error_code ec;
       auto const perms{ std::filesystem::status(path, ec).permissions() };
-      bool const runs{ (perms & std::filesystem::perms::owner_exec) !=
-                       std::filesystem::perms::none };
+      bool const runs{ type == AE_IFDIR || (perms & std::filesystem::perms::owner_exec) !=
+                                               std::filesystem::perms::none };
       // All a tree hash keeps; the rest is the builder's umask, or a read-only cache's.
       if (!ec) { archive_entry_set_perm(entry, runs ? 0755 : 0644); }
     }

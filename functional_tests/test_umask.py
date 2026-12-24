@@ -41,6 +41,7 @@ BUILD = function(install_dir, stage_dir, fetch_dir)
     echo s > secret; chmod 600 secret; mkdir private; echo p > private/p; chmod 700 private
     echo r > readonly; chmod 444 readonly; chmod 555 made/dir
     find . -name .git -prune -exec rm -rf {{}} +
+    mkdir shut; chmod 600 shut
   ]])
 end
 '''
@@ -107,6 +108,7 @@ class TestUmask(EnvyTestCase):
                                "sub": runs, "sub/script": plain, "implied/dir": runs,
                                "implied/dir/plain": plain, "implied/tool": runs,
                                "secret": plain, "private": runs, "private/p": plain,
+                               "shut": runs,
                                "readonly": plain, "implied/shipped-private": plain}.items():
                 self.assertEqual(mode, modes.get(path), f"{path} under {umask:03o}")
             self.assertTrue(any(path.endswith("src/a") for path in modes), modes)

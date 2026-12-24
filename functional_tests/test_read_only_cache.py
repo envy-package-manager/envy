@@ -176,7 +176,7 @@ class TestReadOnlyCache(EnvyTestCase):
         self.assertFalse(ran.exists(), "INSTALL ran without its lock")
 
     def test_an_install_below_itself_is_still_refused(self):
-        """By the lock in the project, or, where that can't be either, by the environment."""
+        """By the environment: there is no lock to find held."""
         runs, err, stop = (self.work / name for name in ("runs", "err", "stop"))
         stop.touch()
         nested = (f"'{self.envy}' --cache-root '{self.cache_root}' install"
@@ -186,18 +186,10 @@ class TestReadOnlyCache(EnvyTestCase):
             f"[ $(wc -l < '{runs}') -gt 5 ] || {nested} 2>> '{err}' || true", "true"))
         self.filled(manifest)
         stop.unlink()
-        beside = self.work / ".envy"
-        beside.mkdir()
-        self.addCleanup(beside.chmod, 0o755)
-        for mode in (0o755, 0o555):
-            with self.subTest(project=oct(mode)):
-                beside.chmod(mode)
-                for made in (runs, err):
-                    made.unlink(missing_ok=True)
-                run = self.install(manifest, timeout=TIMEOUT)
-                self.assertEqual(0, run.returncode, run.stderr)
-                self.assertIn("is installing above this call", err.read_text("utf-8"))
-                self.assertEqual("x\n", runs.read_text())
+        run = self.install(manifest, timeout=TIMEOUT)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("is installing above this call", err.read_text("utf-8"))
+        self.assertEqual("x\n", runs.read_text())
 
     def test_only_a_refused_write_goes_without_the_lock(self):
         """A locks/ that is broken some other way is an error, not a read-only cache."""
@@ -211,7 +203,7 @@ class TestReadOnlyCache(EnvyTestCase):
         self.assertIn("locks", run.stderr)
 
     def test_installs_at_once(self):
-        """They still take turns: each vendors into, and stamps, the one project."""
+        """With no install lock to take, each vendors into, and stamps, the one project."""
         count = 300
         many = self.write_spec(
             "many.lua", 'IDENTITY = "local.many@v1"\nFETCH = function() end\n'
@@ -238,7 +230,8 @@ class TestReadOnlyCache(EnvyTestCase):
                         self.assertFalse((dest / "stray").exists())
         self.assertQuietSuccess(self.install(manifest, timeout=TIMEOUT))
         self.assertTrue((self.work / "envy-bin" / "tool").exists())
-        self.assertEqual([], [p.name for p in (self.work / ".envy").iterdir()])
+        self.assertEqual([dest.name], [p.name for p in dest.parent.iterdir()])
+        self.assertFalse((self.work / ".envy").exists())
 
     def test_a_project_nobody_can_write_either(self):
         """A checkout mounted read-only beside the cache, with nothing in it out of date."""

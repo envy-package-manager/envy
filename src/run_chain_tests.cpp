@@ -171,6 +171,14 @@ TEST_CASE("run_chain_left: only what ran above the call left in the background")
   CHECK(run_chain_left(run_chain_with_left(below), kA, "build"));
   CHECK(run_chain_left(run_chain_with_left(below), kA, "own"));
 
+  // Run again below that call, it does wait for what it starts; the others still don't.
+  std::string const again{ run_chain_with_running(run_chain_with_left(below), kA, "own") };
+  CHECK(run_chain_running(again, kA, "own"));
+  CHECK_FALSE(run_chain_left(again, kA, "own"));
+  CHECK(run_chain_left(again, kA, "build"));
+  CHECK(run_chain_left(again, kB, "far"));
+  CHECK(run_chain_left(run_chain_with_left(again), kA, "own"));
+
   CHECK_FALSE(run_chain_left(run_chain_with_left(""), kA, "own"));
   CHECK_FALSE(run_chain_left(run_chain_with_left("[1]"), kA, "own"));
 }

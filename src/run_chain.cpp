@@ -138,6 +138,12 @@ std::string run_chain_with_running(std::string_view raw,
   if (!has(names.get<picojson::array>(), name)) {
     names.get<picojson::array>().emplace_back(name);
   }
+  if (auto const left{ all.find(key + kLeft) };  // this run of it waits, whatever one did
+      left != all.end() && left->second.is<picojson::array>()) {
+    std::erase_if(left->second.get<picojson::array>(), [&](picojson::value const &v) {
+      return v.is<std::string>() && v.get<std::string>() == name;
+    });
+  }
   return picojson::value{ std::move(all) }.serialize();
 }
 

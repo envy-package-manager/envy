@@ -758,6 +758,13 @@ class TestWrapperCallForms(_ProductRunBase):
                 self.assertNotIn("No such file", r.stderr)
         self.assertRanA(self.call([real, "x"]), ["x"])
 
+        # `cp -l` gives b a launcher that is a's file, and still finds b's manifest.
+        (b / "tools" / "envy").unlink()
+        os.link(self.launcher(self.a).resolve(), b / "tools" / "envy")
+        r = self.call([b / "tools" / "theirs", "x"])
+        self.assertEqual((1, ""), (r.returncode, r.stdout), r.stderr)
+        self.assertIn(str(real), r.stderr)
+
     def test_a_link_named_for_what_resolves_links_ends(self) -> None:
         """With the bin dir first on PATH, `readlink` there is a tool of envy's own."""
         tools = self.a / "tools"
@@ -792,12 +799,20 @@ class TestWrapperCallForms(_ProductRunBase):
         """The two scripts' bytes are one another's; whose launcher is beside them is not."""
         b = self.simple("b", "B", _env_a())
         tool = b / "tools" / "tool"
-        tool.unlink()
-        tool.symlink_to(self.wrapper(self.a))
-        self.install(b)
-        self.assertFalse(tool.is_symlink())
-        self.assertEqual("B", json.loads(self.call([tool, "x"]).stdout)["marker"])
+        mine = self.tree / "mine.sh"
+        mine.write_text("#!/bin/sh\necho mine\n")
+        for target in (self.wrapper(self.a), mine, self.tree / "nothing"):
+            with self.subTest(target=target.name):
+                tool.unlink()
+                tool.symlink_to(target)
+                run = self.run_envy("install", "--manifest", b / "envy.lua", env=self.env)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertIn("(0 created, 1 updated", run.stderr)
+                self.assertEqual(target == mine, "which envy did not write" in run.stderr)
+                self.assertFalse(tool.is_symlink())
+                self.assertEqual("B", json.loads(self.call([tool, "x"]).stdout)["marker"])
         self.assertRanA(self.call([self.wrapper(self.a), "x"]), ["x"])
+        self.assertEqual("#!/bin/sh\necho mine\n", mine.read_text())
 
     def test_the_launcher_hands_envy_the_callers_path(self) -> None:
         """It drops its own directory for the programs it runs, and only for those."""
