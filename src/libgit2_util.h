@@ -24,8 +24,7 @@ struct libgit2_scope : unmovable {
 // certificates for http(s) off Windows, and refuse a local path that is no directory.
 void libgit2_before_connect(git_remote const *remote);
 
-// How to reach `remote`: git's http.proxy, else http(s)_proxy and no_proxy, as curl does.
-// Plain http goes direct off Windows, where libgit2 connects to the host, never the proxy.
-git_proxy_options libgit2_proxy_options(git_remote const *remote);
+// git's http.proxy, else http(s)_proxy and no_proxy as curl reads them.
+git_proxy_options libgit2_proxy_options();
 
 }  // namespace envy

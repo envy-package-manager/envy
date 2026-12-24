@@ -134,16 +134,10 @@ libgit2_scope::~libgit2_scope() {
   if (g_initialized) { git_libgit2_shutdown(); }
 }
 
-git_proxy_options libgit2_proxy_options(git_remote const *remote) {
+git_proxy_options libgit2_proxy_options() {
   git_proxy_options o;
   git_proxy_options_init(&o, GIT_PROXY_OPTIONS_VERSION);
-#ifdef _WIN32
-  static_cast<void>(remote);
   o.type = GIT_PROXY_AUTO;
-#else
-  char const *const url{ git_remote_url(remote) };  // after insteadOf
-  if (url && uri_is_https_scheme(url)) { o.type = GIT_PROXY_AUTO; }
-#endif
   return o;
 }
 

@@ -9,8 +9,8 @@ import sys
 import tarfile
 import tempfile
 import time
-import unicodedata
 import unittest
+import zipfile
 from pathlib import Path
 
 from . import test_config
@@ -538,7 +538,7 @@ PACKAGES = {{
         other = self.make_temp_dir("other_cache")
         envy(other, "import", archive)
         names = [p.name for p in other.rglob("*.txt")]
-        self.assertEqual(["na\u00efve.txt"], [unicodedata.normalize("NFC", n) for n in names])
+        self.assertEqual(["na\u00efve.txt"], names)
 
     def test_import_already_cached(self):
         """Importing a package that's already cached returns immediately."""
@@ -1366,12 +1366,39 @@ class TestExportedDates(EnvyTestCase):
         )
         return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
 
-    def export(self, manifest: Path) -> tuple[Path, bytes]:
+    def export(self, manifest: Path, **kwargs) -> tuple[Path, bytes]:
         out = self.make_temp_dir("out")
-        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        run = self.run_envy("export", "-o", out, "--manifest", manifest, **kwargs)
         self.assertEqual(0, run.returncode, run.stderr)
         _, archive = parse_export_line(run.stdout.strip())
         return archive, archive.read_bytes()
+
+    def test_a_zips_dates_do_not_depend_on_the_builders_time_zone(self):
+        """A zip's dates name no zone, so they are read as UTC wherever it is built."""
+        self.archive = self.work / "dated.zip"
+        with zipfile.ZipFile(self.archive, "w") as z:
+            z.writestr(zipfile.ZipInfo("root/lib/mod.py", (2020, 1, 2, 0, 0, 0)), "X = 1\n")
+        manifest, built = self.spec("STAGE = { strip = 1 }"), {}
+        for zone in ("UTC0", "EST5", "JST-9"):
+            self.cache_root = self.make_temp_dir("built")
+            archive, built[zone] = self.export(
+                manifest, env={**test_config.get_test_env(), "TZ": zone})
+        self.assertEqual(1, len(set(built.values())), "one key, one archive")
+        self.cache_root = self.make_temp_dir("imported")
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        mod = Path(run.stdout.strip()) / "lib" / "mod.py"
+        self.assertEqual(1_577_923_200, int(mod.stat().st_mtime))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX modes")
+    def test_modes_do_not_depend_on_the_builders_umask(self):
+        """Debian's users have 002 and its root 022: one key is still one archive."""
+        manifest = self.spec("STAGE = { strip = 1 }")
+        built = set()
+        for umask in (0o022, 0o002):
+            self.cache_root = self.make_temp_dir("built")
+            built.add(self.export(manifest, umask=umask)[1])
+        self.assertEqual(1, len(built))
 
     def test_upstream_dates_survive_and_build_dates_do_not(self):
         verbs = {
@@ -1381,11 +1408,15 @@ class TestExportedDates(EnvyTestCase):
             "extract_all": "STAGE = function(fetch_dir, stage_dir)\n"
             "  envy.extract_all(fetch_dir, stage_dir, { strip = 1 })\nend",
         }
+        built = {}
+        for verb, stage in verbs.items():
+            self.cache_root = self.make_temp_dir("built")
+            built[verb] = self.export(self.spec(stage))
+        time.sleep(1.1)  # dates are whole seconds
         for verb, stage in verbs.items():
             with self.subTest(verb):
+                archive, first = built[verb]
                 manifest = self.spec(stage)
-                archive, first = self.export(manifest)
-                time.sleep(1.1)  # dates are whole seconds
                 self.cache_root = self.make_temp_dir("rebuilt")
                 self.assertEqual(first, self.export(manifest)[1])
 

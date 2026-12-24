@@ -705,6 +705,49 @@ class EnvyExtractTests(unittest.TestCase):
 
             self.assertNotEqual(0, result.returncode)
 
+    def test_a_gzip_whose_checksum_disagrees_is_refused(self) -> None:
+        """One changed byte, which inflates: only the trailer can tell. The second tar ends
+        in the first 64 KB libarchive reads, and its trailer comes after."""
+        def tar_of(size: int) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                info = tarfile.TarInfo("root/data.bin")
+                info.size = size
+                tar.addfile(info, io.BytesIO(b"A" * size))
+            return buf.getvalue()
+
+        for name, plain in (("data.bin.gz", b"A" * 5000), ("small.tar.gz", tar_of(5000)),
+                            ("edge.tar.gz", tar_of(63 * 1024))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmpdir:
+                archive = Path(tmpdir) / name
+                whole = gzip.compress(plain, compresslevel=0)  # stored: a flip stays legal
+                at = whole.rindex(b"AAAA")
+                for data, ok in ((whole, True), (whole[:at] + b"B" + whole[at + 1:], False)):
+                    archive.write_bytes(data)
+                    result = self._run_envy("extract", str(archive), str(Path(tmpdir) / "out"))
+                    self.assertEqual(ok, result.returncode == 0, result.stderr)
+                self.assertIn("gzip", result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "Windows narrows archive names")
+    def test_names_keep_their_spelling(self) -> None:
+        """Composed and decomposed accents are different bytes; both name what they name."""
+        names = ["caf\u00e9.txt", "cafe\u0301-2.txt"]
+        tar, zipped = self._archives_dir / "names.tar", self._archives_dir / "names.zip"
+        with tarfile.open(tar, "w") as t, zipfile.ZipFile(zipped, "w") as z:
+            for name in names:
+                info = tarfile.TarInfo(name)
+                info.size = 1
+                t.addfile(info, io.BytesIO(b"x"))
+                z.writestr(name, "x")
+        for archive in (tar, zipped):
+            for only in ([], names[:1], names[1:]):
+                with self.subTest(archive=archive.name, only=only), \
+                        tempfile.TemporaryDirectory() as tmpdir:
+                    args = [arg for n in only for arg in ("--only", n)]
+                    result = self._run_envy("extract", str(archive), tmpdir, *args)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(sorted(only or names), sorted(os.listdir(tmpdir)))
+
     def test_extract_rejects_parent_traversal_entry(self) -> None:
         """A tar entry with a ../ path must be refused and write nothing outside dest."""
         with tempfile.TemporaryDirectory() as tmpdir:

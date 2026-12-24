@@ -52,6 +52,7 @@ if(DEFINED libarchive_SOURCE_DIR AND DEFINED libarchive_BINARY_DIR)
     # builds inherit the platform definitions instead of redefining POSIX
     # aliases like id_t.
     envy_patch_libarchive_cmakelists("${libarchive_SOURCE_DIR}" "${libarchive_BINARY_DIR}")
+    envy_patch_libarchive_read("${libarchive_SOURCE_DIR}")
 
     # Pre-configure zstd detection for libarchive (CHECK_FUNCTION_EXISTS can't
     # link against targets that haven't been built yet, so we hint the variables)

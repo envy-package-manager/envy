@@ -13,7 +13,9 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import urlsplit
 import unittest
 
 from . import test_config
@@ -617,13 +619,12 @@ end
 
 
 class TestGitThroughAProxy(EnvyTestCase):
-    """https_proxy carries git as it does every other download: behind a proxy no host
+    """http(s)_proxy carries git as it does every other download: behind a proxy no host
     resolves, so a git source that ignored it could never be fetched."""
 
     def test_fetch_and_resolve_reach_the_proxy(self):
-        schemes = {"https": "CONNECT nohost.invalid:443"}
-        if sys.platform == "win32":  # libgit2's own client proxies https alone; WinHTTP both
-            schemes["http"] = "GET http://nohost.invalid/r.git/info/refs"
+        schemes = {"https": "CONNECT nohost.invalid:443",
+                   "http": "GET http://nohost.invalid/r.git/info/refs"}
         for scheme, asks in schemes.items():
             url = f"{scheme}://nohost.invalid/r.git"
             for args in (["fetch", url, self.work / f"out-{scheme}", "--ref", "main"],
@@ -637,6 +638,93 @@ class TestGitThroughAProxy(EnvyTestCase):
                     self.assertNotEqual(0, run.returncode)
                     self.assertTrue(any(line.startswith(asks) for line in seen),
                                     f"proxy saw {seen}; {run.stderr}")
+
+    def through(self, url: str, **proxies: str) -> str:
+        """What `envy fetch` of the repo at `url` says with only `proxies` set."""
+        env = {k: v for k, v in test_config.get_test_env().items()
+               if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        run = self.run_envy("fetch", url, self.work / "out", "--ref", "main",
+                            env={**env, **proxies})
+        self.assertNotEqual(0, run.returncode)
+        return run.stderr
+
+    def test_no_proxy_covers_what_it_covers_for_other_downloads(self):
+        """As curl reads it: blanks separate names too, a name covers what is below it, and
+        a network covers its addresses."""
+        server, _ = self.refusing_proxy(status=404)
+        nohost = "http://git.nohost.invalid"
+        for no_proxy, host, direct in (("localhost, 127.0.0.1", server, True),
+                                       ("localhost 127.0.0.1", server, True),
+                                       ("127.0.0.0/8", server, True),
+                                       ("127.0.0.0/33", server, False),
+                                       ("10.0.0.0/8,27.0.0.1", server, False),
+                                       ("NoHost.invalid", nohost, True),
+                                       (".nohost.invalid", nohost, True),
+                                       ("*", nohost, True),
+                                       ("host.invalid,git", nohost, False)):
+            with self.subTest(no_proxy=no_proxy, host=host):
+                proxy, seen = self.refusing_proxy()
+                err = self.through(f"{host}/r.git", http_proxy=proxy, no_proxy=no_proxy)
+                self.assertEqual(direct, not seen, f"proxy saw {seen}; {err}")
+
+    @unittest.skipIf(sys.platform == "win32", "names there have no case")
+    def test_an_uppercase_http_proxy_is_no_setting(self):
+        """A CGI server sets HTTP_PROXY from a request's Proxy header, so curl ignores it."""
+        proxy, seen = self.refusing_proxy()
+        self.through("http://nohost.invalid/r.git", HTTP_PROXY=proxy)
+        self.assertEqual([], seen)
+
+    def test_a_socks_proxy_is_refused_by_name(self):
+        proxy, seen = self.refusing_proxy()
+        address = proxy.replace("http:", "socks5h:")
+        for scheme in ("http", "https"):
+            with self.subTest(scheme):
+                err = self.through(f"{scheme}://nohost.invalid/r.git",
+                                   **{f"{scheme}_proxy": address})
+                self.assertIn("git here needs an http:// proxy, not socks5h://", err)
+        self.assertEqual([], seen)
+
+    @unittest.skipIf(shutil.which("git") is None, "git binary not available")
+    def test_an_http_proxy_answers_for_the_server(self):
+        repo = self.work / "r.git"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo)]
+        repo.mkdir()
+        (repo / "file.txt").write_text("through the proxy", encoding="utf-8")
+        for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "m"]):
+            subprocess.run([*git, *args], check=True)
+        root = self.work
+
+        class Proxy(BaseHTTPRequestHandler):  # serves nohost.invalid as git's own server does
+            def relay(self):
+                url = urlsplit(self.path)
+                assert url.netloc == "nohost.invalid", self.path
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                env = {**os.environ, "GIT_PROJECT_ROOT": str(root), "GIT_HTTP_EXPORT_ALL": "1",
+                       "REQUEST_METHOD": self.command, "PATH_INFO": url.path,
+                       "QUERY_STRING": url.query, "CONTENT_LENGTH": str(len(sent)),
+                       "CONTENT_TYPE": self.headers.get("Content-Type", "")}
+                head, _, body = subprocess.run(
+                    ["git", "http-backend"], input=sent, env=env, stdout=subprocess.PIPE,
+                    check=True).stdout.partition(b"\r\n\r\n")
+                self.send_response(200)
+                for line in head.decode().splitlines():
+                    self.send_header(*line.split(": ", 1))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = relay  # noqa: N815 -- http.server's names
+
+            def log_message(self, *_args):
+                return
+
+        env = {k: v for k, v in test_config.get_test_env().items()
+               if k.lower() not in ("no_proxy", "http_proxy", "https_proxy")}
+        out = self.work / "out"
+        run = self.run_envy("fetch", "http://nohost.invalid/r.git", out, "--ref", "main",
+                            env={**env, "http_proxy": self.serve_handler(Proxy)})
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("through the proxy", (out / "file.txt").read_text(encoding="utf-8"))
 
 
 @unittest.skipIf(shutil.which("git") is None, "git binary not available")
