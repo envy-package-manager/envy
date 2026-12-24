@@ -125,7 +125,7 @@ class TestADownload(InterruptedCase):
 
 
 class TestAnExport(InterruptedCase):
-    def test_leaves_the_directory_as_it_was(self):
+    def test_leaves_a_whole_archive_or_none(self):
         payload = self.work / "payload.bin"
         payload.write_bytes(os.urandom(120_000_000))  # incompressible: a while to archive
         spec = self.write_spec("s.lua", 'IDENTITY = "local.s@v1"\nEXPORTABLE = true\n'
@@ -138,7 +138,11 @@ class TestAnExport(InterruptedCase):
         out.mkdir()
         self.interrupt(["export", "--manifest", manifest, "-o", out],
                        lambda: any(out.iterdir()))
-        self.assertEqual([], os.listdir(out))
+        for left in out.iterdir():  # the signal can land just after the last write
+            self.assertNotIn(".envy-tmp-", left.name)
+            test_config.rmtree(self.cache_root / "packages")
+            run = self.run_envy("import", left)
+            self.assertEqual(0, run.returncode, run.stderr)
 
 
 class TestAClone(InterruptedCase):
