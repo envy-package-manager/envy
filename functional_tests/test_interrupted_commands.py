@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import unittest
@@ -115,6 +116,12 @@ class TestADownload(InterruptedCase):
         out.mkdir()
         self.check("mirror-envy", "9.9.9", out, "--from", self.url, files=2)
 
+    def test_a_file(self):
+        kept = self.work / "kept"
+        kept.write_text("old\n")
+        self.check("fetch", f"{self.url}/f", kept)
+        self.assertEqual("old\n", kept.read_text())
+        self.check("fetch", f"{self.url}/f", self.work / "new")
 
 
 class TestAnExport(InterruptedCase):
@@ -132,6 +139,29 @@ class TestAnExport(InterruptedCase):
         self.interrupt(["export", "--manifest", manifest, "-o", out],
                        lambda: any(out.iterdir()))
         self.assertEqual([], os.listdir(out))
+
+
+class TestAClone(InterruptedCase):
+    def test_does_not_refuse_the_next_one(self):
+        repo = self.make_git_repo({"a.txt": "a\n"})
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                out = self.work / f"out-{existing}"
+                if existing:
+                    out.mkdir()
+                with socket.create_server(("127.0.0.1", 0)) as silent:
+                    silent.settimeout(test_config.floored_timeout(20))
+                    url = f"http://127.0.0.1:{silent.getsockname()[1]}/r.git"
+
+                    def asked() -> bool:
+                        self.addCleanup(silent.accept()[0].close)
+                        return True
+
+                    self.interrupt(["fetch", url, out, "--ref", "main"], asked)
+                run = self.run_envy("fetch", repo, out, "--ref", "main")
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual("a\n", (out / "a.txt").read_text())
+                self.assertEqual([], [p.name for p in self.work.glob(".envy-tmp-*")])
 
 
 if __name__ == "__main__":
