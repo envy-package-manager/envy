@@ -337,12 +337,7 @@ class engine : unmovable {
 
   // What a weak reference may name: the roots, DEFAULT_SHELL's DEPENDS and all they reach;
   // not what a depot brings in, which the cache decides. Only resolve_graph touches it.
-  struct weak_scope_hash {
-    std::size_t operator()(pkg const *p) const;
-  };
-  // References resolve in this map's order, and the fallback that wins is in the hash: so
-  // the container, its hash and the order it is filled in stay as they are.
-  std::unordered_map<pkg *, bool, weak_scope_hash> weak_scope_;  // true: followed
+  std::unordered_map<pkg *, bool> weak_scope_;  // true: followed
   std::vector<pkg *> weak_started_;  // to follow, once their spec_fetches are done
   std::vector<pkg *> weak_loaded_;   // followed, but not their specs' DEPENDENCIES
 

@@ -672,8 +672,8 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
         )
 
     def test_fallback_options_do_not_depend_on_load_order(self):
-        """Consumers behind differently slow roots share one fallback, always the same."""
-        variants = "abcd"
+        """Consumers behind differently slow roots share the fallback of the first by name."""
+        variants = "dbca"
         self.spec("tool")
         for v in variants:
             fallback = self.entry("tool")[:-2] + f', options = {{ v = "{v}" }} }}'
@@ -688,14 +688,11 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                 f"DEPENDENCIES = {{ {self.entry('use_' + v)} }}",
             )
         m = self.manifest(*(f"root_{v}" for v in variants))
-        seen = set()
         for slow in variants:
             run = self.install(m, "--sync-only", env=dict(test_config.get_test_env(), SLOW=slow))
             self.assertEqual(0, run.returncode, run.stderr)
             keys = [e.raw["key"] for e in run.events("spec_registered", "local.tool@v1")]
-            self.assertEqual(1, len(keys), f"slow={slow}: {keys}")
-            seen.update(keys)
-        self.assertEqual(1, len(seen), seen)
+            self.assertEqual(['local.tool@v1{["v"]="a"}'], keys, f"slow={slow}")
 
     def test_consumers_of_a_missing_package_share_the_first_fallback(self):
         """A later reference sees the fallback an earlier one just added, whatever its

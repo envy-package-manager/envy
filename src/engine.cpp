@@ -1684,10 +1684,6 @@ void engine::validate_setup_selections() {
   }
 }
 
-std::size_t engine::weak_scope_hash::operator()(pkg const *p) const {
-  return p->key.hash();
-}
-
 void engine::follow_weak_scope(pkg *p) {
   bool &followed{ weak_scope_[p] };
   if (followed) { return; }
@@ -1716,9 +1712,15 @@ engine::weak_pass engine::resolve_weak_references() {
   weak_loaded_.clear();
 
   auto const unresolved{ [&] {
+    std::vector<pkg *> by_key;  // the first to fall back decides what the rest share
+    for (auto const &[p, _] : weak_scope_) { by_key.push_back(p); }
+    util_sort(by_key, [](pkg const *a, pkg const *b) {
+      return a->key.canonical() < b->key.canonical();
+    });
+
     std::vector<reference> out;
     std::lock_guard const lock(mutex_);
-    for (auto const &[p, _] : weak_scope_) {
+    for (pkg *p : by_key) {
       std::lock_guard const deps_lock(p->deps_mutex);
       for (auto &wr : p->weak_references) {
         if (wr.resolved) { continue; }

@@ -64,8 +64,8 @@ reuses. Two cfgs on one key must agree on their source (see below).
 Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution pass,
 repeat while it makes progress. A pass answers open references one after another, each
 seeing the fallbacks before it: of two consumers of a missing package, the first spawns its
-fallback and the second shares it. The winner is in the hash, so the order (`weak_scope_`)
-comes from the graph, never from which spec loaded first. A product's fallback registers
+fallback and the second shares it. The winner is in the hash, so consumers go in package-key
+order, never in the order their specs loaded. A product's fallback registers
 only once loaded, so two in one pass collide if both provide it. A reference never matches
 its own package, a bundle where a spec or its fallback answers, or a package only a depot's
 `DEPENDS` brought in: whether those load is up to the cache. Progress is "something resolved
