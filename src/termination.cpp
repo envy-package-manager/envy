@@ -102,7 +102,12 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 static_assert(std::atomic<temp_state>::is_always_lock_free);
 
 using slot = live_script::slot;
-struct alignas(16384) slot_pages {  // whole pages: macOS's watcher shares them
+#if defined(__APPLE__) && defined(__x86_64__)
+constexpr std::size_t kPage{ 4096 };  // ld aligns nothing further there
+#else
+constexpr std::size_t kPage{ 16384 };
+#endif
+struct alignas(kPage) slot_pages {  // whole pages: macOS's watcher shares them
   std::array<slot, kMaxLiveScripts> slots;
 };
 constinit slot_pages s_pages{};
@@ -451,27 +456,29 @@ void end_tree(script_tree &tree, process_table &table) {
 
 #if defined(__APPLE__)
 // SIGKILL runs no handler, and macOS can't tie a script's life to envy's. So a process of
-// its own, all signals blocked, waits for envy to end, then kills what the slots name.
-[[noreturn]] void watch(pid_t envy) {
+// its own, all signals blocked, waits for envy to end, then kills what the slots name. It
+// writes a byte to `ready` once nothing that ends envy can end it or go unseen.
+[[noreturn]] void watch(pid_t envy, int ready) {
   s_watched = { ::getsid(0), ::getpgrp() };  // not a script's, though one may share them
   ::setsid();                                // a kill of envy's group or session misses it
   ::chdir("/");
   proc_fdinfo fds[1024];  // envy's: a reader of its output waits for every copy to close
-  for (int i{ 0 }, bytes{ 1 }; i < 64 && bytes > 0; ++i) {
-    bytes = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, fds, sizeof(fds));
+  for (bool closed{ true }; closed;) {
+    closed = false;
+    int const bytes{ ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, fds, sizeof(fds)) };
     for (int n{ 0 }; n < bytes / static_cast<int>(sizeof(*fds)); ++n) {
-      ::close(fds[n].proc_fd);
+      closed = (fds[n].proc_fd != ready && ::close(fds[n].proc_fd) == 0) || closed;
     }
   }
 
   int const queue{ ::kqueue() };
   struct kevent end;  // NOTE_EXEC: a tool envy became, which left no script
   EV_SET(&end, envy, EVFILT_PROC, EV_ADD, NOTE_EXIT | NOTE_EXEC, 0, nullptr);
-  int got{ 0 };
-  do {
-    got = ::kevent(queue, &end, 1, &end, 1, nullptr);
-  } while (got == -1 && errno == EINTR);
-  if (got != 1 || ((end.flags & EV_ERROR) && end.data != ESRCH)) { ::_exit(1); }
+  if (::kevent(queue, &end, 1, nullptr, 0, nullptr) == -1 || ::write(ready, "", 1) != 1) {
+    ::_exit(1);  // envy, if it is still there, starts no script
+  }
+  ::close(ready);
+  while (::kevent(queue, nullptr, 0, &end, 1, nullptr) == -1 && errno == EINTR) {}
 
   for (auto const &s : s_slots) {
     if (!s.used.load()) { continue; }
@@ -483,16 +490,26 @@ void end_tree(script_tree &tree, process_table &table) {
   ::_exit(0);
 }
 
-bool start_watcher() {
-  ::minherit(&s_pages, sizeof(s_pages), VM_INHERIT_SHARE);
+// Returns once it watches. Throws if it can't: a script must not start without it.
+void start_watcher() {
+  int ready[2];
+  if (::minherit(&s_pages, sizeof(s_pages), VM_INHERIT_SHARE) == -1 ||
+      ::pipe(ready) == -1) {
+    throw_system_error(errno, std::generic_category(), { "can't watch over scripts" });
+  }
   pid_t const envy{ ::getpid() };
   pid_t const between{ ::fork() };
   if (between == 0) {  // so that the watcher is no child of a tool envy becomes
-    if (::fork() == 0) { watch(envy); }
+    if (::fork() == 0) { watch(envy, ready[1]); }
     ::_exit(0);
   }
+  ::close(ready[1]);
+  char byte;
+  ssize_t got;
+  while ((got = ::read(ready[0], &byte, 1)) == -1 && errno == EINTR) {}  // 0: none is left
+  ::close(ready[0]);
   while (between > 0 && ::waitpid(between, nullptr, 0) == -1 && errno == EINTR) {}
-  return between > 0;
+  if (got != 1) { throw_runtime_error({ "can't start the process that watches scripts" }); }
 }
 #endif
 
@@ -591,7 +608,7 @@ live_script::~live_script() {
 pid_t live_script::fork(bool detached) {
   signals_blocked const quiet;  // until it is recorded
 #if defined(__APPLE__)
-  [[maybe_unused]] static bool const watched{ start_watcher() };
+  [[maybe_unused]] static bool const watched{ (start_watcher(), true) };
 #endif
   slot_.detached.store(detached);
   slot_.child.store(kForking);

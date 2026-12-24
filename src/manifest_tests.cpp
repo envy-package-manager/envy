@@ -12,6 +12,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -2394,6 +2395,20 @@ TEST_CASE("DEFAULT_SHELL: a failing function reports the Lua error") {
   CHECK_THROWS_WITH_AS(m->run_default_shell_fn(nullptr),
                        doctest::Contains("DEFAULT_SHELL function failed"),
                        std::runtime_error);
+}
+
+TEST_CASE("DEFAULT_SHELL: an os.getenv its function kept stops telling envy of reads") {
+  auto const m{ envy::manifest::load(
+      (std::string{ "-- @envy bin \"tools\"\nPACKAGES = {}\nlocal kept\n"
+                    "DEFAULT_SHELL = function()\n  kept = kept or os.getenv\n"
+                    "  kept('ENVY_TEST_KEPT')\n  return " } +
+       kNativeShell + "\nend")
+          .c_str(),
+      fs::path("/fake/envy.lua")) };
+
+  CHECK(m->run_default_shell_fn(nullptr).unkeyed_env ==
+        std::set<std::string>{ "ENVY_TEST_KEPT" });
+  CHECK(m->run_default_shell_fn(nullptr).unkeyed_env.empty());  // the first call's sets died
 }
 
 // envy.subproject -------------------------------------------------------
