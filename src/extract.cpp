@@ -587,7 +587,10 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     wrote_any = true;
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
-    // Whatever size the header states: a raw or streamed zip entry states none.
+    // No stated size (raw, streamed zip) is unknown, not empty; a stated 0 must not be
+    // read: some formats hand out a link's target as data, or fail on a directory.
+    bool const has_data{ !archive_entry_size_is_set(entry) ||
+                         archive_entry_size(entry) > 0 };
     la_ssize_t bytes_read{ 0 };
     while ((bytes_read = archive_read_data(reader.handle, buffer.data(), buffer.size())) >
            0) {

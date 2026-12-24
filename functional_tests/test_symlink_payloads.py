@@ -21,6 +21,7 @@ import stat
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from . import test_config
@@ -423,6 +424,33 @@ class TestDirectoryLinks(_SymlinkCase):
         run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assert_dir_link(self.work / "vendor" / "dir_links" / "d")
+
+
+@unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+class TestLinksInEveryFormat(_SymlinkCase):
+    """Some formats store a link's target as its data. libarchive has read that already, so
+    the link states no size, yet it hands the bytes out to whoever asks for data."""
+
+    def extracted_link(self, archive: Path) -> str:
+        dest = self.work / "dest"
+        run = self.run_envy("extract", archive, dest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("inner\n", (dest / "top/dir/f.txt").read_text(encoding="utf-8"))
+        return self.link_text(dest / "top" / "link.txt")
+
+    def test_a_7z_link(self):
+        archives = Path(__file__).resolve().parent.parent / "test_data" / "archives"
+        self.assertEqual("dir/f.txt", self.extracted_link(archives / "links.7z"))
+
+    def test_a_deflated_zip_link(self):
+        """7-Zip and libxkbcommon's releases compress a link's target like a file."""
+        archive = self.work / "links.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("top/dir/f.txt", "inner\n")
+            link = zipfile.ZipInfo("top/link.txt")
+            link.create_system, link.external_attr = 3, (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(link, "dir/f.txt", zipfile.ZIP_DEFLATED)
+        self.assertEqual("dir/f.txt", self.extracted_link(archive))
 
 
 @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")

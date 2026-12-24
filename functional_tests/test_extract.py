@@ -7,12 +7,14 @@ import lzma
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import test_config
@@ -126,6 +128,27 @@ def streamed_zip(files: dict[str, bytes], comment: bytes = b"") -> bytes:
             zf.writestr(name, data)
         zf.comment = comment
     return sink.getvalue()
+
+
+def stored_rar5(files: dict[str, bytes]) -> bytes:
+    """An uncompressed RAR5, which no Python module writes; "name/" is a directory."""
+
+    def vint(n: int) -> bytes:
+        return bytes([n & 0x7F | 0x80]) + vint(n >> 7) if n > 0x7F else bytes([n])
+
+    def block(*fields: int, name: bytes = b"", data: bytes = b"") -> bytes:
+        body = b"".join(map(vint, fields)) + name
+        sized = vint(len(body)) + body
+        return struct.pack("<I", zlib.crc32(sized)) + sized + data
+
+    out = b"Rar!\x1a\x07\x01\x00" + block(1, 0, 0)
+    for path, data in files.items():
+        is_dir, name, size = path.endswith("/"), path.rstrip("/").encode(), len(data)
+        mode = 0o40755 if is_dir else 0o100644
+        # file header, has data: its size, directory flag, size, mode, stored, Unix, name
+        fields = (2, 2, size, int(is_dir), size, mode, 0, 1, len(name))
+        out += block(*fields, name=name, data=data)
+    return out + block(5, 0, 0)
 
 
 class EnvyExtractTests(unittest.TestCase):
@@ -421,6 +444,31 @@ class EnvyExtractTests(unittest.TestCase):
                 result = self._run_envy("extract", str(archive), str(dest))
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(files, {n: (dest / n).read_bytes() for n in files})
+
+    def test_extract_a_rar_holding_a_directory(self) -> None:
+        """A directory has no data, and libarchive fails a read of it in this format."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "dirs.rar"
+            archive.write_bytes(stored_rar5({"d/": b"", "d/f.txt": b"inner\n"}))
+            dest = Path(tmpdir) / "dest"
+            result = self._run_envy("extract", str(archive), str(dest))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(b"inner\n", (dest / "d" / "f.txt").read_bytes())
+
+    def test_extract_a_hard_link_that_repeats_its_targets_size(self) -> None:
+        """Some tar writers give a hard link its target's size, though no data follows."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "sized.tar"
+            with tarfile.open(archive, "w", format=tarfile.GNU_FORMAT) as tar:
+                target, link = tarfile.TarInfo("target"), tarfile.TarInfo("link")
+                target.size = link.size = 6
+                link.type, link.linkname = tarfile.LNKTYPE, "target"
+                tar.addfile(target, io.BytesIO(b"inner\n"))
+                tar.addfile(link)
+            dest = Path(tmpdir) / "dest"
+            result = self._run_envy("extract", str(archive), str(dest))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(b"inner\n", (dest / "link").read_bytes())
 
     def test_extract_names_a_zip_cut_between_entries(self) -> None:
         """libarchive fails here without saying why; envy must still say which archive."""
