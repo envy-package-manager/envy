@@ -389,8 +389,9 @@ struct foreign_platform {
 std::vector<foreign_platform> engine_foreign_platforms(manifest const &m);
 
 // Calls `visit` with each one's graph, resolved in a throwaway engine: what the project
-// provides there. Installs nothing but what a spec fetch needs.
-void engine_visit_foreign(cache &c,
+// provides there, as far as this host can tell. Installs nothing but what a spec fetch
+// needs. False if a spec would not load, so that products may be missing; never throws.
+bool engine_visit_foreign(cache &c,
                           manifest const &m,
                           std::vector<foreign_platform> const &platforms,
                           bool ignore_depot,

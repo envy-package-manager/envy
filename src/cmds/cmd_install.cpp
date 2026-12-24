@@ -68,16 +68,13 @@ namespace {
 // command is declared from macOS too. What would fail every run fails here: a name
 // nothing provides, a command product short of a whole list element or in env, or out of
 // place in a script -- or a script DEFAULT_SHELL cannot run on this host. A function's
-// argv waits for the run that calls it.
-void check_commands(manifest const &m, std::vector<product_info> const &products) {
+// argv waits for the run that calls it. `complete`: `products` lacks no platform's.
+void check_commands(manifest const &m,
+                    std::vector<product_info> const &products,
+                    bool complete) {
   auto const provided{ [&](std::string const &name) {
-    return std::ranges::any_of(products, [&](product_info const &p) {
+    return !complete || std::ranges::any_of(products, [&](product_info const &p) {
       return p.product_name == name;
-    });
-  } };
-  auto const is_command{ [&](std::string const &name) {
-    return std::ranges::any_of(products, [&](product_info const &p) {
-      return p.product_name == name && !std::holds_alternative<std::string>(p.value);
     });
   } };
   auto const decl{ m.get_default_shell() };
@@ -87,6 +84,13 @@ void check_commands(manifest const &m, std::vector<product_info> const &products
   for (auto const &c : m.commands) {
     std::string const what{ util_path_to_utf8(m.manifest_path) + ": COMMANDS[\"" + c.name +
                             "\"]" };
+    auto const is_command{ [&](std::string const &name) {  // on any platform `c` runs on
+      return std::ranges::any_of(products, [&](product_info const &p) {
+        return p.product_name == name && !std::holds_alternative<std::string>(p.value) &&
+               util_platform_intersect(c.platforms, p.platforms) !=
+                   std::vector<std::string>{ kPlatformNone };
+      });
+    } };
     if (std::holds_alternative<project_command::product>(c.run) && !provided(c.name)) {
       throw_runtime_error({ what, " has no run, and no package provides '", c.name, "'" });
     }
@@ -183,11 +187,17 @@ bool install_project(cmd_install::cfg const &cfg,
   }
   // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
   bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
+  struct product_list {
+    std::vector<product_info> all;
+    bool complete;  // else prune nothing: a script missing here may be another host's
+  };
   auto const all_products{ [&] {
-    auto products{ eng.collect_all_products() };
-    engine_visit_foreign(c, m, foreign, cfg.ignore_depot, [&](engine &other) {
-      std::ranges::move(other.collect_all_products(), std::back_inserter(products));
-    });
+    product_list products{ eng.collect_all_products(), true };
+    products.complete =
+        engine_visit_foreign(c, m, foreign, cfg.ignore_depot, [&](engine &other) {
+          std::ranges::move(other.collect_all_products(),
+                            std::back_inserter(products.all));
+        });
     return products;
   } };
   auto const finalize{ [&](std::vector<product_info> products, bool prune) {
@@ -201,9 +211,9 @@ bool install_project(cmd_install::cfg const &cfg,
 
   if (cfg.sync_only || m.packages.empty()) {
     if (!host.empty()) { eng.resolve_graph(host); }  // installs nothing
-    auto const products{ all_products() };
-    if (check_runs) { check_commands(m, products); }
-    finalize(products, whole);
+    auto const [products, complete]{ all_products() };
+    if (check_runs) { check_commands(m, products, complete); }
+    finalize(products, whole && complete);
     return true;
   }
 
@@ -219,9 +229,9 @@ bool install_project(cmd_install::cfg const &cfg,
     pkg_state_report_unused(eng, m);
   }
 
-  auto const products{ all_products() };
-  if (!foreign.empty()) { finalize(products, whole); }
-  if (check_runs) { check_commands(m, products); }
+  auto const [products, complete]{ all_products() };
+  if (!foreign.empty()) { finalize(products, whole && complete); }
+  if (check_runs) { check_commands(m, products, complete); }
   return true;
 }
 

@@ -33,6 +33,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1375,27 +1376,35 @@ std::vector<foreign_platform> engine_foreign_platforms(manifest const &m) {
   return found;
 }
 
-void engine_visit_foreign(cache &c,
+bool engine_visit_foreign(cache &c,
                           manifest const &m,
                           std::vector<foreign_platform> const &platforms,
                           bool ignore_depot,
                           function_ref<void(engine &)> visit) {
+  bool complete{ true };
   for (auto const &[on, roots] : platforms) {
+    std::string const name{ std::string{ on.os } + "-" + std::string{ on.arch } };
     engine eng{ c, &m, on };
     eng.set_quiet_idle_outcomes(true);
     eng.set_ignore_depot(ignore_depot);
-    try {
-      eng.resolve_graph(roots);
-    } catch (unresolved_reference_error const &e) {
-      // Specs load as this host's: one of its branches may name a package only it has.
-      tui::debug("resolve: %s-%s: %s",
-                 std::string{ on.os }.c_str(),
-                 std::string{ on.arch }.c_str(),
-                 e.what());
-    }
-    visit(eng);
+    auto const guess{ [&](function_ref<void()> step) {
+      try {
+        step();
+      } catch (unresolved_reference_error const &e) {
+        // Specs load as this host's: one of its branches may name a package only it has.
+        tui::debug("resolve: %s: %s", name.c_str(), e.what());
+      } catch (std::exception const &e) {
+        complete = false;
+        tui::warn("%s: its packages' products may be incomplete here: %s",
+                  name.c_str(),
+                  e.what());
+      }
+    } };
+    guess([&] { eng.resolve_graph(roots); });
+    guess([&] { visit(eng); });  // whatever did load
     for (pkg const *p : eng.packages()) { tui::section_delete(p->tui_section); }
   }
+  return complete;
 }
 
 std::vector<pkg_cfg const *> engine_resolve_targets(
@@ -1789,8 +1798,9 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
   // After root registration (its ensure_pkg calls may name the same packages) but
   // before any worker exists, so no string verb can outrun the shell's carve-out.
   // Interning only: the #default_shell task starts them, for the first package that needs
-  // it.
-  intern_default_shell_deps();
+  // it. Not in another platform's graph: DEFAULT_SHELL was evaluated for this host.
+  bool const host{ target_ == platform::host() };
+  if (host) { intern_default_shell_deps(); }
 
   for (pkg *p : root_pkgs) { weak_scope_.try_emplace(p); }
   for (pkg *p : default_shell_deps_) { weak_scope_.try_emplace(p); }
@@ -1816,11 +1826,13 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
     // everything a sweep would have found.
     weak_pass pass{ resolve_weak_references() };
 
-    if (!pass.unusable.empty()) {
+    if (host && !pass.unusable.empty()) {
       core_.fail_all();
       throw_runtime_error({ joined(std::move(pass.unusable)) });
     }
     if (pass.resolved) { continue; }
+
+    std::ranges::move(pass.unusable, std::back_inserter(pass.missing));  // a guess's
     if (pass.missing.empty()) { break; }
 
     core_.fail_all();
@@ -1832,9 +1844,11 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
                                       " unresolved references" };
   }
 
-  validate_product_fallbacks();
-  if (target_ == platform::host()) { validate_product_commands(); }  // runs its functions
-  validate_setup_selections();
+  if (host) {  // another platform's graph never runs, and is a guess
+    validate_product_fallbacks();
+    validate_product_commands();  // runs its functions
+    validate_setup_selections();
+  }
   resolving_ = false;
 }
 

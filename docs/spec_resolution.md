@@ -73,6 +73,10 @@ or a fallback was spawned"; no progress with references left is an error listing
 Finally `validate_product_fallbacks`, `validate_product_commands` and
 `validate_setup_selections` run once, against a fully resolved graph.
 
+Another platform's graph (`engine_visit_foreign`, for its products' scripts) is a guess: its
+specs load as this host's. It leaves out `DEFAULT_SHELL`'s `DEPENDS`, skips the validators,
+and fails nothing: a spec that will not load is a warning.
+
 `run_full` adds the rest: extend every task to completion, join, then throw
 `run_failures` with *all* failures, deduplicated and sorted (a dependent stores its
 dependency's message verbatim, so duplicates are the common case).

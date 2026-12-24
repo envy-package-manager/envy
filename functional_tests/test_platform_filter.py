@@ -1007,7 +1007,113 @@ class TestPerPlatformEntries(PlatformFilterBase):
         self.ok(m, "install")
         self.assertLessEqual({"xt", "xt.exe"}, set(self.scripts()))
 
+    def installs_here(self, m: Path, *scripts: str) -> None:
+        """What goes wrong in another platform's graph, a guess, fails no command here."""
+        for cmd in (["install"], ["install", "--sync-only"], ["product"]):
+            self.ok(m, *cmd)
+            self.assertLessEqual(set(scripts), set(self.scripts()), cmd)
+
+    def branch(self, here: str, there: str) -> str:
+        """A DEPENDENCIES entry picked by the platform the spec loads on."""
+        return f'DEPENDENCIES = {{ envy.PLATFORM == "{HOST}" and {here} or {there} }}'
+
+    def test_a_host_branch_may_be_ambiguous_elsewhere(self):
+        for name in ("here", "there", "elsewhere"):
+            (self.test_dir / f"{name}.lua").write_text(
+                f'IDENTITY = "{name}.py@v1"\nFETCH = function() end\n'
+                "INSTALL = function() end\n"
+            )
+        py = lambda ns, on: (
+            f'{{ spec = "{ns}.py@v1", source = "{ns}.lua", platforms = {{ "{on}" }} }}'
+        )
+        self.cached("app", self.branch('{ spec = "py" }', '{ spec = "there.py" }')
+                    + '\nPRODUCTS = { at = "payload" }')
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        m = self.manifest(
+            self.entry("app"), py("here", HOST), py("there", FOREIGN),
+            py("elsewhere", FOREIGN), self.entry("w", platforms=FOREIGN),
+        )
+        self.installs_here(m, "at", "wt.exe" if FOREIGN == "windows" else "wt")
+        stale = self.test_dir / "envy-bin" / "at"
+        (self.test_dir / "envy-bin" / "gone").write_bytes(stale.read_bytes())
+        self.ok(m, "install")
+        self.assertNotIn("gone", self.scripts())  # nothing was lost, so it still prunes
+
+    def test_a_host_branch_may_select_what_only_this_hosts_package_has(self):
+        self.cached("here", self.pairs("brew") + 'PRODUCTS = { python = "payload" }')
+        self.cached("there", 'PRODUCTS = { python = "payload" }')
+        entries = (
+            self.entry("app"),
+            self.entry("here", platforms=HOST),
+            self.entry("there", platforms=FOREIGN),
+        )
+        for here in (
+            '{ product = "python", setup = { "brew" } }',
+            '{ spec = "local.here@v1", product = "python" }',
+        ):
+            with self.subTest(here=here):
+                self.cached("app", self.branch(here, '{ product = "python" }'))
+                self.installs_here(self.manifest(*entries), "python", "python.exe")
+
+    def test_another_platforms_broken_spec_fails_no_command_here(self):
+        """Its provider is this host's alone, so the other graph asks for the fallback; and
+        a spec may refuse to load anywhere but home."""
+        self.cached("lib")
+        self.cached("app", 'DEPENDENCIES = { { spec = "local.lib@v1", weak ='
+                           ' { spec = "local.lib@v1", source = "missing.lua" } } }')
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        w = self.entry("w", platforms=FOREIGN)
+        self.ok(self.manifest(self.entry("app"), self.entry("lib"), w), "install")
+        want = self.scripts()
+        m = self.manifest(self.entry("app"), self.entry("lib", platforms=HOST), w)
+        self.installs_here(m, *want)
+
+        self.cached("w", f'assert(envy.PLATFORM == "{FOREIGN}", "not here")')
+        r = self.ok(self.manifest(self.entry("lib"), w), "install")
+        self.assertIn(FOREIGN, r.stderr)  # what could not be stamped is said
+        self.assertLessEqual({n for n in want if n.startswith("wt")}, set(self.scripts()))
+
+    def test_another_platforms_graph_leaves_out_this_hosts_bootstrap(self):
+        """DEFAULT_SHELL and PACKAGE_DEPOTS are evaluated here, for this host's tools."""
+        for ns, on in (("here", HOST), ("there", FOREIGN)):
+            (self.test_dir / f"{ns}.lua").write_text(
+                f'IDENTITY = "{ns}.sh@v1"\nFETCH = function() end\n'
+                "INSTALL = function() end\n"
+            )
+        sh = lambda ns, on: (
+            f'{{ spec = "{ns}.sh@v1", source = "{ns}.lua", platforms = {{ "{on}" }} }}'
+        )
+        self.cached("app", 'DEPENDENCIES = { { spec = "sh" } }\n'
+                           'PRODUCTS = { at = "payload" }')
+        pick = f'envy.PLATFORM == "{HOST}" and {{ "here.sh" }} or {{ "there.sh" }}'
+        for before in (
+            f"DEFAULT_SHELL = {{ DEPENDS = {pick}, SHELL = function()"
+            " return envy.PLATFORM == 'windows' and ENVY_SHELL.POWERSHELL"
+            " or ENVY_SHELL.BASH end }",
+            f"PACKAGE_DEPOTS = {{ {{ DEPENDS = {pick}, FETCH = function() return '' end }} }}",
+        ):
+            with self.subTest(before=before.split()[0]):
+                m = self.manifest(self.entry("app"), sh("here", HOST), sh("there", FOREIGN),
+                                  before=before)
+                self.installs_here(m, "at")
+
     # -- products -----------------------------------------------------------
+
+    def test_a_command_is_checked_against_its_own_platforms_products(self):
+        """`python` is a path here and a command there, where `lint` never runs."""
+        self.cached("here", 'PRODUCTS = { python = "payload" }')
+        self.cached("there", 'PRODUCTS = { python = { command = { "py", "-3" } } }')
+        lint = '{ run = { "echo", "x={{python}}" }%s }'
+        entries = (
+            self.entry("here", platforms=HOST), self.entry("there", platforms=FOREIGN)
+        )
+        only_here = lint % f', platforms = {{ "{HOST}" }}'
+        self.ok(self.manifest(*entries, before=f"COMMANDS = {{ lint = {only_here} }}"),
+                "install")
+        r = self.run_cmd(
+            "install", self.manifest(*entries, before=f"COMMANDS = {{ lint = {lint % ''} }}"))
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("embeds command product 'python'", r.stderr)
 
     def test_disjoint_entries_may_provide_one_product(self):
         for name in ("here", "there"):
