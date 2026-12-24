@@ -180,6 +180,8 @@ TEST_CASE("git_error_kind: a server's refusal is final, a dropped link is not") 
         envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "invalid packet line") ==
         envy::fetch_error_kind::PROTOCOL);
+  CHECK(envy::git_error_kind(GIT_ERROR_NET, "unsupported URL protocol") ==
+        envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_HTTP,
                              "remote authentication required but no callback set") ==
         envy::fetch_error_kind::PROTOCOL);

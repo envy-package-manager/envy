@@ -269,6 +269,26 @@ class TestFetchGit(EnvyTestCase):
         self.assertEqual(["transfer"], self._retry_reasons(f"https://127.0.0.1:{port}/x.git",
                                                            git_timeout_ms=10000))
 
+    def test_a_missing_local_repository_is_named_at_once(self):
+        """Not retried for a minute and a half as an "unsupported URL protocol"."""
+        (self.work / "file.git").write_text("not a directory")
+        for name in ("typo.git", "file.git"):
+            repo = self.work / name
+            spec = self.write_spec(
+                "local_git.lua", 'IDENTITY = "local.local_git@v1"\n'
+                f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{"0" * 40}" }}\n')
+            manifest = test_config.write_spec_manifest(
+                self.work, [("local.local_git@v1", spec)])
+            for args in (["fetch", repo, self.work / "out", "--ref", "main"],
+                         ["install", "--manifest", manifest], ["git-resolve", repo, "main"]):
+                with self.subTest(repo=name, command=args[0]):
+                    run = self.run_envy(*args, env={
+                        **os.environ, "ENVY_FETCH_ATTEMPTS": "2",
+                        "ENVY_FETCH_RETRY_BASE_MS": "1"})
+                    self.assertNotEqual(0, run.returncode)
+                    self.assertEqual([], run.events("download_retry"))
+                    self.assertPathContains(run.stderr, f"no git repository at {repo}")
+
     def test_nonexistent_repository(self):
         """Non-existent repository URL should fail."""
         with tempfile.TemporaryDirectory() as temp_dir:

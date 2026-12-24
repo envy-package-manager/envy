@@ -280,8 +280,7 @@ class git_tree : unmovable {
         throw_git_error({ "fetch_git: no origin for ", job.url, ": " });
       }
       remote_ptr r{ raw, git_remote_free };
-      char const *const url{ git_remote_url(r.get()) };
-      libgit2_ca_certs_for(url ? url : "");  // insteadOf may have turned it into https
+      libgit2_before_connect(r.get());
       return r;
     } };
 
@@ -825,6 +824,7 @@ fetch_error_kind git_error_kind(int klass, std::string_view message) {
                         : 0 };
   if (message.starts_with("remote error:") || message.starts_with("invalid packet line") ||
       message.starts_with("server doesn't support") ||
+      message.starts_with("unsupported URL protocol") ||
       message.find("authentication required") != std::string_view::npos ||
       (status >= 400 && status < 500 && status != 429)) {
     return fetch_error_kind::PROTOCOL;

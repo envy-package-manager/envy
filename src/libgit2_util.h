@@ -4,8 +4,6 @@
 
 #include <git2.h>
 
-#include <string_view>
-
 namespace envy {
 
 // Initializes libgit2 on first call, from any thread; call before any other libgit2 API.
@@ -18,9 +16,9 @@ struct libgit2_scope : unmovable {
   ~libgit2_scope();
 };
 
-// Before connecting to `url` -- git_remote_url, after insteadOf -- loads CA certificates
-// off Windows: required for https, best effort for http, which may redirect to https.
-void libgit2_ca_certs_for(std::string_view url);
+// What to do before connecting to `remote`, whose url has insteadOf applied: load CA
+// certificates for http(s) off Windows, and refuse a local path that is no directory.
+void libgit2_before_connect(git_remote const *remote);
 
 // How to reach `remote`: http.proxy from git's config, else http(s)_proxy and no_proxy, as
 // curl does; libgit2 uses none unless told. Plain http goes direct off Windows, where

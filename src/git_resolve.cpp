@@ -148,8 +148,7 @@ std::string git_resolve_remote(std::string const &repo, std::string const &ref) 
     }
     return std::unique_ptr<git_remote, decltype(&git_remote_free)>{ raw, git_remote_free };
   }() };
-  char const *const url{ git_remote_url(remote.get()) };
-  libgit2_ca_certs_for(url ? url : "");  // insteadOf may have turned it into https
+  libgit2_before_connect(remote.get());
 
   git_remote_callbacks callbacks;
   git_remote_init_callbacks(&callbacks, GIT_REMOTE_CALLBACKS_VERSION);

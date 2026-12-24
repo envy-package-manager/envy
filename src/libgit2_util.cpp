@@ -1,4 +1,7 @@
 #include "libgit2_util.h"
+
+#include "fetch_error.h"
+#include "fetch_git.h"
 #include "trace.h"
 #include "uri.h"
 
@@ -11,9 +14,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -138,13 +144,18 @@ git_proxy_options libgit2_proxy_options(git_remote const *remote) {
   return o;
 }
 
-void libgit2_ca_certs_for(std::string_view url) {
-  libgit2_ensure();
-#ifdef _WIN32
-  (void)url;  // WinHTTP uses the system store
-#else
-  if (!uri_is_http_scheme(url)) { return; }  // http or https
-  ensure_ssl_certs_configured();
+void libgit2_before_connect(git_remote const *remote) {
+  char const *const raw{ git_remote_url(remote) };
+  std::string_view const url{ raw ? raw : "" };
+  std::error_code ec;
+  if (git_url_is_local(url) && !url.starts_with("file://") &&
+      !std::filesystem::is_directory(url, ec)) {  // to libgit2, an unknown url protocol
+    throw fetch_error(fetch_error_kind::LOCAL,
+                      "no git repository at " + std::string{ url });
+  }
+#ifndef _WIN32  // WinHTTP uses the system store
+  if (!uri_is_http_scheme(url)) { return; }
+  ensure_ssl_certs_configured();  // for http too, which may redirect to https
   if (uri_is_https_scheme(url) && !g_ssl_certs_configured) {
     throw_runtime_error(
         { "No CA certificate bundle found. Install ca-certificates package." });
