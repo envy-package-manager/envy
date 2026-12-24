@@ -2041,13 +2041,13 @@ end
 
 
 class TestDepotDependencies(EnvyTestCase):
-    """PACKAGE_DEPOTS DEPENDS join the graph with it, whenever the depot itself starts."""
+    """PACKAGE_DEPOTS DEPENDS are the depot's: no other package's graph sees them."""
 
     def cached(self, name: str, extra: str = "") -> None:
         self.write_spec(
             f"{name}.lua",
             f'IDENTITY = "local.{name}@v1"\n{extra}\nFETCH = function() end\n'
-            "INSTALL = function() end\n",
+            'INSTALL = function(install_dir) envy.write(install_dir .. "f", "") end\n',
         )
 
     @staticmethod
@@ -2079,20 +2079,41 @@ class TestDepotDependencies(EnvyTestCase):
             r = self.install(m, query)
             self.assertEqual(0, r.returncode, r.stderr)
 
-    def test_a_weak_reference_in_a_depot_tool_is_refused_every_time(self):
-        """Refused only when the depot happened to start while the graph resolved."""
-        self.cached("lib")
-        self.cached("d", 'DEPENDENCIES = { { spec = "local.lib@v1" } }')
-        self.cached("z")
+    def test_a_weak_reference_in_a_depot_tool_fails_only_what_uses_the_depot_first(self):
+        """Resolved with the whole graph, it is wired like any edge. Reached only once the
+        depot starts, it is too late to resolve."""
+        self.cached("lib", 'PRODUCTS = { lib = "f" }')
+        self.cached("d", 'DEPENDENCIES = { { product = "lib" } }')
+        self.cached("z", 'PRODUCTS = { z = "f" }')
         m = self.manifest("d", self.entry("lib"), self.entry("d"), self.entry("z"))
-        for query in ([], ["local.z"]):
-            with self.subTest(query=query):
-                r = self.install(m, *query)
-                self.assertNotEqual(0, r.returncode)
-                self.assertIn(
-                    "package-depot dependency closure must use strong dependencies",
-                    r.stderr,
-                )
+        r = self.install(m, "local.z")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("package-depot dependency closure must use strong dependencies", r.stderr)
+        for cmd in (["product", "--json"], ["install", "--sync-only"], ["install"],
+                    ["install", "local.z"], ["product", "z"]):
+            r = self.run_envy(cmd[0], "--manifest", m, *cmd[1:])
+            self.assertEqual(0, r.returncode, f"{cmd}: {r.stderr}")
+
+    def test_a_depot_tool_answers_no_weak_reference(self):
+        """It joins a graph only when something misses the cache, and never with
+        --ignore-depot: whatever it answered, the hash would follow the flag."""
+        self.cached("fb", 'PRODUCTS = { fb = "f" }')
+        self.write_spec("aws.lua", 'IDENTITY = "x.aws@v1"\nFETCH = function() end\n'
+                                   "INSTALL = function() end\n")
+        self.cached("app", 'DEPENDENCIES = { { spec = "aws",'
+                           ' weak = { spec = "local.fb@v1", source = "fb.lua" } } }')
+        m = self.write_manifest(
+            'PACKAGE_DEPOTS = { { DEPENDS = { "x.aws@v1" },\n'
+            "  FETCH = function(ctx) return {} end } }\n"
+            f'PACKAGES = {{ {{ spec = "x.aws@v1", source = "aws.lua" }}, {self.entry("app")} }}\n'
+        )
+        for flags in ([], ["--ignore-depot"]):
+            r = self.install(m, "local.app", *flags)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertTrue(self.pkg_complete("local.fb@v1"), flags)
+        built = [p for p in (self.cache_root / "packages" / "local.app@v1").iterdir()
+                 if p.is_dir()]
+        self.assertEqual(1, len(built), built)
 
     def test_a_cached_package_never_starts_the_depot(self):
         self.cached("d")

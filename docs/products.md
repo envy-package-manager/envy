@@ -169,7 +169,7 @@ spec_fetch completes — eager, not batched at the resolution barrier, so a cons
 edge already dragged the provider through export always sees the entry. Names are
 snapshotted under `deps_mutex` and published under the engine `mutex_`, sequentially, so
 the resolution loop's `mutex_` → `deps_mutex` order is never inverted. A second provider
-for a registered name throws from that worker; the message sorts the two identities,
+for a registered name throws from that worker; the message sorts the two, options included,
 because which one registered first is scheduling-dependent. Every read goes through the
 engine lock.
 

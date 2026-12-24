@@ -159,14 +159,6 @@ class engine : unmovable {
   // Runs every resolved package to completion; throws run_failures.
   void run_to_completion();
 
-  struct weak_resolution_result {
-    size_t resolved{ 0 };
-    size_t fallbacks_started{ 0 };
-    size_t unresolved{ 0 };
-    std::vector<std::string> missing_without_fallback;
-  };
-  weak_resolution_result resolve_weak_references();
-
   void extend_dependencies_to_completion(pkg *p);
 
   std::filesystem::path const &cache_root() const;
@@ -262,7 +254,7 @@ class engine : unmovable {
   // any worker exists, so a member's own string verbs see the carve-out without
   // racing; the #default_shell task repeats it (a no-op) and is what starts them.
   void intern_default_shell_deps();
-  void intern_depot_deps();  // the same for PACKAGE_DEPOTS' and the #depot task
+  void intern_depot_deps();  // PACKAGE_DEPOTS' DEPENDS, on the #depot worker
 
   // Whether `p` is exempt from the manifest shell: no package at all, or one in a
   // bootstrap closure. Pure atomic reads — a wait predicate calls it.
@@ -274,6 +266,15 @@ class engine : unmovable {
   // to observe the entry — that edge is what makes the provider's payload
   // readable, so registry visibility must not lag behind it.
   void register_products(pkg *p);
+
+  struct weak_pass {
+    size_t resolved{ 0 };               // to a match or a fallback
+    std::vector<std::string> missing;   // nothing matches, and no fallback
+    std::vector<std::string> unusable;  // what matches is ambiguous, or not the one pinned
+  };
+  weak_pass resolve_weak_references();
+  void follow_weak_scope(pkg *p);  // p's own dependencies join it too, once
+
   void validate_product_fallbacks();
   void validate_product_commands();
   void validate_setup_selections();
@@ -325,14 +326,24 @@ class engine : unmovable {
   std::atomic_bool depot_pre_set_{ false };
   std::atomic_bool depot_ignored_{ false };
 
-  // lua_index → deps for each FETCH entry: written before any worker exists, else by the
-  // #depot worker, the only one to read it.
+  // lua_index → deps for each FETCH entry: the #depot worker's own.
   std::vector<std::pair<size_t, std::vector<pkg *>>> depot_fn_deps_;
 
   // Domain state (mutex_ guards the maps below; never held across core_ waits)
   std::unordered_map<pkg_key, std::unique_ptr<pkg>> packages_;
   mutable std::mutex mutex_;
   std::atomic_int pending_spec_fetches_{ 0 };
+
+  // What a weak reference may name: the roots, DEFAULT_SHELL's DEPENDS and all they reach;
+  // not what a depot brings in, which the cache decides. Only resolve_graph touches it.
+  struct weak_scope_hash {
+    std::size_t operator()(pkg const *p) const;
+  };
+  // References resolve in this map's order, and the fallback that wins is in the hash: so
+  // the container, its hash and the order it is filled in stay as they are.
+  std::unordered_map<pkg *, bool, weak_scope_hash> weak_scope_;  // true: followed
+  std::vector<pkg *> weak_started_;  // to follow, once their spec_fetches are done
+  std::vector<pkg *> weak_loaded_;   // followed, but not their specs' DEPENDENCIES
 
   std::vector<std::string> resolved_roots_;  // guarded by mutex_
 

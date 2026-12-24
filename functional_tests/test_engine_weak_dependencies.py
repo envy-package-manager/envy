@@ -672,7 +672,7 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
         )
 
     def test_fallback_options_do_not_depend_on_load_order(self):
-        """Consumers behind differently slow roots each get the fallback they declared."""
+        """Consumers behind differently slow roots share one fallback, always the same."""
         variants = "abcd"
         self.spec("tool")
         for v in variants:
@@ -688,12 +688,53 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                 f"DEPENDENCIES = {{ {self.entry('use_' + v)} }}",
             )
         m = self.manifest(*(f"root_{v}" for v in variants))
+        seen = set()
         for slow in variants:
             run = self.install(m, "--sync-only", env=dict(test_config.get_test_env(), SLOW=slow))
             self.assertEqual(0, run.returncode, run.stderr)
-            keys = {e.raw["key"] for e in run.events("spec_registered", "local.tool@v1")}
-            want = {f'local.tool@v1{{["v"]="{v}"}}' for v in variants}
-            self.assertEqual(want, keys, f"slow={slow}")
+            keys = [e.raw["key"] for e in run.events("spec_registered", "local.tool@v1")]
+            self.assertEqual(1, len(keys), f"slow={slow}: {keys}")
+            seen.update(keys)
+        self.assertEqual(1, len(seen), seen)
+
+    def test_consumers_of_a_missing_package_share_the_first_fallback(self):
+        """A later reference sees the fallback an earlier one just added, whatever its
+        options, source or revision; a second copy would clash over `node`."""
+        for rev in ("v1", "v2"):
+            self.spec("node", 'PRODUCTS = { node = "/bin/sh" }', rev=rev)
+        (self.work / "copy.lua").write_text((self.work / "node-v1.lua").read_text())
+        fallback = self.entry("node")
+        for name, query, fallbacks in (
+            ("options", "local.node@v1",
+             [fallback[:-2] + f', options = {{ v = "{v}" }} }}' for v in "ab"]),
+            ("source", "local.node@v1", [fallback, fallback.replace("node-v1", "copy")]),
+            ("revision", "local.node", [fallback, self.entry("node", "v2")]),
+        ):
+            with self.subTest(differs=name):
+                for user, fb in zip(("yarn", "npm"), fallbacks):
+                    self.spec(
+                        user, f'DEPENDENCIES = {{ {{ spec = "{query}", weak = {fb} }} }}')
+                self.spec("plain", 'DEPENDENCIES = { { spec = "local.node" } }')
+                m = self.manifest("yarn", "npm", "plain")
+                for cmd in (["--sync-only"], []):
+                    run = self.install(m, *cmd)
+                    self.assertEqual(0, run.returncode, run.stderr)
+                    keys = {e.raw["key"] for rev in ("v1", "v2")
+                            for e in run.events("spec_registered", f"local.node@{rev}")}
+                    self.assertEqual(1, len(keys), keys)
+
+    def test_colliding_variants_of_one_spec_are_told_apart(self):
+        self.spec("node", 'PRODUCTS = { node = "/bin/sh" }')
+        for user, v in (("yarn", "a"), ("npm", "b")):
+            fb = self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
+            self.spec(user, f'DEPENDENCIES = {{ {{ product = "node", weak = {fb} }} }}')
+        run = self.install(self.manifest("yarn", "npm"))
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn(
+            "Product 'node' provided by multiple specs: "
+            'local.node@v1{["v"]="a"}, local.node@v1{["v"]="b"}',
+            run.stderr,
+        )
 
     def test_conflicting_product_fallbacks_always_collide(self):
         """Whether one fallback registered before the next consumer looked decided it."""

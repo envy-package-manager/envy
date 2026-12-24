@@ -42,6 +42,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -886,7 +887,7 @@ void engine::ensure_depot_task_started() {
     cfg.key = kDepotTaskKey;
     cfg.step_count = 1;
     cfg.on_start = [this] {
-      intern_depot_deps();  // no-op after resolve_graph, which does it first
+      intern_depot_deps();
       for (auto const &[_, deps] : depot_fn_deps_) {
         for (pkg *dep : deps) { start_pkg_thread(dep, pkg_phase::completion); }
       }
@@ -933,18 +934,15 @@ std::vector<pkg *> engine::intern_closure(std::vector<std::string> const &depend
 }
 
 void engine::intern_depot_deps() {
-  if (!depot_fn_deps_.empty()) { return; }
-  decltype(depot_fn_deps_) fns;
   for (auto const &src : manifest_->package_depots) {
     if (auto const *const fn{ std::get_if<manifest::depot_fetch_fn>(&src) }) {
-      fns.emplace_back(fn->lua_index,
-                       intern_closure(fn->depends,
-                                      pkg_closure::depot_bootstrap,
-                                      "package-depot",
-                                      "a PACKAGE_DEPOTS dependency"));
+      depot_fn_deps_.emplace_back(fn->lua_index,
+                                  intern_closure(fn->depends,
+                                                 pkg_closure::depot_bootstrap,
+                                                 "package-depot",
+                                                 "a PACKAGE_DEPOTS dependency"));
     }
   }
-  depot_fn_deps_ = std::move(fns);
 }
 
 void engine::run_depot_step() {
@@ -1527,8 +1525,8 @@ void engine::register_products(pkg *p) {
 
     // Whichever provider registered first is scheduling-dependent; name them in
     // sorted order so the message is reproducible.
-    auto const &a{ held.p->cfg->identity };
-    auto const &b{ p->cfg->identity };
+    std::string const &a{ held.p->key.canonical() };
+    std::string const &b{ p->key.canonical() };
     throw_runtime_error({ "Product '",
                           product_name,
                           "' provided by multiple specs: ",
@@ -1667,115 +1665,111 @@ void engine::validate_setup_selections() {
   }
 }
 
-namespace {
-
-// Which of `matches`, the other packages `wr` names, answers it for `consumer`; null if
-// none. Two or more add a line to `ambiguities`.
-pkg *choose_match(std::vector<pkg *> matches,
-                  pkg::weak_reference const &wr,
-                  pkg const *consumer,
-                  std::string &ambiguities) {
-  // A bundle has no payload of its own: it answers only a reference nothing else can.
-  auto const is_bundle{ [](pkg const *p) { return p->cfg->is_bundle(); } };
-  if (wr.fallback || !std::ranges::all_of(matches, is_bundle)) {
-    std::erase_if(matches, is_bundle);
-  }
-  if (matches.size() < 2) { return matches.empty() ? nullptr : matches.front(); }
-
-  util_sort(matches, [](pkg const *a, pkg const *b) {
-    return a->key.canonical() < b->key.canonical();
-  });
-  ambiguities += (ambiguities.empty() ? "Reference '" : "\nReference '") + wr.query +
-                 "' in spec '" + consumer->cfg->identity + "' is ambiguous: ";
-  for (pkg const *p : matches) {
-    ambiguities += (p == matches.front() ? "" : ", ") + p->key.canonical();
-  }
-  return nullptr;
+std::size_t engine::weak_scope_hash::operator()(pkg const *p) const {
+  return p->key.hash();
 }
 
-}  // namespace
+void engine::follow_weak_scope(pkg *p) {
+  bool &followed{ weak_scope_[p] };
+  if (followed) { return; }
+  followed = true;
+  for (auto const *cfg : p->cfg->source_dependencies) {
+    follow_weak_scope(find_exact(pkg_key{ *cfg }));
+  }
+  weak_loaded_.push_back(p);
+}
 
-engine::weak_resolution_result engine::resolve_weak_references() {
+engine::weak_pass engine::resolve_weak_references() {
   struct reference {
     pkg *p;
     pkg::weak_reference *wr;
-    pkg *match;
+    pkg *provider;  // a product's, as this pass found the graph
   };
 
-  // Every reference is matched against the graph as this pass found it, before any
-  // fallback joins it: no answer may depend on which spec loaded first. The raw pointers
-  // hold: only wire_dependency_graph appends, inside a spec_fetch, and none is in flight.
-  std::string ambiguities;
+  // Nothing the scope reaches has a spec_fetch in flight, so its dependencies are interned.
+  for (pkg *p : std::exchange(weak_started_, {})) { follow_weak_scope(p); }
+  for (std::size_t i{ 0 }; i < weak_loaded_.size(); ++i) {
+    for (auto const *cfg : weak_loaded_[i]->owned_dependency_cfgs) {
+      if (!cfg->is_weak_reference()) { follow_weak_scope(find_exact(pkg_key{ *cfg })); }
+    }
+  }
+  weak_loaded_.clear();
+
   auto const unresolved{ [&] {
     std::vector<reference> out;
     std::lock_guard const lock(mutex_);
-    for (auto &[key, package] : packages_) {
-      std::lock_guard const deps_lock(package->deps_mutex);
-      for (auto &wr : package->weak_references) {
-        if (!wr.resolved) { out.push_back({ package.get(), &wr, nullptr }); }
+    for (auto const &[p, _] : weak_scope_) {
+      std::lock_guard const deps_lock(p->deps_mutex);
+      for (auto &wr : p->weak_references) {
+        if (wr.resolved) { continue; }
+        auto const it{ wr.is_product ? product_registry_.find(wr.query)
+                                     : product_registry_.end() };
+        // Whatever the entry's platforms: they pick no edge.
+        pkg *const q{ it == product_registry_.end() ? nullptr : it->second.p };
+        out.push_back({ p, &wr, q && weak_scope_.contains(q) ? q : nullptr });
       }
-    }
-    util_sort(out, [](reference const &a, reference const &b) {
-      return std::tie(a.p->key.canonical(), a.wr->query) <
-             std::tie(b.p->key.canonical(), b.wr->query);
-    });
-    for (auto &[consumer, wr, match] : out) {
-      if (wr->is_product) {  // whatever the entry's platforms: they pick no edge
-        auto const it{ product_registry_.find(wr->query) };
-        match = it == product_registry_.end() ? nullptr : it->second.p;
-        continue;
-      }
-      std::vector<pkg *> matches;
-      for (auto const &[key, p] : packages_) {
-        if (p.get() != consumer && key.matches(wr->query)) { matches.push_back(p.get()); }
-      }
-      match = choose_match(std::move(matches), *wr, consumer, ambiguities);
     }
     return out;
   }() };
 
-  if (!ambiguities.empty()) {
-    core_.fail_all();
-    throw_runtime_error({ ambiguities });
-  }
+  // The other packages `wr` names. A bundle has no payload of its own: it answers only a
+  // reference nothing else can.
+  auto const matches_of{ [&](pkg const *consumer, pkg::weak_reference const &wr) {
+    std::vector<pkg *> matches;
+    for (auto const &[p, _] : weak_scope_) {
+      if (p != consumer && p->key.matches(wr.query)) { matches.push_back(p); }
+    }
+    auto const is_bundle{ [](pkg const *p) { return p->cfg->is_bundle(); } };
+    if (wr.fallback || !std::ranges::all_of(matches, is_bundle)) {
+      std::erase_if(matches, is_bundle);
+    }
+    return matches;
+  } };
 
-  weak_resolution_result result{};
-  std::vector<pkg *> targets;
-  for (auto const &[p, wr, match] : unresolved) {
-    if (!match && !wr->fallback) {
-      ++result.unresolved;
-      result.missing_without_fallback.push_back(
-          (wr->is_product ? "Product '" : "Reference '") + wr->query + "' in spec '" +
-          p->cfg->identity + "' was not found");
+  // One after another: a later reference sees the fallbacks earlier ones added.
+  weak_pass result;
+  for (auto const &[p, wr, provider] : unresolved) {
+    auto const matches{ !wr->is_product ? matches_of(p, *wr)
+                        : provider      ? std::vector{ provider }
+                                        : std::vector<pkg *>{} };
+    std::string const what{ (wr->is_product ? "Product '" : "Reference '") + wr->query +
+                            "' in spec '" + p->cfg->identity + "' " };
+    if (matches.size() > 1) {
+      std::vector<std::string> names;
+      for (pkg const *q : matches) { names.push_back(q->key.canonical()); }
+      util_sort(names);
+      result.unusable.push_back(what + "is ambiguous: " + util_join(names));
+      continue;
+    }
+    if (matches.empty() && !wr->fallback) {
+      result.missing.push_back(what + "was not found");
+      continue;
+    }
+    if (!matches.empty() && !wr->constraint_identity.empty() &&
+        matches.front()->cfg->identity != wr->constraint_identity) {
+      result.unusable.push_back(what + "must come from '" + wr->constraint_identity +
+                                "', but provider is '" + matches.front()->cfg->identity +
+                                "'");
       continue;
     }
 
-    if (!match) { wr->fallback->parent = p->cfg; }
-    pkg *const dep{ match ? match : ensure_pkg(wr->fallback) };
-    if (match && !wr->constraint_identity.empty() &&
-        dep->cfg->identity != wr->constraint_identity) {
-      throw_runtime_error({ "Product '",
-                            wr->query,
-                            "' in spec '",
-                            p->cfg->identity,
-                            "' must come from '",
-                            wr->constraint_identity,
-                            "', but provider is '",
-                            dep->cfg->identity,
-                            "'" });
-    }
-
+    pkg *const dep{ [&] {
+      if (!matches.empty()) { return matches.front(); }
+      wr->fallback->parent = p->cfg;
+      return ensure_pkg(wr->fallback);
+    }() };
+    weak_scope_.try_emplace(dep);
     wire_dependency(p, dep, wr->needed_by);
     merge_setup_selection(dep, wr->setup, p->cfg);
     record_resolution(p, wr, dep);
-    trace_product_resolution(p, wr, dep, match ? "registry" : "fallback");
-    ++(match ? result.resolved : result.fallbacks_started);
-    targets.push_back(dep);
+    trace_product_resolution(p, wr, dep, matches.empty() ? "fallback" : "registry");
+    ++result.resolved;
+    weak_started_.push_back(dep);
   }
 
   // A match can be interned but unstarted (DEFAULT_SHELL.DEPENDS is), and an edge only
   // ratchets a target: it never spawns the worker that would satisfy it.
-  for (pkg *dep : targets) { start_pkg_thread(dep, pkg_phase::spec_fetch); }
+  for (pkg *dep : weak_started_) { start_pkg_thread(dep, pkg_phase::spec_fetch); }
   return result;
 }
 
@@ -1793,20 +1787,20 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
   }
 
   // After root registration (its ensure_pkg calls may name the same packages) but
-  // before any worker exists, so no string verb can outrun the shell's carve-out, and no
-  // member's setup or weak reference the closure rules. Interning only: the
-  // #default_shell and #depot tasks start them, for the first package that needs either.
+  // before any worker exists, so no string verb can outrun the shell's carve-out.
+  // Interning only: the #default_shell task starts them, for the first package that needs
+  // it.
   intern_default_shell_deps();
-  if (manifest_ && !depot_pre_set_ && !depot_ignored_) {
-    try {
-      intern_depot_deps();
-    } catch (std::exception const &) {}  // the #depot task throws it, if one needs that
-  }
 
-  for (size_t i{ 0 }; i < root_pkgs.size(); ++i) {
-    start_pkg_thread(root_pkgs[i], pkg_phase::spec_fetch);
-  }
+  for (pkg *p : root_pkgs) { weak_scope_.try_emplace(p); }
+  for (pkg *p : default_shell_deps_) { weak_scope_.try_emplace(p); }
+  for (pkg *p : root_pkgs) { start_pkg_thread(p, pkg_phase::spec_fetch); }
+  weak_started_ = std::move(root_pkgs);
 
+  auto const joined{ [](std::vector<std::string> messages) {
+    util_sort(messages);
+    return util_join(messages, "\n");
+  } };
   size_t iteration{ 0 };
   while (true) {
     ++iteration;
@@ -1820,17 +1814,22 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots) {
     // No registry sweep here: register_products publishes at each package's own
     // spec_fetch completion, so by this barrier the registry already holds
     // everything a sweep would have found.
-    weak_resolution_result const resolution{ resolve_weak_references() };
+    weak_pass pass{ resolve_weak_references() };
 
-    if (resolution.resolved || resolution.fallbacks_started) { continue; }
-    if (resolution.unresolved == 0) { break; }
+    if (!pass.unusable.empty()) {
+      core_.fail_all();
+      throw_runtime_error({ joined(std::move(pass.unusable)) });
+    }
+    if (pass.resolved) { continue; }
+    if (pass.missing.empty()) { break; }
 
     core_.fail_all();
-    std::ostringstream oss;
-    for (auto const &msg : resolution.missing_without_fallback) { oss << msg << "\n"; }
-    oss << "Dependency resolution made no progress at iteration " << iteration << " with "
-        << resolution.unresolved << " unresolved references";
-    throw unresolved_reference_error{ oss.str() };
+    std::string const count{ std::to_string(pass.missing.size()) };
+    throw unresolved_reference_error{ joined(std::move(pass.missing)) +
+                                      "\nDependency resolution made no progress at "
+                                      "iteration " +
+                                      std::to_string(iteration) + " with " + count +
+                                      " unresolved references" };
   }
 
   validate_product_fallbacks();

@@ -45,9 +45,9 @@ may not restate it.
 
 `resolve_graph` interns every root before starting any worker (so each manifest entry's
 SETUP selection is merged before a dependency thread can race it), interns and flags
-`DEFAULT_SHELL`'s and `PACKAGE_DEPOTS`' `DEPENDS` (interned only — the `#default_shell` and
-`#depot` tasks start them, so a run that needs neither never builds the interpreter or the
-depot's tools), then starts each root toward `spec_fetch`.
+`DEFAULT_SHELL`'s `DEPENDS` (interned only — the `#default_shell` task starts them, so a run
+that needs no shell never builds the interpreter), then starts each root toward
+`spec_fetch`. `PACKAGE_DEPOTS`' `DEPENDS` join when the `#depot` task starts.
 
 Each `spec_fetch`:
 1. fetches the spec (declarative source, custom fetch, or a spec out of a bundle);
@@ -62,12 +62,14 @@ Each `spec_fetch`:
 reuses. Two cfgs on one key must agree on their source (see below).
 
 Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution pass,
-repeat while it makes progress. A pass matches every open reference against the graph as
-the last one left it, then spawns fallbacks—so two consumers of a missing package each get
-the fallback they declared, whichever loaded first, and two fallbacks providing one product
-collide every time. A reference never matches its own package, nor a bundle where a spec or
-its fallback answers. Progress is "something resolved or a
-fallback was spawned"; no progress with references left is an error listing them.
+repeat while it makes progress. A pass answers open references one after another, each
+seeing the fallbacks before it: of two consumers of a missing package, the first spawns its
+fallback and the second shares it. The winner is in the hash, so the order (`weak_scope_`)
+comes from the graph, never from which spec loaded first. A product's fallback registers
+only once loaded, so two in one pass collide if both provide it. A reference never matches
+its own package, a bundle where a spec or its fallback answers, or a package only a depot's
+`DEPENDS` brought in: whether those load is up to the cache. Progress is "something resolved
+or a fallback was spawned"; no progress with references left is an error listing them.
 Finally `validate_product_fallbacks`, `validate_product_commands` and
 `validate_setup_selections` run once, against a fully resolved graph.
 
