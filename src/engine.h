@@ -149,13 +149,16 @@ class engine : unmovable {
   // Resolves the host roots, fills in the bin dir (deploy_refresh), runs to completion.
   void run_full(std::vector<pkg_cfg const *> const &roots);
 
-  void resolve_graph(std::vector<pkg_cfg const *> const &roots);
+  // A weak reference `roots` reach may be answered by any manifest entry, as in a whole
+  // install: the rest are loaded then. `alone` answers from `roots` instead.
+  void resolve_graph(std::vector<pkg_cfg const *> const &roots, bool alone = false);
 
   // Keys of every root resolve_graph was given, in order: a phase's bare name re-resolves
-  // exactly these, or its weak references could pick other providers.
+  // exactly these, or a spec this run never loaded could fail it.
   std::vector<std::string> resolved_roots() const;
 
-  // Runs every resolved package to completion; throws run_failures.
+  // Completes the roots and all they depend on, not what was loaded only to answer a weak
+  // reference; throws run_failures.
   void run_to_completion();
 
   void extend_dependencies_to_completion(pkg *p);
@@ -236,8 +239,6 @@ class engine : unmovable {
   // dependency's message verbatim, so the raw list repeats.
   std::vector<std::string> failure_messages() const;
   void throw_if_failed();  // run_failures, less what log_failure already printed
-  // A package that waited for the shell and ran none succeeds; one that did fails too.
-  bool only_unused_shell_failed() const;
 
   // Failure hooks, on the failed task's worker. An error a task raised itself prints once,
   // unless resolve_graph is running: it throws what fails, for its caller to report.
@@ -274,7 +275,7 @@ class engine : unmovable {
     std::vector<std::string> unusable;  // what matches is ambiguous, or not the one pinned
   };
   weak_pass resolve_weak_references();
-  void follow_weak_scope(pkg *p);  // p's own dependencies join it too, once
+  bool load_rest_of_manifest();  // once, for weak references; false: already done
 
   void validate_product_fallbacks();
   void validate_product_commands();
@@ -335,11 +336,9 @@ class engine : unmovable {
   mutable std::mutex mutex_;
   std::atomic_int pending_spec_fetches_{ 0 };
 
-  // What a weak reference may name: the roots, DEFAULT_SHELL's DEPENDS and all they reach;
-  // not what a depot brings in, which the cache decides. Only resolve_graph touches it.
-  std::unordered_map<pkg *, bool> weak_scope_;  // true: followed
-  std::vector<pkg *> weak_started_;  // to follow, once their spec_fetches are done
-  std::vector<pkg *> weak_loaded_;   // followed, but not their specs' DEPENDENCIES
+  // The rest of the manifest is loaded, or is not to be. Until it is no weak reference is
+  // answered: what a depot brings in is in it too, whether or not one is consulted.
+  bool whole_manifest_{ false };  // resolve_graph's own
 
   std::vector<std::string> resolved_roots_;  // guarded by mutex_
 

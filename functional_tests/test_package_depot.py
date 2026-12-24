@@ -2095,8 +2095,8 @@ class TestDepotDependencies(EnvyTestCase):
             self.assertEqual(0, r.returncode, f"{cmd}: {r.stderr}")
 
     def test_a_depot_tool_answers_no_weak_reference(self):
-        """It joins a graph only when something misses the cache, and never with
-        --ignore-depot: whatever it answered, the hash would follow the flag."""
+        """Not by being the depot's, that is: it joins a graph only when something misses the
+        cache, and never with --ignore-depot. Its PACKAGES row answers, whatever the flag."""
         self.cached("fb", 'PRODUCTS = { fb = "f" }')
         self.write_spec("aws.lua", 'IDENTITY = "x.aws@v1"\nFETCH = function() end\n'
                                    "INSTALL = function() end\n")
@@ -2107,10 +2107,10 @@ class TestDepotDependencies(EnvyTestCase):
             "  FETCH = function(ctx) return {} end } }\n"
             f'PACKAGES = {{ {{ spec = "x.aws@v1", source = "aws.lua" }}, {self.entry("app")} }}\n'
         )
-        for flags in ([], ["--ignore-depot"]):
-            r = self.install(m, "local.app", *flags)
+        for args in (["local.app"], ["local.app", "--ignore-depot"], []):
+            r = self.install(m, *args)
             self.assertEqual(0, r.returncode, r.stderr)
-            self.assertTrue(self.pkg_complete("local.fb@v1"), flags)
+            self.assertFalse(self.pkg_complete("local.fb@v1"), args)
         built = [p for p in (self.cache_root / "packages" / "local.app@v1").iterdir()
                  if p.is_dir()]
         self.assertEqual(1, len(built), built)

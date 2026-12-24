@@ -421,6 +421,11 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
   }
 
   std::string serialized_options{ pkg_cfg_parse_options(table, "Spec") };
+  if (identity.empty() && serialized_options != "{}") {
+    throw_runtime_error({ "Spec 'options' on product '",
+                          *product,
+                          "' needs 'spec', to name whose options they are" });
+  }
 
   auto needed_by_str{ sol_util_get_optional<std::string>(table, "needed_by", "Spec") };
   if (needed_by_str.has_value()) {
@@ -440,6 +445,14 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
     };
     if (weak_cfg->needed_by.has_value()) {
       throw_runtime_error({ "weak fallback must not specify 'needed_by'" });
+    }
+    if (serialized_options != "{}" && weak_cfg->serialized_options != serialized_options) {
+      throw_runtime_error({ "weak fallback's 'options' must match the entry's: ",
+                            weak_cfg->identity,
+                            weak_cfg->serialized_options,
+                            " would never answer ",
+                            identity,
+                            serialized_options });
     }
     weak = weak_cfg;
   }

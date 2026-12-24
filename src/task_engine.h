@@ -123,12 +123,11 @@ class task_engine : unmovable {
   };
 
   // Start the task's worker (idempotent) and ratchet its target to at least
-  // `target` (to done if extend_all_to_done already ran). `before_spawn` runs
-  // exactly once, only on the call that creates the thread, before the thread
-  // exists (for state the worker must observe); a concurrent caller returns only
-  // after it, so must not be called from it. If before_spawn or the thread
-  // creation throws, the task is failed (waiters see the error, on_failed fires on
-  // this thread) and the exception rethrows.
+  // `target`. `before_spawn` runs exactly once, only on the call that creates the
+  // thread, before the thread exists (for state the worker must observe); a concurrent
+  // caller returns only after it, so must not be called from it. If before_spawn or
+  // the thread creation throws, the task is failed (waiters see the error, on_failed
+  // fires on this thread) and the exception rethrows.
   // Returns true if this call created the thread.
   bool start_task(std::string const &key,
                   int target,
@@ -138,15 +137,16 @@ class task_engine : unmovable {
   // Targets clamp to step_count — beyond-done is unsatisfiable.
   void extend_target(std::string const &key, int target);
   void extend_to_done(std::string const &key);
-  // Also latches until join_all returns: a task started during that teardown
-  // window runs to done too, so one interned there cannot park forever.
-  void extend_all_to_done();
 
   // Block until `key` has completed at least `watermark` steps (clamped to
   // step_count, so an oversized watermark waits for done rather than hanging).
   // Throws task_failed_error if it failed short of the watermark, or
   // std::runtime_error with the watchdog's report if the graph deadlocked.
   void wait_at(std::string const &key, int watermark);
+
+  // Block until every started task is at its target or failed: only a new extension or
+  // start could make anything run. Throws like wait_at if the watchdog fires.
+  void wait_idle();
 
   int completed(std::string const &key) const;
   int target(std::string const &key) const;
@@ -236,7 +236,6 @@ class task_engine : unmovable {
   std::vector<wait_record const *> waits_;    // guarded by mutex_; size = waiter count
   std::atomic<int> running_{ 0 };             // workers inside on_start/step
   std::atomic<std::uint64_t> progress_{ 0 };  // bumped by anything that can unwedge
-  std::atomic_bool all_to_done_{ false };
   std::atomic_bool failed_all_{ false };
   std::atomic<int> watchdog_ms_{ 1000 };
   mutable std::mutex mutex_;

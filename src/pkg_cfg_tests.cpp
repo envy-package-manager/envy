@@ -1212,6 +1212,24 @@ TEST_CASE("pkg_cfg::parse rejects setup and platforms on a weak fallback") {
       std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse refuses options that could pick nothing") {
+  auto const parse{ [](char const *entry) {
+    sol::state lua;
+    return envy::pkg_cfg::parse(lua_eval(entry, lua),
+                                fs::path("/fake"),
+                                envy::pkg_entry_shape::DEPENDENCY);
+  } };
+  CHECK_THROWS_WITH(parse("result = { product = 'py', options = { v = '1' } }"),
+                    "Spec 'options' on product 'py' needs 'spec', to name whose options "
+                    "they are");
+  CHECK_THROWS_WITH(
+      parse("result = { spec = 'py', options = { v = '1' },"
+            " weak = { spec = 'corp.py@v1', source = 'py.lua', options = { v = '2' } } }"),
+      "weak fallback's 'options' must match the entry's: corp.py@v1{[\"v\"]=\"2\"} would "
+      "never answer py{[\"v\"]=\"1\"}");
+  CHECK_NOTHROW(parse("result = { product = 'py', options = {} }"));
+}
+
 TEST_CASE("pkg_cfg::parse hands only a weak fallback naming a bundle to the hook") {
   sol::state lua;
   auto const bundled{ lua_eval(

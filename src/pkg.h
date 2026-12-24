@@ -107,6 +107,7 @@ struct pkg {
     pkg *resolved{ nullptr };
     bool is_product{ false };
     std::string constraint_identity;
+    std::string options{ "{}" };  // which variant, serialized; "{}" takes any
     std::vector<std::string> setup;
     bool deferred{ false };  // unanswered by a pass that had just started its spec
   };

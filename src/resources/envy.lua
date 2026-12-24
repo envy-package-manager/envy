@@ -401,7 +401,7 @@ IDENTITY = ""
 ---an error, not an inert field.
 ---@alias envy.dependency
 ---| { spec: string, source?: string|envy.source_table, options?: table, needed_by?: envy.needed_by, product?: string, weak?: envy.weak_fallback, setup?: string[], sha256?: string, ref?: string }
----| { product: string, weak?: envy.weak_fallback, options?: table, needed_by?: envy.needed_by }
+---| { product: string, weak?: envy.weak_fallback, needed_by?: envy.needed_by }
 ---| { bundle: string|envy.bundle_decl, source: string|envy.source_table, needed_by?: envy.needed_by, sha256?: string, ref?: string }
 ---| { spec: string, bundle: true|string|envy.bundle_decl, options?: table, needed_by?: envy.needed_by, product?: string, setup?: string[] }
 ---@type envy.dependency[]

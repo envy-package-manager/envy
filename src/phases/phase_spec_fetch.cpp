@@ -1215,6 +1215,7 @@ void wire_dependency_graph(pkg *p, engine &eng) {
           .resolved = nullptr,
           .is_product = is_product_dep,
           .constraint_identity = is_product_dep ? dep_cfg->identity : "",
+          .options = dep_cfg->serialized_options,
           .setup = dep_cfg->setup.value_or(std::vector<std::string>{}) });
       continue;
     }

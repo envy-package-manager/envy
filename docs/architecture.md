@@ -187,7 +187,7 @@ DEFAULT_SHELL = {
 ### Dependency Semantics (strong, weak, reference-only)
 
 - **Strong dependencies** provide a complete spec (manifest or explicit `source`). They are instantiated immediately and run toward their target phase.
-- **Weak dependencies** specify a query (`spec = "name"` or partial identity) plus a fallback spec in `weak = { ... }`. The engine tries to satisfy the query from packages already in the graph; if no match, it spawns the fallback, which later references may share (`docs/spec_resolution.md`). Ambiguity is an error listing every candidate, sorted. Which package a weak reference resolved to is hashed into the consumer's cache key—different provider, different package.
+- **Weak dependencies** specify a query (`spec = "name"` or partial identity) plus a fallback spec in `weak = { ... }`. The engine tries to satisfy the query from the graph and the rest of the manifest; if no match, it spawns the fallback, which later references may share (`docs/spec_resolution.md`). Ambiguity is an error listing every candidate, sorted. Which package a weak reference resolved to is hashed into the consumer's cache key—different provider, different package.
 - **Reference-only dependencies** provide only a query (no `source`/`weak`). They must be satisfied by some other spec in the graph; otherwise resolution fails after convergence.
 - **Nested fetch prerequisites** live in `source.dependencies` and follow the same rules, except that they must be strong. They must complete before the parent's `spec_fetch` runs — and because the whole closure therefore runs during resolution, nothing in it may hold a weak reference either.
 - Resolution is iterative: the engine waits for every in-flight `spec_fetch`, runs one weak-resolution pass (matching or spawning fallbacks), and repeats while progress is made. Progress accounts for newly spawned fallbacks even when unresolved counts stay flat.
@@ -657,7 +657,7 @@ failure is a `run_failures` carrying every package's message, deduplicated and s
 void cmd_vendor::execute() {
   auto const [m, c]{ cmd_startup_load("vendor", ..., cmd_load::MUTATE) };
   engine eng{ *c, m.get() };
-  eng.run_full(targets);  // spawns workers, joins them, throws on any failure
+  eng.run_full(targets);  // spawns workers, waits for them, throws on any failure
 }
 ```
 `run_full` is `resolve_graph` (stops at `spec_fetch`; what `install --sync-only` and the

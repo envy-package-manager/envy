@@ -312,20 +312,19 @@ TEST_CASE("task_engine: fail_all wakes paused workers and blocked waiters") {
   CHECK(te.failed("stuck"));
 }
 
-TEST_CASE("task_engine: extend_all_to_done finishes paused tasks") {
+TEST_CASE("task_engine: wait_idle leaves parked tasks where they are") {
   step_log log;
   task_engine te;
-  for (auto const *key : { "a", "b" }) {
+  for (auto const *key : { "a", "parked", "unstarted" }) {
     REQUIRE(te.ensure_task(simple_task(key, 3, log)));
-    te.start_task(key, 1);
   }
-  te.wait_at("a", 1);
-  te.wait_at("b", 1);
+  te.start_task("parked", 1);
+  te.start_task("a", 3);
 
-  te.extend_all_to_done();
-  te.join_all();
+  te.wait_idle();
   CHECK(te.completed("a") == 3);
-  CHECK(te.completed("b") == 3);
+  CHECK(te.completed("parked") == 1);
+  CHECK(te.completed("unstarted") == 0);
 }
 
 TEST_CASE("task_engine: global condition rendezvous") {
@@ -951,36 +950,28 @@ TEST_CASE("task_engine: race - early completion releases high-watermark waiters"
   }
 }
 
-TEST_CASE("task_engine: race - extend_all_to_done racing task creation") {
-  constexpr int kTasks{ 64 };
+TEST_CASE("task_engine: race - wait_idle sees out what running tasks start") {
+  constexpr int kChain{ 64 };
+  auto const key_of{ [](int i) { return "t" + std::to_string(i); } };
 
   task_engine te;
-  std::atomic_bool creating{ true };
+  for (int i{ 0 }; i < kChain; ++i) {
+    task_engine::task_config cfg;
+    cfg.key = key_of(i);
+    cfg.step_count = 3;
+    cfg.step = [&, i](int step) {
+      if (step == 1 && i + 1 < kChain) { te.start_task(key_of(i + 1), 2); }
+      if (i == kChain / 2) { throw std::runtime_error("boom"); }
+      return false;
+    };
+    REQUIRE(te.ensure_task(std::move(cfg)));
+  }
+  te.start_task(key_of(0), 2);
 
-  std::thread creator([&] {
-    for (int i{ 0 }; i < kTasks; ++i) {
-      task_engine::task_config cfg;
-      cfg.key = "t" + std::to_string(i);
-      cfg.step_count = 3;
-      cfg.step = [](int) { return false; };
-      te.ensure_task(std::move(cfg));
-      te.start_task("t" + std::to_string(i), 1);  // partial target
-    }
-    creating = false;
-  });
-  std::thread extender([&] {
-    while (creating) {
-      te.extend_all_to_done();
-      std::this_thread::yield();
-    }
-  });
-
-  creator.join();
-  extender.join();
-  te.extend_all_to_done();  // cover tasks created after the extender's last pass
-  te.join_all();
-
-  for (int i{ 0 }; i < kTasks; ++i) { CHECK(te.completed("t" + std::to_string(i)) == 3); }
+  te.wait_idle();
+  for (int i{ 0 }; i < kChain / 2; ++i) { CHECK(te.completed(key_of(i)) == 2); }
+  CHECK(te.failed(key_of(kChain / 2)));
+  CHECK(te.completed(key_of(kChain / 2 + 1)) == 0);
 }
 
 TEST_CASE("task_engine: on_failed fires exactly once per failure mode") {
@@ -1259,35 +1250,6 @@ TEST_CASE("task_engine: stress - mid-graph failure fails all dependents") {
       CHECK_THROWS_WITH(te.wait_at(key_of(i), 1), "n7 deliberate failure");
     }
   }
-}
-
-TEST_CASE("task_engine: extend_all_to_done latches for later tasks") {
-  step_log log;
-  task_engine te;
-  te.extend_all_to_done();  // latches: every task from here on runs to done
-
-  REQUIRE(te.ensure_task(simple_task("late", 3, log)));
-  te.start_task("late", 1);  // partial target: without the latch it parks at 1 forever
-
-  CHECK(spin_until([&te] { return te.completed("late") == 3; }));
-  te.extend_all_to_done();  // unwedges the parked worker if the latch regressed
-  te.join_all();
-  CHECK(te.completed("late") == 3);
-}
-
-TEST_CASE("task_engine: the run-to-done latch ends with join_all") {
-  step_log log;
-  task_engine te;
-  REQUIRE(te.ensure_task(simple_task("a", 2, log)));
-  te.start_task("a", 2);
-  te.extend_all_to_done();
-  te.join_all();  // teardown over: a later wave targets what its caller asked for
-
-  REQUIRE(te.ensure_task(simple_task("b", 3, log)));
-  te.start_task("b", 1);
-  te.wait_at("b", 1);
-  CHECK(te.completed("b") == 1);
-  CHECK(te.target("b") == 1);
 }
 
 TEST_CASE("task_engine: fail_all fires on_failed for a parked worker") {

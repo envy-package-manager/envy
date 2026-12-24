@@ -609,8 +609,8 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertEqual(["v"], json.loads(out.read_text("utf-8")))
 
     def test_bare_name_resolves_the_graph_its_build_did(self):
-        """`install local.a@v1` leaves local.b@v1 out, so `tag` is the weak fallback's; a
-        bare name's process resolves those roots too, not the whole manifest."""
+        """`install local.a@v1` answers `tag` with local.b@v1's, as a whole install would; a
+        bare name's process resolves those roots too, so it says the same."""
         def tagger(name: str) -> Path:
             return self.user_spec(name, f'{{ tag = {{ command = {{ "{PY.as_posix()}", "-c",'
                                         f' "import json, sys; json.dump([\'{name}\'], '
@@ -631,8 +631,8 @@ class TestPhaseProducts(EnvyTestCase):
         m = self.manifest(("local.b@v1", b), ("local.a@v1", a))
         r = self.install(m, "local.a@v1", timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(["fb"], json.loads(braces.read_text("utf-8")))
-        self.assertEqual(["fb"], json.loads(bare.read_text("utf-8")))
+        self.assertEqual(["b"], json.loads(braces.read_text("utf-8")))
+        self.assertEqual(["b"], json.loads(bare.read_text("utf-8")))
 
     def test_a_bare_name_ignores_another_platforms_entry(self):
         """The other platform's row, listed first, won the key in the bare name's process,

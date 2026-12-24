@@ -78,9 +78,7 @@ bool task_engine::start_task(std::string const &key,
 
   try {
     if (before_spawn) { before_spawn(); }
-    // Initial ratchet isn't an extension: the caller chose this target. Past
-    // extend_all_to_done there is no later extension, so run straight to done.
-    ratchet_target(*t, all_to_done_ ? t->cfg.step_count : target, false);
+    ratchet_target(*t, target, false);  // no extension: the caller chose this target
     // Under the task mutex: join_all may be reaping concurrently (workers
     // spawn tasks), and the handle hand-off must not tear.
     std::lock_guard const task_lock(t->mutex);
@@ -116,17 +114,6 @@ void task_engine::extend_target(std::string const &key, int target) {
 void task_engine::extend_to_done(std::string const &key) {
   task *t{ find(key) };
   ratchet_target(*t, t->cfg.step_count);
-}
-
-void task_engine::extend_all_to_done() {
-  all_to_done_ = true;  // latch before the snapshot: later starts self-extend
-  std::vector<task *> snapshot;
-  {
-    std::lock_guard const lock(mutex_);
-    snapshot.reserve(tasks_.size());
-    for (auto const &[_, t] : tasks_) { snapshot.push_back(t.get()); }
-  }
-  for (auto *t : snapshot) { ratchet_target(*t, t->cfg.step_count); }
 }
 
 void task_engine::wait_at(std::string const &key, int watermark) {
@@ -236,6 +223,15 @@ std::string task_engine::deadlock_report_locked() const {
   return msg;
 }
 
+void task_engine::wait_idle() {
+  wait_global([this] {
+    return std::ranges::all_of(tasks_, [](auto const &entry) {
+      task const &t{ *entry.second };
+      return !t.started || t.failed || t.completed >= t.target;
+    });
+  });
+}
+
 int task_engine::completed(std::string const &key) const { return find(key)->completed; }
 
 int task_engine::target(std::string const &key) const { return find(key)->target; }
@@ -292,10 +288,7 @@ void task_engine::join_all() {
         if (t->started && !joined.contains(t.get())) { batch.push_back(t.get()); }
       }
     }
-    if (batch.empty()) {
-      all_to_done_ = false;  // teardown over: new work targets what its caller asks
-      return;
-    }
+    if (batch.empty()) { return; }
     for (auto *t : batch) {
       std::thread w;
       bool settled{ false };

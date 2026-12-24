@@ -836,5 +836,114 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
         self.assertEqual({"local.tool@v1", "local.tool@v2"}, set(run.outcomes()))
 
 
+class TestWhatAConsumerBuildsAgainst(EnvyTestCase):
+    """The provider of a weak or reference-only dependency, read back from the payload."""
+
+    envy_watchdog_timeout = 60
+    TOOL = 'BUILD = function(i, s, f, t, o) envy.write(i .. "v", o.v or "none") end\n'
+
+    def setUp(self):
+        super().setUp()
+        self.spec("tool", self.TOOL)
+
+    def spec(self, name: str, body: str) -> None:
+        self.write_spec(f"{name}.lua", f'IDENTITY = "local.{name}@v1"\nFETCH = function() end\n{body}')
+
+    def consumer(self, name: str, dependency: str, more: str = "") -> None:
+        self.spec(name, f"DEPENDENCIES = {{ {dependency} }}\n{more}"
+                        "BUILD = function(i) envy.copy(envy.package('local.tool') .. '/v', i .. 'saw') end\n")
+
+    @staticmethod
+    def entry(name: str, more: str = "") -> str:
+        return f'{{ spec = "local.{name}@v1", source = "{name}.lua"{more} }}'
+
+    def tool(self, v: str) -> str:
+        return self.entry("tool", f', options = {{ v = "{v}" }}')
+
+    def manifest(self, *entries: str) -> Path:
+        return self.write_manifest("PACKAGES = { " + ", ".join(entries) + " }\n")
+
+    def saw(self, name: str) -> list[str]:
+        return sorted((e / "pkg" / "saw").read_text() for e in self.pkg_entries(f"local.{name}@v1"))
+
+    # -- options ---------------------------------------------------------------
+
+    def test_options_pick_the_variant(self):
+        for name, dependency in (
+            ("byname", '{ spec = "tool", options = { v = "2" } }'),
+            ("byspec", '{ spec = "local.tool@v1", options = { v = "2" } }'),
+            ("weak", f'{{ spec = "tool", options = {{ v = "2" }}, weak = {self.tool("2")} }}'),
+        ):
+            with self.subTest(name):
+                self.consumer(name, dependency)
+                run = self.install(self.manifest(self.entry(name), self.tool("1"), self.tool("2")))
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(["2"], self.saw(name))
+
+    def test_another_variant_is_not_the_one_asked_for(self):
+        self.consumer("refonly", '{ spec = "tool", options = { v = "2" } }')
+        run = self.install(self.manifest(self.entry("refonly"), self.tool("1")))
+        self.assertEqual(1, run.returncode)
+        self.assertIn("Reference 'tool{[\"v\"]=\"2\"}' in spec 'local.refonly@v1' was not found",
+                      run.stderr)
+
+        self.consumer("weak", f'{{ spec = "tool", options = {{ v = "2" }}, weak = {self.tool("2")} }}')
+        run = self.install(self.manifest(self.entry("weak"), self.tool("1")))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["2"], self.saw("weak"))
+
+    def test_without_options_any_variant_will_do(self):
+        self.consumer("any", f'{{ spec = "tool", weak = {self.tool("2")} }}')
+        run = self.install(self.manifest(self.entry("any"), self.tool("1")))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["1"], self.saw("any"))
+
+    def test_options_hold_a_products_provider_too(self):
+        self.spec("tool", 'PRODUCTS = { toolx = "v" }\n' + self.TOOL)
+        self.consumer("user", '{ product = "toolx", spec = "local.tool@v1", options = { v = "2" } }')
+        run = self.install(self.manifest(self.entry("user"), self.tool("2")))
+        self.assertEqual(0, run.returncode, run.stderr)
+        run = self.install(self.manifest(self.entry("user"), self.tool("1")))
+        self.assertEqual(1, run.returncode)
+        self.assertIn("must come from 'local.tool@v1{[\"v\"]=\"2\"}', but provider is "
+                      "'local.tool@v1{[\"v\"]=\"1\"}'", run.stderr)
+
+    def test_a_fallback_must_be_what_the_entry_asks_for(self):
+        for fallback in (self.tool("3"), self.entry("tool")):
+            self.consumer("bad", f'{{ spec = "tool", options = {{ v = "2" }}, weak = {fallback} }}')
+            run = self.install(self.manifest(self.entry("bad")))
+            self.assertEqual(1, run.returncode)
+            self.assertIn("weak fallback's 'options' must match", run.stderr)
+
+    # -- a query's closure -----------------------------------------------------
+
+    def test_a_query_builds_what_a_whole_install_does(self):
+        """tool's v=1 is only the fallback: the manifest's v=2 answers, named or not."""
+        self.consumer("c", f'{{ spec = "tool", weak = {self.tool("1")} }}', "EXPORTABLE = true\n")
+        self.consumer("r", '{ spec = "tool" }')
+        m = self.manifest(self.entry("c", ', vendor = "vend"'), self.entry("r"), self.tool("2"))
+        out = self.make_temp_dir("out")
+        for cmd in (["install", "local.c"], ["export", "-o", out, "local.c"], ["vendor", "c"],
+                    ["install", "local.r"], ["export", "-o", out, "local.r"], ["install"]):
+            with self.subTest(cmd=cmd):
+                run = self.run_envy(cmd[0], "--manifest", m, *cmd[1:])
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(["2"], self.saw(cmd[-1].split(".")[-1] if cmd[1:] else "c"))
+        self.assertEqual("2", (self.work / "vend" / "saw").read_text())
+
+    def test_a_query_leaves_out_what_only_answers_nothing(self):
+        """The rest of the manifest is read for a weak reference, and still not built."""
+        self.spec("other", "BUILD = function(i) envy.write(i .. 'x', 'x') end\n")
+        self.consumer("c", '{ spec = "tool" }')
+        run = self.install(self.manifest(self.entry("c"), self.entry("other"), self.tool("2")), "c")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], self.pkg_entries("local.other@v1"))
+
+        self.write_spec("broken.lua", "this is not Lua")
+        self.consumer("strong", self.tool("2"))
+        run = self.install(self.manifest(self.entry("strong"), self.entry("broken")), "strong")
+        self.assertEqual(0, run.returncode, run.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
