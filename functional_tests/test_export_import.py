@@ -1200,9 +1200,9 @@ PACKAGES = {{
         )
         self.assertIn("SHA256 mismatch", result.stderr)
 
-    def _write_build_spec(self, identity: str, build: str) -> Path:
+    def _write_build_spec(self, identity: str, build: str, name: str = "built") -> Path:
         """Manifest for one exportable package whose payload the shell string `build` makes."""
-        spec = self.test_dir / "built.lua"
+        spec = self.test_dir / f"{name}.lua"
         spec.write_text(
             f'IDENTITY = "{identity}"\nEXPORTABLE = true\n'
             f"FETCH = function() end\nINSTALL = [[{build}]]\n",
@@ -1245,23 +1245,31 @@ PACKAGES = {{
         """Files a package manager hard-links in from its store have no peer in the
         payload; finding that out must not compare each with every other."""
         store = self.make_temp_dir("store")
-        for i in range(1500):  # of one size and mtime, as a store normalises them
+        for i in range(600):  # of one size and mtime, as a store normalises them
             (store / f"f{i}").write_bytes(b"%08d" % i)
             os.utime(store / f"f{i}", (1, 1))
-        elapsed = {}
         for verb in ("cp", "ln"):
-            identity = f"local.store_{verb}@v1"
-            manifest = self._write_build_spec(identity, f"{verb} {store}/* .")
-            install = self.run_envy("install", "--manifest", str(manifest))
-            self.assertEqual(install.returncode, 0, install.stderr)
+            self._write_build_spec(f"local.store_{verb}@v1", f"{verb} {store}/* .", verb)
+        manifest = test_config.write_spec_manifest(
+            self.test_dir,
+            [(f"local.store_{verb}@v1", self.test_dir / f"{verb}.lua") for verb in ("cp", "ln")],
+        )
+        install = self.run_envy("install", "--manifest", str(manifest))
+        self.assertEqual(install.returncode, 0, install.stderr)
+
+        def export_time(verb: str) -> float:
             start = time.monotonic()
             export = self.run_envy(
-                "export", identity, "-o", str(self.output_dir), "--manifest", str(manifest)
+                "export", f"local.store_{verb}@v1", "-o", str(self.output_dir),
+                "--manifest", str(manifest),
             )
-            elapsed[verb] = time.monotonic() - start
             self.assertEqual(export.returncode, 0, export.stderr)
-        # Quadratic, `ln` took some 40 times as long; the floor absorbs a busy host.
-        self.assertLess(elapsed["ln"], 8 * max(elapsed["cp"], 0.25))
+            return time.monotonic() - start
+
+        # A busy host slows a run now and then; comparing every pair slowed them all,
+        # some twentyfold.
+        limit = 5 * max(export_time("cp"), 0.08)
+        self.assertLess(min(export_time("ln") for _ in range(3)), limit)
 
     @unittest.skipIf(sys.platform == "win32", "no file size limit to hit")
     def test_a_failed_export_keeps_the_archive_it_would_replace(self):
