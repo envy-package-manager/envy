@@ -103,6 +103,7 @@ void product_run_phase_script(pkg *p,
                               std::filesystem::path const &state_root,
                               lua_State *held,
                               tui::section_handle section,
-                              std::filesystem::path const &cache_root);
+                              std::filesystem::path const &cache_root,
+                              std::string_view work = {});  // pkg_env_for_phase's
 
 }  // namespace envy

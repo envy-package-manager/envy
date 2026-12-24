@@ -16,7 +16,8 @@ namespace envy {
 //   COMMANDS install passes that covered a manifest, valid while its inputs still digest
 //   the same;
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
-// - kEnvInstalling: [key...], the installs holding a manifest's install lock.
+// - kEnvInstalling: [key...], the installs holding a manifest's install lock;
+// - kEnvRunsAbove: { key: [mark...] }, the package work that started this process.
 
 // JSON from the environment, or nullopt: empty (absent), unreadable, or nested past a few
 // levels -- picojson recurses per level, so a hostile value would overflow the stack.

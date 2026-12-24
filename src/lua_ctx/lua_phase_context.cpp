@@ -63,13 +63,15 @@ phase_context_guard::phase_context_guard(engine *eng,
                                          lua_State *L,
                                          std::optional<std::filesystem::path> run_dir,
                                          cache::scoped_entry_lock const *lock,
-                                         std::optional<std::filesystem::path> env_root)
+                                         std::optional<std::filesystem::path> env_root,
+                                         std::string work)
     : lua_state_{ L },
       ctx_{ .eng = eng,
             .p = p,
             .run_dir = std::move(run_dir),
             .lock = lock,
-            .env_root = std::move(env_root) } {
+            .env_root = std::move(env_root),
+            .work = std::move(work) } {
   if (!lua_state_) { return; }
 
   sol::state_view lua{ lua_state_ };

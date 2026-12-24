@@ -44,8 +44,11 @@ inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
 inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 // The manifests whose installs hold their install lock above a process. An install names
 // its own to the children it starts meanwhile, so a command they run skips its install
-// pass rather than wait on that lock. All three are JSON (run_chain.h).
+// pass rather than wait on that lock.
 inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
+// What started a process and waits for it, per manifest (pkg_runs_above). Like the three
+// before it, JSON (run_chain.h).
+inline constexpr char kEnvRunsAbove[]{ "ENVY_RUNS_ABOVE" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 

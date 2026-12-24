@@ -19,6 +19,7 @@
 #include "phases/phase_stage.h"
 #include "phases/phase_vendor.h"
 #include "pkg.h"
+#include "pkg_env.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
 #include "platform.h"
@@ -1171,6 +1172,7 @@ resolved_shell engine::default_shell(pkg *p) {
 }
 
 void engine::settle_default_shell(pkg *p) {
+  if (pkg_shell_above(*this)) { return; }  // it waits on this call: only a script may ask
   try {
     default_shell(p);
   } catch (task_failed_error const &e) {

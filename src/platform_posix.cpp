@@ -226,7 +226,14 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
         ::close(fd);
         return nullptr;
       }
-      if (held && on_contended) { on_contended(); }
+      if (held && on_contended) {
+        try {
+          on_contended();
+        } catch (...) {  // refused to wait
+          ::close(fd);
+          throw;
+        }
+      }
 
       // The kernel's deadlock check treats each process as one owner, so two envys can
       // hit EDEADLK on a cycle no thread is in. No waiter here holds a lock: retry.

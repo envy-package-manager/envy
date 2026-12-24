@@ -11,8 +11,10 @@
 #include "pkg_state.h"
 #include "platform.h"
 #include "product_expand.h"
+#include "run_chain.h"
 #include "sol_util.h"
 #include "tui.h"
+#include "tui_actions.h"
 #include "util.h"
 
 #include "picojson.h"
@@ -24,6 +26,41 @@
 #include <vector>
 
 namespace envy {
+
+namespace {
+
+constexpr char kWorkShell[]{ "DEFAULT_SHELL" };  // no package's: identities hold a '.'
+
+bool runs_above(engine const *eng, std::string const &mark) {
+  auto const *const above{ env_get(env_pristine(), kEnvRunsAbove) };
+  manifest const *const m{ eng ? eng->get_manifest() : nullptr };
+  return above && m && run_chain_running(*above, run_chain_key(m->manifest_path), mark);
+}
+
+}  // namespace
+
+std::string pkg_work_pair(std::string_view pair) { return " SETUP." + std::string{ pair }; }
+
+bool pkg_runs_above(pkg const *p, std::string_view work) {
+  return runs_above(p->eng, p->key.canonical() + std::string{ work });
+}
+
+bool pkg_shell_above(engine const &eng) { return runs_above(&eng, kWorkShell); }
+
+platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
+                                                  std::string_view work,
+                                                  tui::section_handle section,
+                                                  std::string what) {
+  auto spin{ tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what)) };
+  return [p, work = std::string{ work }, spin = std::move(spin)] {
+    if (pkg_runs_above(p, work)) {
+      throw_runtime_error({ work.empty() ? "" : work.substr(1) + " of ",
+                            p->cfg->identity,
+                            " is running this call, which would wait on it forever" });
+    }
+    if (spin) { spin(); }
+  };
+}
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
   return p->cache_ptr->compute_pkg_path(p->cfg->identity,
@@ -80,7 +117,10 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
   return env_ops_parse(result, context);
 }
 
-shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
+shell_env_t pkg_env_for_phase(pkg *p,
+                              pkg_phase phase,
+                              std::filesystem::path const &root,
+                              std::string_view work) {
   shell_env_t env{ env_for_children() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
@@ -133,6 +173,15 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
+  if (m && (phase == pkg_phase::spec_fetch || !work.empty() || p->in_any_closure())) {
+    std::string const key{ run_chain_key(m->manifest_path) };
+    auto const add{ [&](std::string const &mark) {
+      auto const *const above{ env_get(env, kEnvRunsAbove) };
+      env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));
+    } };
+    add(p->key.canonical() + std::string{ work });
+    if (p->in_closure(pkg_closure::default_shell)) { add(kWorkShell); }
+  }
 
   std::vector<std::pair<int, pkg *>> order;
   for (auto const &[q, d] : depth) {
@@ -160,7 +209,7 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
 
 shell_env_t pkg_env_for_context(phase_context const *ctx) {
   auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
+  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, ctx->work)
               : env_for_children();
 }
 

@@ -11,6 +11,7 @@
 #include "lua_error_formatter.h"
 #include "manifest.h"
 #include "pkg.h"
+#include "pkg_env.h"
 #include "product_util.h"
 #include "sha256.h"
 #include "sol_util.h"
@@ -531,7 +532,7 @@ spec_fetch_result fetch_custom_function(pkg_cfg const &cfg, pkg *p, engine &eng)
   auto cache_result{ p->cache_ptr->ensure_spec(
       cfg.identity,
       custom_fetch_source_key(cfg),
-      tui_actions::lock_wait_spinner(p->tui_section, cfg.identity, cfg.identity)) };
+      pkg_lock_wait(p, {}, p->tui_section, cfg.identity)) };
 
   if (cache_result.lock) {
     tui::debug("spec: custom fetch function");
@@ -1268,7 +1269,7 @@ void materialize_bundle(pkg_cfg const &cfg, pkg *p, engine &eng) {
   auto cache_result{ p->cache_ptr->ensure_spec(
       bundle_id,
       bundle_source_key(*bundle_src, &cfg),
-      tui_actions::lock_wait_spinner(p->tui_section, bundle_id, bundle_id)) };
+      pkg_lock_wait(p, {}, p->tui_section, bundle_id)) };
   p->was_cache_hit = cache_result.lock == nullptr;
 
   if (cache_result.lock) {

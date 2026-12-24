@@ -15,7 +15,6 @@
 #include "trace.h"
 #include "tree_hash.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include <chrono>
@@ -47,7 +46,7 @@ bool run_pair_check_command(pkg *p,
                             std::filesystem::path const &project_root,
                             std::filesystem::path const &env_root) {
   shell_run_cfg cfg;
-  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root);
+  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root, kWorkCheck);
   std::string output;
   cfg.on_stdout_line = [&output](std::string_view line) {
     output.append("\n  ").append(line);
@@ -133,7 +132,8 @@ bool run_pair_check(pkg *p, engine &eng, std::string const &name) {
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
       phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path() };
+                                     project_root, nullptr, env_root.path(),
+                                     kWorkCheck };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -184,7 +184,8 @@ void run_pair_install(pkg *p,
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
       phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path() };
+                                     project_root, nullptr, env_root.path(),
+                                     pkg_work_pair(name) };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -215,7 +216,8 @@ void run_pair_install(pkg *p,
                              env_root.path(),
                              nullptr,
                              section,
-                             eng.cache_root());
+                             eng.cache_root(),
+                             pkg_work_pair(name));
   }
 }
 
@@ -296,7 +298,7 @@ void run_setup_pair(pkg *p,
       platform::os_name(),
       platform::arch_name(),
       hash_prefix,
-      tui_actions::lock_wait_spinner(section, p->cfg->identity, "setup:" + name)) };
+      pkg_lock_wait(p, pkg_work_pair(name), section, "setup:" + name)) };
   if (!cache_result.lock) {
     // Pair entries are always purged on release; a completed entry means a
     // stale/corrupt cache. Mirror legacy user-managed behavior: warn and skip.
@@ -334,6 +336,12 @@ void run_setup_phase(pkg *p, engine &eng) {
 
   auto const selected{ compute_selected_pairs(p) };
   if (selected.empty()) { return; }  // Explicit-only: no selection, nothing to do
+
+  if (pkg_runs_above(p, kWorkCheck)) {  // it would run again, and this call with it
+    throw_runtime_error({ "a SETUP CHECK of ",
+                          p->cfg->identity,
+                          " is running this call, which would run it again without end" });
+  }
 
   // Check selected, on-platform pairs' {{ }} before any pair runs.
   {

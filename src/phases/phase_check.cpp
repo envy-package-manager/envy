@@ -6,10 +6,10 @@
 #include "package_depot.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
+#include "pkg_env.h"
 #include "product_expand.h"
 #include "trace.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include <algorithm>
@@ -101,7 +101,7 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
       platform,
       arch,
       hash_prefix,
-      tui_actions::lock_wait_spinner(p->tui_section, p->cfg->identity, p->cfg->identity));
+      pkg_lock_wait(p, {}, p->tui_section, p->cfg->identity));
 }
 
 // p's dependencies' hashes, a bundle's own dependencies in its place: it carries specs and
