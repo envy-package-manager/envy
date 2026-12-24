@@ -106,6 +106,23 @@ TEST_CASE("deploy: bin entries are the products, plus a command's on every platf
   CHECK(entries[3].type == envy::pkg_type::USER_MANAGED);
 }
 
+TEST_CASE("deploy: a name several platforms' packages provide is one bin entry") {
+  commands_manifest const c{ {} };
+  auto const entries{ envy::deploy_bin_entries({ product("py", { "darwin" }),
+                                                 product("py", { "linux" }, false),
+                                                 product("py", { "windows" }),
+                                                 product("cc", { "linux" }),
+                                                 product("cc"),
+                                                 product("ld", {}, false),
+                                                 product("ld", { "linux" }) },
+                                               c.m) };
+  REQUIRE(entries.size() == 3);
+  CHECK(entries[0].platforms == std::vector<std::string>{ "darwin", "windows" });
+  CHECK(entries[1].platforms.empty());
+  CHECK(entries[2].script);
+  CHECK(entries[2].platforms == std::vector<std::string>{ "linux" });
+}
+
 TEST_CASE("deploy: bin entries differing by case alone are refused") {
   // NTFS and APFS hold one file for both: which runs would depend on the host.
   auto const refused{ [](std::vector<envy::product_info> products,

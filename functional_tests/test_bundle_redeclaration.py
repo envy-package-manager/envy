@@ -52,6 +52,7 @@ DEPENDENCIES = {{
 }}
 
 FETCH = function(dir, options) end
+INSTALL = function() end
 """
 
 # A custom-fetch declaration of the same bundle identity, written out by hand so two

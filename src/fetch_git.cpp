@@ -2,6 +2,7 @@
 
 #include "glob.h"
 #include "libgit2_util.h"
+#include "parallel.h"
 #include "platform.h"
 #include "trace.h"
 #include "tui.h"
@@ -26,7 +27,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -34,7 +34,7 @@
 namespace envy {
 namespace {
 
-constexpr std::size_t kMaxGitJobs{ 8 };  // submodule fetches in flight, tree-wide
+constexpr unsigned kMaxGitJobs{ 8 };  // submodule fetches in flight, tree-wide
 
 using repo_ptr = std::unique_ptr<git_repository, decltype(&git_repository_free)>;
 using remote_ptr = std::unique_ptr<git_remote, decltype(&git_remote_free)>;
@@ -60,19 +60,11 @@ using index_ptr = std::unique_ptr<git_index, decltype(&git_index_free)>;
                     what.append(message));
 }
 
-std::string lowercase(std::string_view s) {
-  std::string out{ s };
-  std::ranges::transform(out, out.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-  return out;
-}
-
 // What a gitdir name or a checkout path must be to stay inside the tree it names.
 bool safe_tree_path(std::string const &p) {
   if (!glob_is_safe_relative_path(p.c_str())) { return false; }
   return std::ranges::none_of(std::filesystem::path{ p }, [](auto const &part) {
-    return lowercase(part.generic_string()) == ".git";
+    return util_lower_ascii(part.generic_string()) == ".git";
   });
 }
 
@@ -139,7 +131,12 @@ repo_ptr init_repo(std::filesystem::path const &gitdir,
   // core.symlinks=false on Windows unless it opts in, and checks the link out as a file
   // holding its target -- a tree that differs by machine. A host without the right is
   // refused before checkout (git_tree::checkout).
-  if (git_config_set_bool(cfg.get(), "core.symlinks", 1)) {
+  // Its line endings are likewise what the commit and its own .gitattributes say, not the
+  // host's; the rest of the host's config (insteadOf, proxies) moves no byte and stands.
+  if (git_config_set_bool(cfg.get(), "core.symlinks", 1) ||
+      git_config_set_bool(cfg.get(), "core.autocrlf", 0) ||
+      git_config_set_string(cfg.get(), "core.eol", "lf") ||
+      git_config_set_string(cfg.get(), "core.attributesFile", "")) {
     throw_git_error({ "fetch_git: cannot configure ", gitdir, ": " });
   }
 #ifdef _WIN32
@@ -229,16 +226,7 @@ class git_tree : unmovable {
 
  private:
   void drain() {
-    std::string const log_ctx{ tui::log_ctx() };
-    std::vector<std::thread> workers;
-    workers.reserve(kMaxGitJobs);
-    for (std::size_t i{ 0 }; i < kMaxGitJobs; ++i) {
-      workers.emplace_back([&] {
-        tui::log_ctx_scope const scope{ log_ctx };
-        work();
-      });
-    }
-    for (auto &w : workers) { w.join(); }
+    parallel_workers(kMaxGitJobs, [this](unsigned) { work(); });
     if (error_) { std::rethrow_exception(error_); }
   }
 
@@ -292,8 +280,7 @@ class git_tree : unmovable {
         throw_git_error({ "fetch_git: no origin for ", job.url, ": " });
       }
       remote_ptr r{ raw, git_remote_free };
-      char const *const url{ git_remote_url(r.get()) };
-      libgit2_ca_certs_for(url ? url : "");  // insteadOf may have turned it into https
+      libgit2_before_connect(r.get());
       return r;
     } };
 
@@ -320,10 +307,11 @@ class git_tree : unmovable {
     fetch_retrying(
         [&] {
           remote_ptr advertised{ origin() };
+          git_proxy_options const proxy{ libgit2_proxy_options() };
           if (git_remote_connect(advertised.get(),
                                  GIT_DIRECTION_FETCH,
                                  &callbacks,
-                                 nullptr,
+                                 &proxy,
                                  nullptr)) {
             fail("connect to");
           }
@@ -374,6 +362,7 @@ class git_tree : unmovable {
       git_fetch_options o;
       git_fetch_options_init(&o, GIT_FETCH_OPTIONS_VERSION);
       o.callbacks = callbacks;
+      o.proxy_opts = libgit2_proxy_options();
       o.depth = plan.depth;
       o.download_tags = GIT_REMOTE_DOWNLOAD_TAGS_NONE;  // the plan's refspecs name any
       return o;
@@ -694,7 +683,7 @@ std::optional<std::pair<std::string, std::string>> git_submodule_name_clash(
     std::vector<std::string> const &names) {
   // Compared as Windows and macOS see a path: either separator, any case.
   std::vector<std::string> keys;
-  for (auto const &n : names) { keys.push_back(lowercase(glob_canonical_path(n))); }
+  for (auto const &n : names) { keys.push_back(util_lower_ascii(glob_canonical_path(n))); }
   for (std::size_t i{ 0 }; i < keys.size(); ++i) {
     for (std::size_t j{ 0 }; j < keys.size(); ++j) {
       if (i != j && (keys[i] == keys[j] ? i < j : keys[j].starts_with(keys[i] + "/"))) {
@@ -768,7 +757,7 @@ std::vector<git_fetch_plan> git_fetch_plans(std::string_view sha,
 
 std::string git_fetch_target(std::string_view ref,
                              std::vector<git_ref_entry> const &refs) {
-  if (git_ref_is_full_sha(ref)) { return lowercase(ref); }
+  if (git_ref_is_full_sha(ref)) { return util_lower_ascii(ref); }
   try {
     return git_resolve_ref(refs, ref);
   } catch (std::exception const &e) {
@@ -835,13 +824,18 @@ fetch_error_kind git_error_kind(int klass, std::string_view message) {
                         : 0 };
   if (message.starts_with("remote error:") || message.starts_with("invalid packet line") ||
       message.starts_with("server doesn't support") ||
+      message.starts_with("unsupported URL protocol") ||
       message.find("authentication required") != std::string_view::npos ||
       (status >= 400 && status < 500 && status != 429)) {
     return fetch_error_kind::PROTOCOL;
   }
-  if (message.find("timed out") != std::string_view::npos) {  // a bound we set ran out
-    return message.starts_with("failed to connect") ? fetch_error_kind::CONNECT
-                                                    : fetch_error_kind::TIMEOUT;
+  if (message.starts_with("failed to resolve address") ||
+      message.starts_with("failed to connect to")) {  // however it failed, timeouts too
+    return fetch_error_kind::CONNECT;
+  }
+  if (message.find("imed out") !=
+      std::string_view::npos) {  // a bound we set; ssh's "Timed"
+    return fetch_error_kind::TIMEOUT;
   }
   switch (klass) {
     case GIT_ERROR_NET:

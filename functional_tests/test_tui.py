@@ -156,8 +156,8 @@ class TestTUIRendering(EnvyTestCase):
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.build_function@v1", source = "{self.lua_path(self.specs_dir)}/build_function.lua" }},
-    {{ spec = "local.build_dependency@v1", source = "{self.lua_path(self.specs_dir)}/build_dependency.lua" }},
+    {{ spec = "local.build_function@v1", source = "{self.lua_path(self.specs_dir)}/build_function.lua", setup = {{ "main" }} }},
+    {{ spec = "local.build_dependency@v1", source = "{self.lua_path(self.specs_dir)}/build_dependency.lua", setup = {{ "main" }} }},
 }}
 """
         )
@@ -171,7 +171,7 @@ PACKAGES = {{
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua" }},
+    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua", setup = {{ "main" }} }},
 }}
 """
         )
@@ -190,7 +190,7 @@ PACKAGES = {{
         manifest = self.create_manifest(
             f"""
 PACKAGES = {{
-    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua" }},
+    {{ spec = "local.simple@v1", source = "{self.lua_path(self.specs_dir)}/simple.lua", setup = {{ "main" }} }},
 }}
 """
         )
@@ -364,3 +364,45 @@ class TestInteractiveHandoff(EnvyTestCase):
 
         self.assertEqual(0, returncode, seen)
         self.assertEqual(b"", painted, f"envy painted over a waiting child: {painted!r}")
+
+
+@unittest.skipIf(sys.platform == "win32", "no pty on Windows")
+class TestTallLiveRegion(EnvyTestCase):
+    """More working packages than the terminal has rows."""
+
+    envy_watchdog_timeout = 60
+
+    def test_the_region_never_outgrows_the_screen(self):
+        import fcntl
+        import re
+        import struct
+        import termios
+
+        count, rows = 40, 24
+        entries = ""
+        for i in range(count):
+            spec = self.write_spec(
+                f"p{i}.lua",
+                f'IDENTITY = "local.p{i}@v1"\nFETCH = function() end\n'
+                'BUILD = "sleep 1; echo x > x.txt"\n',
+            )
+            entries += f'{{ spec = "local.p{i}@v1", source = "{self.lua_path(spec)}" }},\n'
+        manifest = self.write_manifest(f"PACKAGES = {{\n{entries}}}\n")
+
+        proc, primary, secondary = test_config.pty_spawn(
+            [str(self.envy), "--cache-root", str(self.cache_root),
+             "install", "--manifest", str(manifest)],
+            cwd=str(self.project_root),
+            env={**os.environ, "TERM": "xterm-256color"},
+        )
+        fcntl.ioctl(primary, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
+        returncode, painted = test_config.pty_collect(proc, primary, secondary, 50)
+        self.assertEqual(0, returncode, painted)
+
+        # The terminal clamps a longer climb at its top row, so every repaint of a taller
+        # region scrolls the excess away for good.
+        climbs = [int(n) for n in re.findall(rb"\x1b\[(\d+)F", painted)]
+        self.assertLess(max(climbs), rows)
+        final = painted[painted.rindex(b"\x1b[?7l"):]
+        for i in range(count):  # the rows are a terminal's only record of each outcome
+            self.assertRegex(final, rb"\[local\.p%d@v1\] +installed" % i)

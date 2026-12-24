@@ -11,7 +11,7 @@
 - Project-local (`local.*`) specs stay in the repo tree and bypass the shared cache.
 - **A local tree reads the user-wide one; it never writes to it.** Borrowing an already-cached
   envy binary saves a redundant download (see "Envy Binaries"). Populating the user-wide tree —
-  entries, `latest`, shell hooks — never happens on a local project's behalf, which is the whole
+  entries, envy itself, shell hooks — never happens on a local project's behalf, which is the whole
   point of asking for a local tree. `envy cache --shared` is the one exception, and only because
   it is the command that stops the project being local.
 
@@ -27,17 +27,16 @@
 │       └── blake3-{source_hash}/ # Keyed on the source, not identity alone
 │           ├── envy-complete     # Written only once the spec loads (see below)
 │           ├── pkg/              # spec.lua, or an unpacked bundle
-│           ├── fetch/            # Durable fetch cache (persists across failures)
-│           │   └── envy-complete # Marker: all fetches verified
+│           ├── fetch/            # What a fetch committed; emptied each attempt
 │           └── work/             # Ephemeral workspace (wiped each attempt)
 ├── packages/                     # Package entries (one per identity/options/platform)
 │   └── {namespace}.{name}[~{label}]@{version}/  # label: slugged DISPLAY, never keyed
 │       └── {platform}-{arch}-blake3-{hash}/
 │           ├── envy-complete
-│           ├── envy-vendor-{sel} # Pristine vendor digest, one per VENDOR selector set
 │           ├── pkg/              # The payload; INSTALL writes here, readers read here
-│           ├── fetch/            # Durable fetch cache (persists for per-file caching)
-│           │   └── envy-complete # Marker: all fetches verified
+│           ├── fetch/            # Fetched files; a finished entry keeps them only whole
+│           ├── fetched-before/   # Earlier attempts' files; a retry takes those SHA256 vouches for
+│           ├── envy-fetch-imported # fetch/ came whole from an archive; one attempt uses it
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
@@ -45,10 +44,15 @@
 │   └── {hash16}{ext}             # Named by extension + content; written once, kept
 ├── shell/                        # PATH hooks, sourced from the user's profile
 │   └── hook.{bash,zsh,fish,ps1}  # User-wide only -- absent from a project-local tree
+├── activate/                     # What an open activated shell watches
+│   └── {hash16}                  # One per project root; a new token after each install
 └── locks/
     ├── {packages|spec|envy}.*.lock
+    ├── setup.{hash16}.lock       # One per package and SETUP pair, while the pair runs
     └── install.{hash16}.lock     # One per manifest path: one install of it at a time
 ```
+
+What is kept is what a later process could not work out: payloads, that one is whole, what an open shell must notice. Anything derivable is derived—the newest envy held, whether a vendored copy matches, whether a SETUP pair is satisfied—so no record can disagree with what it describes.
 
 ## Envy Binaries
 
@@ -67,40 +71,20 @@ A command deploys only into the cache it resolves for its own work: its project'
 2. **Acquire lock:** `$CACHE/locks/envy.$VERSION.lock` (exclusive, blocking)
 3. **Re-check:** Another process may have completed deployment while waiting
 4. **Deploy:** Copy self to cache, extract embedded types alongside
-5. **Release lock:** Continue with requested command
+5. **Release lock**, then continue with requested command
 6. **Shell hooks:** written only when the root is *not* a project-local tree
 
-This uses the same locking strategy as spec and package installation (see Locking & Workspace Lifecycle below). Multiple concurrent envy instances (parallel CI, multiple terminals) safely coordinate without corruption or duplicate work. Each version is self-contained; deleting `envy/1.2.3/` removes that version completely.
-
-## Vendor Digests
-
-A vendored package carries a **pristine digest** beside its payload:
-`envy-vendor-{sel}`, where `sel` is the leading 16 hex of BLAKE3 over the canonical VENDOR
-selector list. It holds the subtree digest of exactly what those selectors take out of
-`pkg/`. Keyed on the selector set, not the package, because a package entry's cache key
-covers its identity and options but not its spec's *contents* — editing a spec's `VENDOR`
-list in place would otherwise be served the old digest forever.
-
-Written by the install phase while the entry lock is still held, but only for packages the
-run actually vendors; the vendor phase backfills it for anyone who arrived by cache hit or
-depot import. It is the one file added to a completed entry after the fact, which is safe
-because `util_write_file` is temp+rename and the content is a pure function of bytes that
-never change.
-
-This is the *only* record vendoring keeps: the vendor phase hashes a destination whole and
-compares it against this digest. There is no project-side stamp — the destination's own
-contents answer the question, so a vendored tree committed to git is adopted as-is on a
-machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
+This uses the same locking strategy as spec and package installation (see Locking & Workspace Lifecycle below). Multiple concurrent envy instances (parallel CI, multiple terminals) safely coordinate without corruption or duplicate work. Each version is self-contained; deleting `envy/1.2.3/` removes that version completely: a launcher whose project pins none runs the highest version whose binary is there.
 
 ## Keys
-- **Spec/bundle**: `{identity}/blake3-{hash}` where `hash` is the leading 16 hex chars of BLAKE3 over the canonical source — URL + sha256, git URL + ref (+ submodule selection), a local archive's path (directories canonical, a symlinked file as named; project-relative inside the declaring project, however written; absolute outside it), or a local file's sha256 alone. Identity alone would not do: a complete entry is never revalidated, so repointing a spec at a new source must land on a new entry rather than serve the old bytes. Keys for paths inside the declaring project hold no checkout location, so clones and worktrees share those entries. A custom fetch function has no fingerprint; its entries key on the declaring file (project-relative inside the project), so editing the function body in place reuses the entry.
-- **Package**: `{identity}/{platform}-{arch}-blake3-{hash}` where `hash` is the leading 16 hex chars of BLAKE3 over the canonical key plus every dependency's hash, bundles aside (`docs/products.md`, Cache key); computed at `pkg_check`, before any download, so locks can be acquired early.
+- **Spec/bundle**: `{identity}/blake3-{hash}` where `hash` is the leading 16 hex chars of BLAKE3 over the canonical source — URL + sha256, git URL + ref (+ submodule selection), a local archive's path (directories canonical, a symlinked file as named; project-relative inside the declaring project, however written, plus its sha256; absolute outside it), or a local file's sha256 alone. Identity alone would not do: a complete entry is never revalidated, so repointing a spec at a new source must land on a new entry rather than serve the old bytes. Keys for paths inside the declaring project hold no checkout location, so clones and worktrees share those entries. A custom fetch keys on its declaring file (project-relative inside the project), its `source.dependencies` and the function: its source lines and what it captured, so an edit fetches again. One that names `envy.PROJECT_ROOT`, or captured a directory of the project's, reads what no key can see: it also keys on the checkout, and clones fetch their own.
+- **Package**: `{identity}/{platform}-{arch}-blake3-{hash}` where `hash` is the leading 16 hex chars of BLAKE3 over the canonical key, every dependency's hash, bundles aside, and the `DEFAULT_SHELL` its scripts run in (`docs/products.md`, Cache key); computed at `pkg_check`, before any download, so locks can be acquired early.
 - **Label**: a spec's `DISPLAY`, slugged — runs outside `[A-Za-z0-9._-]` become one `-`, edges trimmed, 32 bytes max — rides between name and `@`: `envy.github` cloning nanoprintf at tag `v0.5.4` lands in `packages/envy.github~nanoprintf-v0.5.4@r1/`. It tells one spec's instances apart for `ls`, `du`, and `rm`; it never enters the hash, lock, or depot key, and `~` cannot occur in an identity, so it strips cleanly. `~` because it is RFC 3986 unreserved: depot URLs carry it verbatim, where S3 would read a `+` as a space. It is still part of the path: editing a spec's `DISPLAY` moves its entries, refetching into a new directory and orphaning the old one. Exported archives carry it (`envy.github~nanoprintf-v0.5.4@r1-darwin-arm64-blake3-{hash}.tar.zst`) so `envy import` lands where install looks.
 
 ## Locking & Workspace Lifecycle
 
 ### General Lock Behavior
-- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation. `install.{hash16}.lock` is the exception: `install` and a COMMANDS pass wait on it, but one under an install of the same manifest (`ENVY_INSTALLING`) only tries it, since its holder is waiting on that caller.
+- Locks: POSIX `fcntl(F_SETLKW)` / Windows `LockFileEx`; blocking exclusive locks only during creation. `install.{hash16}.lock` is the exception: `install`, `vendor` and a COMMANDS pass wait on it, but one under an install of the same manifest (`ENVY_INSTALLING`) only tries it, since its holder is waiting on that caller.
 - Patterns:
   1. Lock-free read: check `envy-complete`; if present, return path immediately.
   2. Exclusive creation: grab lock, re-check marker (someone else may have finished), proceed if still missing.
@@ -108,37 +92,20 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 
 ### Cache-Managed Packages (Standard)
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.
-- Workspace separates `fetch/` (durable, persists across failures) and `work/` (ephemeral, wiped each attempt).
-- Per-file caching: `fetch/` persists across failed attempts. On subsequent runs, each file is verified by SHA256 before re-downloading. Only missing or corrupted files trigger new downloads. Files without SHA256 are always re-downloaded (no cache trust without verification).
-- Specs call `mark_fetch_complete()` once all fetches succeed; this drops `envy-complete` sentinel inside `fetch/`.
-- On success (INSTALL returns successfully):
-  - Envy auto-marks complete internally
-  - Lock destructor deletes `work/`, and `fetch/` unless the spec asked to preserve it
-  - Touches `entry/envy-complete`, then flushes the entry directory
-- Crash recovery: next locker deletes stale `pkg/`, recreates `work/`, preserves `fetch/` for per-file cache reuse.
+- Workspace separates `fetch/` and `fetched-before/` (persist across failures) and `work/` (ephemeral, wiped each attempt).
+- Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt moves the old `fetch/` into `fetched-before/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again. What does not come back waits there until the entry completes, so an attempt that is killed, or whose `FETCH` is a typo, costs no download. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
+- `envy-fetch-imported` means an archive supplied everything `FETCH` would, so `FETCH` is skipped. The attempt that uses it removes it: after a failed build the next imports or fetches again. It sits outside `fetch/`, which a verb may copy whole.
+- A finished non-`EXPORTABLE` entry keeps `fetch/` for `envy export`, as `FETCH` left it: files verbs added are dropped. If a verb moved or rewrote one, or `FETCH` left its work elsewhere—a git clone in `work/stage/`, files never committed out of `tmp_dir`—`fetch/` is dropped and export refuses.
+- On success (INSTALL returns successfully), `mark_install_complete()`:
+  - Deletes `work/`, and `fetch/` unless kept for a fetch-only export
+  - Creates `entry/envy-complete` whole (temp + rename), holding the newest date envy's extraction gave an entry (seconds since 1970; empty without one), then flushes the entry directory; failing to is the package's error
+- Crash recovery: next locker deletes everything in the entry but `fetch/`, `fetched-before/` and `envy-fetch-imported`—in a spec or bundle entry, everything.
 
-### SETUP Pair Entries (Ephemeral Cache)
-- Host-side work lives in `SETUP` pairs (`{ name = { CHECK, INSTALL, DEPENDS? } }`); user-managed specs (`USER_MANAGED = true`, resolved once during `phase_spec_fetch`) define only pairs, cache-managed packages may add opt-in pairs beside their payload
-- Each running pair acquires an ephemeral entry keyed `BLAKE3(format_key() + "|setup:" + name)`; lock calls `mark_user_managed()` to signal ephemeral workspace. Selected pairs run as parallel tasks, so one package may hold several ephemeral pair entries concurrently
-- Pair INSTALL modifies the host; workspace never persists to cache
-- On completion (lock destructor detects `user_managed_` flag):
-  - Entire `entry_dir` deleted (no `pkg/` rename)
-  - Cache entry fully purged—no persistent artifacts
-  - Lock file deleted
-- Subsequent runs use the pair's CHECK verb (not cache marker) to skip work
-- Crash recovery: next locker deletes entire stale entry, starts fresh
+### SETUP Pairs
+Host-side work lives in `SETUP` pairs (`{ name = { CHECK, INSTALL, DEPENDS? } }`): all a user-managed spec (`USER_MANAGED = true`) defines, optional beside a cache-managed payload. A pair has no cache entry, only a lock, `setup.{hash16}.lock` over `format_key() + "|setup:" + name`, so one envy at a time runs it; its CHECK alone says whether it still has to. Nothing is left behind, however it ends.
 
-### Lock Destructor Three-Way Branch
-The `scoped_entry_lock` destructor handles three distinct completion modes:
-1. **Success (completed_):** Cache-managed package finished installation
-   - Delete `work/`, and `fetch/` unless preserved
-   - Create the `envy-complete` marker and flush the entry directory
-2. **User-managed (user_managed_):** Ephemeral workspace no longer needed
-   - Delete entire `entry_dir` (all subdirectories)
-   - No `envy-complete` marker created
-3. **Failure (neither flag set):** Cache-managed package failed
-   - Conditional purge: if `pkg/` and `fetch/` both empty, delete entry
-   - Otherwise preserve `fetch/` for per-file cache reuse
+### Lock Destructor
+The `scoped_entry_lock` destructor never throws. After `mark_install_complete()` it has nothing to do. Otherwise the package failed: what was fetched stays for the next attempt to reuse, and an entry that fetched nothing is deleted.
 
 ## Integrity & Verification
 
@@ -150,7 +117,7 @@ The `scoped_entry_lock` destructor handles three distinct completion modes:
 
 **Packages:**
 - Specs declare expected hashes for downloads; verification happens before extraction and during per-file cache reuse.
-- Per-file caching: declarative fetch arrays with SHA256 verification enable cache reuse across partial failures. On each attempt, existing files in `fetch/` are verified by SHA256 before re-downloading. Cache hits skip download; cache misses (corruption, missing files) trigger re-download.
+- Per-file caching: declarative fetch arrays with SHA256 verification enable cache reuse across partial failures. On each attempt, declared files an earlier one left are verified by SHA256: a match is reused, a mismatch downloads again, an undeclared file never returns.
 - Trust chain: once spec passes integrity, its declared downloads inherit trust. Files without SHA256 cannot be cached (always re-downloaded).
 
 ## Operational Scenarios
@@ -173,26 +140,26 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 ### Package Install
 
-1. **First package install**: miss → lock → create `pkg/` + `fetch/` + `work/` → download into `fetch/` → verify SHA256 per file → `mark_fetch_complete()` on success → stage sources in `work/stage/` → write payload into `pkg/` → delete `fetch/` + `work/` → touch entry `envy-complete` → release.
+1. **First package install**: miss → lock → create `pkg/` + `fetch/` + `work/` → download into `fetch/` → verify SHA256 per file → stage sources in `work/stage/` → write payload into `pkg/` → delete `fetch/` + `work/` → touch entry `envy-complete` → release.
 
 2. **Concurrent package install**: waiter blocks on lock; when creator finishes, waiter rechecks `envy-complete` and returns final path without recaching.
 
-3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes stale `pkg/` and `work/`, preserves `fetch/` for per-file cache reuse, and restarts. Declarative fetch verifies each cached file by SHA256 before re-downloading.
+3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but what was fetched and restarts; `FETCH` reuses the files it declares whose SHA256 still matches.
 
 4. **Partial failure recovery**: partial download leaves some files in `fetch/`; next attempt verifies cached files by SHA256, reuses cache hits, only downloads missing/corrupted files.
 
 5. **Multi-project sharing**: identical `(identity, options, platform, hash)` reuses the same package directory; no duplication.
 
-6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. A `fetch/` the import replaces loses its `envy-complete` first, so one it half-cleared is refilled; a held `envy-complete` stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead.
+6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. An entry already marked `envy-fetch-imported` downloads nothing. A `fetch/` the import replaces loses that marker first, so one it half-cleared is refilled; a held marker stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead.
 
-7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—STAGE in place, a BUILD (handed `install_dir`), a string INSTALL. Otherwise the staged tree replaces it, or the entry stays incomplete.
+7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—a BUILD (handed `install_dir`) or INSTALL. Otherwise the staged tree replaces it, or, with nothing staged, the package fails.
 
 ### SETUP Pair Install
 
-1. **First run with CHECK=false**: pair CHECK returns false (not satisfied) → pair lock acquired, `mark_user_managed()` called → post-lock re-CHECK returns false → pair INSTALL runs against `project_root` and modifies the host (udev rules, brew install, etc.) → lock destructor detects `user_managed_` flag → entire `entry_dir` deleted → lock released.
+1. **CHECK says no**: take the pair's lock → CHECK again → INSTALL, which modifies the host (udev rules, brew install, …) → CHECK once more, warning if it still says no → release.
 
-2. **Second run with CHECK=true**: pair CHECK returns true (already satisfied) → no lock acquired → pair skipped.
+2. **CHECK says yes**: no lock, pair skipped.
 
-3. **Concurrent install**: Process A checks (false) → acquires pair lock, marks user-managed, re-checks (false) → runs INSTALL. Process B checks (false) → blocks on lock. Process A completes, destructor purges entry. Process B acquires lock, re-checks (NOW true, A finished) → releases lock immediately without running INSTALL.
+3. **Concurrent install**: B's CHECK says no while A runs INSTALL → B waits on the lock → its second CHECK says yes → B releases without running INSTALL.
 
 4. **Selection isolation**: pair selection is per-referrer (manifest or dependency entries) and never hashed—projects sharing the user-wide cache reuse one payload entry while each run evaluates only its explicitly selected pairs (no selection = no pairs, any package type).

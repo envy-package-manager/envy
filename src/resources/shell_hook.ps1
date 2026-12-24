@@ -2,10 +2,11 @@
 $global:_ENVY_HOOK_STAMP = "@@ENVY_HOOK_WRITER@@:@@ENVY_RESOURCE_HASH@@"
 
 # Re-evaluated every prompt (cheap), so flipping the console encoding needs no re-source.
+# Characters by number: Windows PowerShell 5.1 has no `u{} and reads this file as ANSI.
 function _envy_detect_utf8 {
     $global:_ENVY_UTF8 = (($env:LC_ALL + $env:LC_CTYPE + $env:LANG) -match '[Uu][Tt][Ff]-?8') -or
         $(try { [Console]::OutputEncoding.WebName -eq 'utf-8' } catch { $false })
-    $global:_ENVY_DASH = if ($global:_ENVY_UTF8) { "`u{2014}" } else { "--" }
+    $global:_ENVY_DASH = if ($global:_ENVY_UTF8) { [string][char]0x2014 } else { "--" }
 }
 _envy_detect_utf8
 
@@ -47,7 +48,9 @@ function _envy_find_manifest {
             if ((_envy_header_directive $manifest "root") -cne "false") { break }  # as envy
         }
         if (Test-Path -LiteralPath (Join-Path $d ".git") -PathType Container) { break }
-        $d = Split-Path $d -Parent
+        $parent = Split-Path $d -Parent
+        if ($parent -eq $d) { break }  # off Windows, '/' is its own parent
+        $d = $parent
     }
     return $found
 }
@@ -75,8 +78,8 @@ function _envy_predates_activate($manifestDir) {
 }
 
 function _envy_activate($manifestDir, $binDir) {
-    $launcher = Join-Path $binDir $(if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'envy.bat' } else { 'envy' })
-    if (-not (Test-Path $launcher -PathType Leaf) -or (_envy_predates_activate $manifestDir)) { return $false }
+    $launcher = Join-Path $binDir $(if ($env:OS -eq 'Windows_NT' -or $IsWindows) { 'envy.bat' } else { 'envy' })
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -or (_envy_predates_activate $manifestDir)) { return $false }
     $out = _envy_native_utf8 $launcher activate powershell
     if ($LASTEXITCODE -ne 0 -or -not $out) { return $false }
     ($out -join "`n") | Invoke-Expression
@@ -87,8 +90,8 @@ function _envy_activate($manifestDir, $binDir) {
 function _envy_deactivate {
     $exe = $env:ENVY_ACTIVATE_EXE
     $out = $null
-    if ($exe -and (Test-Path $exe -PathType Leaf)) { $out = _envy_native_utf8 $exe deactivate powershell }
-    if ($exe -and $LASTEXITCODE -eq 0 -and $null -ne $out) {
+    if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) { $out = _envy_native_utf8 $exe deactivate powershell }
+    if ($null -ne $out -and $LASTEXITCODE -eq 0) {
         ($out -join "`n") | Invoke-Expression
     } else {
         [Console]::Error.WriteLine("envy: cannot restore the environment ($exe is gone); restart your shell")
@@ -132,7 +135,7 @@ function _envy_hook {
     # `envy install` bumps the project's generation file; the next prompt re-activates.
     $refresh = $false
     if ($env:ENVY_ACTIVATE_KEY -and $env:ENVY_ACTIVATE_GENFILE -and
-        (Test-Path $env:ENVY_ACTIVATE_GENFILE -PathType Leaf)) {
+        (Test-Path -LiteralPath $env:ENVY_ACTIVATE_GENFILE -PathType Leaf)) {
         $gen = (Get-Content -LiteralPath $env:ENVY_ACTIVATE_GENFILE -TotalCount 1 -ErrorAction SilentlyContinue)
         if (-not $gen) { $gen = "0" }
         $refresh = ($gen -ne $env:ENVY_ACTIVATE_GEN)
@@ -148,7 +151,9 @@ function _envy_hook {
         $binVal = _envy_parse_bin $manifestDir
         if ($binVal) {
             $candidate = Join-Path $manifestDir $binVal
-            if (Test-Path $candidate -PathType Container) { $binDir = (Resolve-Path $candidate).Path }
+            if (Test-Path -LiteralPath $candidate -PathType Container) {
+                $binDir = (Resolve-Path -LiteralPath $candidate).Path
+            }
         }
     }
 
@@ -185,10 +190,14 @@ $global:_ENVY_UTF8_HINTED = $false
 if (-not (Test-Path Function:\global:_envy_original_prompt)) {
     Copy-Item Function:\prompt Function:\global:_envy_original_prompt
     function global:prompt {
+        $ok = $?  # the user's command's, and its exit code: for their prompt
+        $code = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction Ignore
         _envy_hook
         if ($global:_ENVY_PROMPT_ACTIVE -and $global:_ENVY_UTF8 -and $env:ENVY_SHELL_NO_ICON -ne "1") {
-            Write-Host "`u{1F99D} " -NoNewline
+            Write-Host ([char]::ConvertFromUtf32(0x1F99D) + ' ') -NoNewline
         }
+        $global:LASTEXITCODE = $code
+        if (-not $ok) { Write-Error '' -ErrorAction Ignore }  # sets $? false
         _envy_original_prompt
     }
 }

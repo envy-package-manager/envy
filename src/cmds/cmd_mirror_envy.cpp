@@ -3,6 +3,7 @@
 #include "aws_util.h"
 #include "envy_release.h"
 #include "fetch.h"
+#include "parallel.h"
 #include "platform.h"
 #include "sha256.h"
 #include "tui.h"
@@ -13,13 +14,13 @@
 #include "cli_parse.h"
 
 #include <algorithm>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace envy {
@@ -27,6 +28,8 @@ namespace envy {
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr unsigned kMaxUploads{ 16 };
 
 // A destination is a local directory or an s3:// URI. Everything else -- git, ssh, http --
 // is rejected here rather than surfacing later as a confusing fetch error.
@@ -53,6 +56,13 @@ std::vector<std::string> progress_labels(std::vector<std::string> const &relpath
     labels.push_back(fs::path{ rel }.filename().string());
   }
   return labels;
+}
+
+void make_dirs(fs::path const &dir) {
+  std::error_code ec;
+  if (fs::create_directories(dir, ec); ec) {
+    throw_runtime_error({ "mirror-envy: failed to create ", dir, ": ", ec.message() });
+  }
 }
 
 }  // namespace
@@ -150,27 +160,21 @@ void cmd_mirror_envy::execute() {
   // otherwise surfaces only at upload time, as one opaque S3 protocol error per key.
   if (plan.dest_is_s3) { aws_credentials_require("mirror-envy"); }
 
-  // For an S3 destination the archives still have to land on disk first, because the AWS
-  // upload API takes a file. That scratch tree must be uniquely created rather than named
-  // predictably -- otherwise another user in a shared temp dir could pre-create the path
-  // and see, or substitute, what gets uploaded -- and it must not outlive the run: six
-  // release archives per invocation adds up. Use a local destination instead to keep the
-  // staged bytes.
-  std::optional<scoped_path_cleanup> scratch;
-  if (plan.dest_is_s3) {
-    scratch.emplace(platform::create_unique_temp_dir("envy-mirror"));
-  }
-  auto const &staging{ scratch ? scratch->path() : plan.local_dir };
-
-  std::error_code ec;
-  fs::create_directories(staging / ("v" + cfg_.version), ec);
-  if (ec) {
-    throw_runtime_error({ "mirror-envy: failed to create ", staging, ": ", ec.message() });
-  }
-  if (plan.dest_is_s3) {
-    // Debug, not info: the tree is transient scratch that is removed before we return.
-    tui::debug("staging in %s", staging.string().c_str());
-  }
+  // Downloaded and attested here, so nothing unattested is ever published. Beside a local
+  // mirror's own files, where publishing is a rename on one volume.
+  if (!plan.dest_is_s3) { make_dirs(plan.local_dir); }
+  scoped_path_cleanup const scratch{ [&] {
+    return plan.dest_is_s3 ? platform::create_unique_temp_dir("envy-mirror")
+                           : platform::create_unique_dir(plan.local_dir, ".envy-mirror");
+  } };
+  auto const &staging{ scratch.path() };
+  std::string const version_dir{ "v" + cfg_.version };
+  std::deque<scoped_path_cleanup> staged;  // each on its own, for a signal's sake
+  staged.emplace_back(staging / version_dir);
+  for (auto const &item : plan.items) { staged.emplace_back(staging / item.relpath); }
+  staged.emplace_back(staging / kMirrorLatestFile);
+  make_dirs(staging / version_dir);
+  tui::debug("staging in %s", staging.string().c_str());
 
   auto const item_relpaths{ [&] {
     std::vector<std::string> v;
@@ -249,52 +253,40 @@ void cmd_mirror_envy::execute() {
 
   // Mirror-root "latest" so a bootstrap script can resolve the newest version from the
   // mirror rather than probing github.com. Format matches the cache's own latest file:
-  // the bare version, no trailing newline.
-  util_write_file(staging / kMirrorLatestFile, cfg_.version);
-
+  // the bare version, no trailing newline. Published last: what it names must be there.
   if (!plan.dest_is_s3) {
+    make_dirs(plan.local_dir / version_dir);
+    for (auto const &rel : item_relpaths) {
+      platform::atomic_rename(staging / rel, plan.local_dir / rel);
+    }
+    util_write_file(plan.local_dir / kMirrorLatestFile, cfg_.version);
     tui::info("staged envy %s (%zu objects) in %s",
               cfg_.version.c_str(),
               plan.items.size(),
-              staging.string().c_str());
+              plan.local_dir.string().c_str());
     tui::info("attest against it with:");
     tui::info("  -- @envy sha256sums \"%s\"", sums_hex.c_str());
     return;
   }
 
-  // Thread per object, matching fetch()'s shape. Errors are collected so one bad key does
-  // not hide the others.
-  auto const relpaths{ [&] {
-    std::vector<std::string> v{ item_relpaths };
-    v.emplace_back(kMirrorLatestFile);
-    return v;
-  }() };
-
   auto const upload_section{ tui::section_create() };
   tui_actions::fetch_all_progress_tracker upload_tracker{ upload_section,
                                                           "mirror-envy",
-                                                          progress_labels(relpaths),
+                                                          progress_labels(item_relpaths),
                                                           "upload" };
 
-  std::vector<std::string> errors(relpaths.size());
-  {
-    std::vector<std::thread> workers;
-    workers.reserve(relpaths.size());
-    for (size_t i{ 0 }; i < relpaths.size(); ++i) {
-      workers.emplace_back([&, i] {
-        auto const uri{ mirror_envy_s3_uri(plan, relpaths[i]) };
-        try {
-          aws_s3_upload(s3_upload_request{ .source = staging / relpaths[i],
-                                           .uri = uri,
-                                           .progress = upload_tracker.make_callback(i) });
-          tui::debug("uploaded %s", uri.c_str());
-        } catch (std::exception const &e) {
-          errors[i] = uri + ": " + e.what();
-        } catch (...) { errors[i] = uri + ": unknown error during upload"; }
-      });
+  std::vector<std::string> errors(item_relpaths.size());  // so one bad key hides no other
+  parallel_for(item_relpaths.size(), kMaxUploads, [&](size_t i) {
+    auto const uri{ mirror_envy_s3_uri(plan, item_relpaths[i]) };
+    try {
+      aws_s3_upload(s3_upload_request{ .source = staging / item_relpaths[i],
+                                       .uri = uri,
+                                       .progress = upload_tracker.make_callback(i) });
+      tui::debug("uploaded %s", uri.c_str());
+    } catch (std::exception const &e) { errors[i] = uri + ": " + e.what(); } catch (...) {
+      errors[i] = uri + ": unknown error during upload";
     }
-    for (auto &t : workers) { t.join(); }
-  }
+  });
 
   // Same bargain as a download row: a finished upload commits its full bar, a failed one
   // yields the row to the error text below.
@@ -312,14 +304,21 @@ void cmd_mirror_envy::execute() {
     ++upload_failures;
   }
   if (upload_failures > 0) {
-    throw_runtime_error(
-        { "mirror-envy: ", upload_failures, " of ", relpaths.size(), " uploads failed" });
+    throw_runtime_error({ "mirror-envy: ",
+                          upload_failures,
+                          " of ",
+                          item_relpaths.size(),
+                          " uploads failed" });
   }
+
+  util_write_file(staging / kMirrorLatestFile, cfg_.version);
+  aws_s3_upload(s3_upload_request{ .source = staging / kMirrorLatestFile,
+                                   .uri = mirror_envy_s3_uri(plan, kMirrorLatestFile) });
 
   auto const root{ mirror_envy_s3_root(plan) };
   tui::info("mirrored envy %s (%zu objects) to %s",
             cfg_.version.c_str(),
-            relpaths.size(),
+            item_relpaths.size() + 1,  // and `latest`
             root.c_str());
   tui::info("point envy.lua at it with:");
   tui::info("  -- @envy version \"%s\"", cfg_.version.c_str());

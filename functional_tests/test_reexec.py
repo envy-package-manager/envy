@@ -250,6 +250,8 @@ class TestReexecDecision(_ReexecTestBase):
 class TestReexecDownload(_ReexecTestBase):
     """Tests for the download + re-exec chain."""
 
+    envy_watchdog_timeout = 30  # macOS vets each new program it starts, one at a time
+
     def test_version_mismatch_downloads_and_reexecs(self) -> None:
         """Full chain: mismatch → download → extract → re-exec → child succeeds.
 
@@ -599,6 +601,29 @@ class TestReexecProductRun(_ReexecTestBase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("REEXEC-MARKER", result.stderr)
         self.assertEqual("TOOL-STDOUT", result.stdout.strip())
+
+
+    def test_a_printed_value_keeps_stdout_across_the_reexec(self) -> None:
+        """product, package and export hold stdout at stderr too, until the pinned envy."""
+        self._publish_stand_in()
+        (self._project / "tool.lua").write_text(
+            'IDENTITY = "local.tool@r1"\nEXPORTABLE = true\n'
+            'PRODUCTS = { tool = "payload" }\nFETCH = function() end\n'
+            "INSTALL = function(install_dir)\n"
+            '  io.open(install_dir .. "/payload", "w"):close() end\n'
+        )
+        manifest = self._project / "envy.lua"
+        manifest.write_text(manifest.read_text().replace(
+            "PACKAGES = {}",
+            'PACKAGES = { { spec = "local.tool@r1", source = "tool.lua" } }'))
+        env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
+        for args in (["product", "tool"], ["package", "local.tool"],
+                     ["export", "-o", str(self._temp_dir / "out")]):
+            with self.subTest(args=args):
+                result = self._run_envy(args, cwd=self._project, env=env)
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertEqual(1, len(result.stdout.splitlines()), result.stdout)
+                self.assertIn("local.tool@r1", result.stdout)
 
 
 class TestReexecErrors(_ReexecTestBase):
@@ -1027,14 +1052,14 @@ class TestReexecAcrossCommands(_ReexecTestBase):
     def test_reexec_with_package(self) -> None:
         """Package command reaches package logic after re-exec.
 
-        The error 'no package matching' proves re-exec succeeded and
+        The error 'not found in manifest' proves re-exec succeeded and
         the child reached package resolution (past the reexec check).
         """
         self._setup_reexec_project("1.2.3")
         env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9")
         result = self._run_envy(["package", "nonexistent"], cwd=self._project, env=env)
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("no package matching", result.stderr)
+        self.assertIn("not found in manifest", result.stderr)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX exit code tests")
     def test_reexec_preserves_exit_code(self) -> None:

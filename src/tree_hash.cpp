@@ -2,7 +2,9 @@
 
 #include "file_read.h"
 #include "glob.h"
+#include "parallel.h"
 #include "platform.h"
+#include "tui.h"
 #include "util.h"
 
 #include <algorithm>
@@ -15,7 +17,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -102,12 +103,7 @@ class walker : unmovable {
       stats_->bytes_per_worker.assign(n, 0);
     }
 
-    std::vector<std::thread> workers;
-    workers.reserve(n);
-    for (unsigned i{ 0 }; i < n; ++i) {
-      workers.emplace_back([this, i] { run(i); });
-    }
-    for (auto &w : workers) { w.join(); }
+    parallel_workers(n, [this](unsigned i) { run(i); });
 
     if (error_) { std::rethrow_exception(error_); }
     add_missing_ancestors();
@@ -382,6 +378,100 @@ tree_hash_result tree_hash(std::filesystem::path const &root,
   return result;
 }
 
+std::uint64_t tree_copy(std::filesystem::path const &src,
+                        std::filesystem::path const &dst,
+                        std::vector<tree_entry> const &entries,
+                        std::string_view who,
+                        unsigned threads,
+                        function_ref<void(std::uint64_t)> on_file) {
+  namespace fs = std::filesystem;
+
+  auto const check{ [&](fs::path const &to, std::error_code const &ec) {
+    if (ec) { throw_runtime_error({ who, ": cannot write ", to, ": ", ec.message() }); }
+  } };
+  std::error_code ec;
+
+  // Directories in listing order, a parent before its children; then the rest at once.
+  std::vector<std::pair<fs::path, fs::path>> made;  // source, copy
+  auto const make{ [&](fs::path const &from, fs::path const &to) {
+    if (fs::create_directory(to, ec)) { made.emplace_back(from, to); }
+    check(to, ec);
+  } };
+  auto const clear{ [](fs::path const &to, std::error_code &ec) {  // but a directory
+    if (auto const there{ fs::symlink_status(to, ec) };
+        fs::exists(there) && !fs::is_directory(there)) {
+      fs::remove(to, ec);
+    }
+  } };
+  std::vector<tree_entry const *> work;
+  std::vector<fs::path> links;
+  work.reserve(entries.size());
+  if (dst.has_parent_path()) { fs::create_directories(dst.parent_path(), ec); }
+  make(src, dst);
+  for (auto const &e : entries) {
+    if (e.kind == tree_entry_kind::DIRECTORY) {
+      fs::path const to{ dst / fs::path{ e.relpath } };
+      clear(to, ec);
+      make(src / fs::path{ e.relpath }, to);
+      continue;
+    }
+    work.push_back(&e);
+    if (e.kind != tree_entry_kind::SYMLINK) { continue; }
+    if (links.empty()) {
+      if (auto const why{ platform::symlinks_refused(dst) };
+          why != platform::symlink_refusal::NONE) {
+        platform::throw_symlink_unavailable(tui::log_ctx(),
+                                            e.relpath + " -> " + e.symlink_target,
+                                            why,
+                                            dst);
+      }
+    }
+    links.push_back(dst / fs::path{ e.relpath });
+  }
+
+  auto const copy{ [&](tree_entry const &e) {
+    fs::path const from{ src / fs::path{ e.relpath } };
+    fs::path const to{ dst / fs::path{ e.relpath } };
+    std::error_code ec;
+    if (e.kind == tree_entry_kind::SYMLINK) {
+      clear(to, ec);
+      fs::create_symlink(e.symlink_target, to, ec);
+      return check(to, ec);
+    }
+    // Sharing blocks beats copying a large file by two orders of magnitude. False means
+    // something is in the way, or the volume or pair of them cannot.
+    if (!platform::clone_file(from, to)) {
+      clear(to, ec);
+      fs::copy_file(from, to, ec);
+      check(to, ec);
+    }
+    fs::last_write_time(to, fs::file_time_type::clock::now(), ec);  // some copies keep it
+    check(to, ec);
+  } };
+
+  // A syscall or two each, so workers take slices: an atomic per file costs more.
+  constexpr std::size_t kSlice{ 32 };
+  std::atomic<std::uint64_t> done{ 0 };
+  thread_budget const budget{ threads };
+  parallel_for((work.size() + kSlice - 1) / kSlice, budget.threads(), [&](std::size_t s) {
+    for (std::size_t i{ s * kSlice }, last{ std::min(i + kSlice, work.size()) }; i < last;
+         ++i) {
+      copy(*work[i]);
+      if (work[i]->kind == tree_entry_kind::FILE) { done.fetch_add(1); }
+    }
+    if (on_file) { on_file(done.load()); }  // per slice, or rendering would dominate
+  });
+  platform::retype_symlinks(links);  // only now: a link may have landed before its target
+
+  // Last, children first: a read-only directory could not have been filled.
+  for (auto it{ made.rbegin() }; it != made.rend(); ++it) {
+    auto const mode{ fs::status(it->first, ec).permissions() };
+    fs::permissions(it->second, mode & fs::status(it->second, ec).permissions(), ec);
+    check(it->second, ec);
+  }
+  return done.load();
+}
+
 bool tree_remove_listed(std::filesystem::path const &root,
                         std::vector<tree_entry> const &entries,
                         unsigned threads) {
@@ -393,29 +483,15 @@ bool tree_remove_listed(std::filesystem::path const &root,
     if (e.kind != tree_entry_kind::DIRECTORY) { files.push_back(&e); }
   }
 
+  constexpr std::size_t kSlice{ 64 };
   std::atomic_bool ok{ true };
-  std::atomic<std::size_t> next{ 0 };
-  auto const worker{ [&] {
-    constexpr std::size_t kSlice{ 64 };
-    for (std::size_t first{ next.fetch_add(kSlice) }; first < files.size() && ok.load();
-         first = next.fetch_add(kSlice)) {
-      for (std::size_t i{ first }, last{ std::min(first + kSlice, files.size()) };
-           i < last;
-           ++i) {
-        if (!platform::remove_file(root / fs::path{ files[i]->relpath })) {
-          ok.store(false);
-          return;
-        }
-      }
+  parallel_for((files.size() + kSlice - 1) / kSlice, threads, [&](std::size_t slice) {
+    for (std::size_t i{ slice * kSlice }, last{ std::min(i + kSlice, files.size()) };
+         i < last && ok.load();
+         ++i) {
+      if (!platform::remove_file(root / fs::path{ files[i]->relpath })) { ok = false; }
     }
-  } };
-
-  unsigned const n{ std::max(1u, std::min<unsigned>(threads, 1 + files.size() / 64)) };
-  std::vector<std::thread> pool;
-  pool.reserve(n - 1);
-  for (unsigned i{ 1 }; i < n; ++i) { pool.emplace_back(worker); }
-  worker();
-  for (auto &t : pool) { t.join(); }
+  });
   if (!ok.load()) { return false; }
 
   // The listing is sorted, so reverse order puts every child before its parent: one

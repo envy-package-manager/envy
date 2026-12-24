@@ -139,7 +139,11 @@ TEST_CASE("bootstrap_head_is_envy_managed: a comment in the first three lines cl
   for (char const *head : { "#!/bin/sh\n#\n#\n# envy-managed\n",  // the fourth line
                             "local marker = 'envy-managed'\n",    // no comment
                             "echo envy-managed\n",
-                            "remark envy-managed\n" }) {
+                            "remark envy-managed\n",
+                            // A mention: the marker opens the comment, or is no claim.
+                            "#!/bin/sh\n# NOT envy-managed: hand-written\n",
+                            "rem the rest here is envy-managed\r\n",
+                            "# not-envy-managed\n" }) {
     CAPTURE(head);
     CHECK_FALSE(envy::bootstrap_head_is_envy_managed(head));
   }

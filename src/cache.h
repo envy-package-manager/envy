@@ -4,6 +4,7 @@
 #include "util.h"
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -147,16 +148,22 @@ class cache : unmovable {
                       std::chrono::steady_clock::time_point lock_acquired_at);
     ~scoped_entry_lock();
 
+    // A finished entry's last use: drops work/ and fetch/, then creates envy-complete.
+    // Throws if it cannot, and the destructor treats the entry as failed.
     void mark_install_complete();
-    void mark_user_managed();
-    void mark_fetch_complete();
-    void mark_preserve_fetch();
-    bool is_install_complete() const;
-    bool is_fetch_complete() const;
+    void mark_fetch_imported();  // fetch/ now holds everything FETCH would supply
+    bool is_fetch_imported() const;
+    bool use_fetch_import();     // is_fetch_imported, once: a failed build fetches again
+    void mark_fetched();         // FETCH is done, and fetch/ holds what it holds
+    void mark_preserve_fetch();  // before completing: keep that, if it is all still there
+
+    // The newest date upstream gave what was unpacked here; kept with the finished entry.
+    std::optional<std::int64_t> &source_date();
 
     path install_dir() const;
     path stage_dir() const;
     path fetch_dir() const;
+    path prior_fetch_dir() const;  // earlier attempts' files, until the entry completes
     path work_dir() const;
     path tmp_dir() const;
 
@@ -179,6 +186,7 @@ class cache : unmovable {
   // A read-only cache answers hits and throws cache_read_only_miss for anything else, so
   // a caller on the prompt path (activation) never fetches and never blocks on a lock.
   void set_read_only(bool read_only);
+  bool read_only() const;
 
   // Whether --cache-root/ENVY_CACHE_ROOT chose the root, which a launcher can't infer.
   void set_root_overridden(bool overridden);
@@ -237,10 +245,17 @@ class cache : unmovable {
                                    bool wait,
                                    platform::file_lock::contended_cb_t on_contended = {});
 
+  // Held while a SETUP pair runs; `key` names the package and the pair.
+  platform::file_lock lock_setup(std::string_view key,
+                                 platform::file_lock::contended_cb_t on_contended = {});
+
   // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.
   std::optional<std::filesystem::path> envy_installed(std::string_view version) const;
 
   static bool is_entry_complete(std::filesystem::path const &entry_dir);
+
+  // The finished entry's scoped_entry_lock::source_date().
+  static std::optional<std::int64_t> entry_source_date(path const &entry_dir);
 
   // DISPLAY text slugged to a path-safe label: runs outside [A-Za-z0-9._-] become one '-',
   // edge '-'/'.' trimmed, 32 bytes max. Idempotent, so an archive's label round-trips.

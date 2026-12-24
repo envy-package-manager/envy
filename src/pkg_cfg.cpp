@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <ranges>
 #include <span>
@@ -23,18 +24,6 @@ namespace {
 pkg_cfg_pool g_default_pkg_cfg_pool;
 
 std::atomic<std::uint64_t> g_custom_fetch_decl_seq{ 0 };
-
-bool contains_function(sol::object const &val) {
-  if (val.is<sol::function>()) { return true; }
-  if (val.is<sol::table>()) {
-    sol::table tbl{ val.as<sol::table>() };
-    for (auto const &[key, nested_val] : tbl) {
-      sol::object nested_obj(nested_val);
-      if (contains_function(nested_obj)) { return true; }
-    }
-  }
-  return false;
-}
 
 // Every key one entry shape's parser reads, sorted so the error message is stable.
 // A key absent here is silently inert today, which is the whole reason to reject it.
@@ -53,7 +42,8 @@ constexpr std::string_view kWeakFallbackKeys[]{ "needed_by", "options",   "produ
                                                 "spec",      "submodules" };
 
 // What one entry shape may say. `fetch_function_runs` is false where nothing could find
-// the closure again: no parent Lua state (manifest), or no `source` to look on (weak).
+// the closure again: no parent Lua state (manifest), one not loaded until this entry is
+// built (source.dependencies), or no `source` to look on (weak).
 struct entry_rules {
   std::span<std::string_view const> keys;
   char const *context;
@@ -70,7 +60,7 @@ constexpr entry_rules rules_for(pkg_entry_shape shape) {
     case pkg_entry_shape::DEPENDENCY:
       return { kDependencyKeys, "Dependency", true, true, true };
     case pkg_entry_shape::FETCH_DEPENDENCY:
-      return { kFetchDependencyKeys, "source.dependencies entry", true, true, false };
+      return { kFetchDependencyKeys, "source.dependencies entry", true, false, false };
     case pkg_entry_shape::WEAK_FALLBACK:
       return { kWeakFallbackKeys, "weak fallback", false, false, true };
     case pkg_entry_shape::COUNT: break;
@@ -88,22 +78,8 @@ pkg_cfg::source_t parse_source_table(sol::table const &source_table,
                                      pkg_decl_origin const &origin,
                                      std::vector<pkg_cfg *> &out_dependencies) {
   // Check for dependencies field (need to parse as array)
-  bool has_dependencies{ false };
-  sol::object deps_obj{ source_table["dependencies"] };
-  if (deps_obj.valid()) {
-    if (deps_obj.is<sol::table>()) {
-      sol::table deps_table{ deps_obj.as<sol::table>() };
-      has_dependencies = true;
-      for (size_t i{ 1 }, n{ deps_table.size() }; i <= n; ++i) {
-        out_dependencies.push_back(pkg_cfg::parse_fetch_dependency(deps_table[i], origin));
-      }
-      pkg_cfg_reject_option_variants(
-          out_dependencies,
-          "source.dependencies in " + origin.declaring_file.string());
-    } else {
-      throw_runtime_error({ "source.dependencies must be array (table)" });
-    }
-  }
+  bool const has_dependencies{ has_value(source_table, "dependencies") };
+  out_dependencies = pkg_cfg::parse_fetch_dependencies(source_table, origin);
 
   bool const has_fetch{ [&] {  // Check for fetch function
     sol::object fetch_obj{ source_table["fetch"] };
@@ -124,7 +100,10 @@ pkg_cfg::source_t parse_source_table(sol::table const &source_table,
           "a URL or path is written as a plain string" });
   }
 
-  return pkg_cfg::fetch_function{};  // Custom source fetch - no URL-based source
+  return pkg_cfg::fetch_function{
+    // Custom source fetch - no URL-based source
+    .fingerprint = sol_util_fingerprint(source_table["fetch"], origin.project_root())
+  };
 }
 
 // Parse source string (URI-based sources)
@@ -136,7 +115,7 @@ pkg_cfg::source_t parse_source_string(std::string const &source_uri,
     return std::move(*git);
   }
 
-  auto const sha256{ sol_util_get_optional<std::string>(table, "sha256", "Spec source") };
+  auto const sha256{ sol_util_get_sha256(table, "Spec source") };
 
   // If SHA256 is provided, always treat as remote_source (needs verification)
   // Otherwise, local files use local_source, remote URIs use remote_source
@@ -147,9 +126,9 @@ pkg_cfg::source_t parse_source_string(std::string const &source_uri,
       if (info.scheme == uri_scheme::LOCAL_FILE_RELATIVE) {
         std::filesystem::path p{ info.canonical };
         p = anchor.parent_path() / p;
-        return "file://" + p.lexically_normal().string();
+        return uri_from_path(p.lexically_normal().string());
       } else if (info.scheme == uri_scheme::LOCAL_FILE_ABSOLUTE) {
-        return "file://" + info.canonical;
+        return uri_from_path(info.canonical);
       } else {
         return info.canonical;
       }
@@ -187,9 +166,14 @@ std::string quote_lua_string(std::string_view s) {
   return out;
 }
 
+// Ends a table that holds itself, below the ~197 levels Lua's own parser reads back.
+constexpr int kMaxOptionDepth{ 100 };
+
 // One option value, canonically. `path` names where it sits ("options.flags[2]") so a
 // rejection points at the offending key rather than at the whole table.
-std::string serialize_option_value(sol::object const &val, std::string const &path) {
+std::string serialize_option_value(sol::object const &val,
+                                   std::string const &path,
+                                   int depth = 0) {
   sol::type const type{ val.get_type() };
 
   if (type == sol::type::lua_nil) { return "nil"; }
@@ -205,11 +189,13 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
     if (is_int) {
       return std::to_string(val.as<lua_Integer>());
     } else {  // Float value - serialize with full precision
+      auto const number{ val.as<lua_Number>() };
+      if (!std::isfinite(number)) {  // "inf" and "nan" read back as undefined globals: nil
+        throw_runtime_error({ "option '", path, "' must be a finite number" });
+      }
       char buf[32];
-      auto [ptr, ec] = std::to_chars(buf,
-                                     buf + sizeof(buf),
-                                     val.as<lua_Number>(),
-                                     std::chars_format::general);
+      auto [ptr, ec] =
+          std::to_chars(buf, buf + sizeof(buf), number, std::chars_format::general);
       if (ec != std::errc{}) {
         throw_runtime_error({ "Failed to serialize double value" });
       }
@@ -220,6 +206,10 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
   if (val.is<std::string>()) { return quote_lua_string(val.as<std::string>()); }
 
   if (val.is<sol::table>()) {
+    if (depth == kMaxOptionDepth) {
+      throw_runtime_error(
+          { "option '", path, "' nests too deep; does a table in it hold itself?" });
+    }
     sol::table table{ val.as<sol::table>() };
     if (table.empty()) { return "{}"; }
 
@@ -247,7 +237,8 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
       for (size_t i{ 0 }; i < entries.size(); ++i) {
         if (i) { out += ','; }
         out += serialize_option_value(entries[i].second,
-                                      path + "[" + std::to_string(i + 1) + "]");
+                                      path + "[" + std::to_string(i + 1) + "]",
+                                      depth + 1);
       }
       return out + "}";
     }
@@ -266,7 +257,9 @@ std::string serialize_option_value(sol::object const &val, std::string const &pa
                               " key" });
       }
       std::string name{ key.as<std::string>() };
-      std::string serialized{ serialize_option_value(value, path + "." + name) };
+      std::string serialized{
+        serialize_option_value(value, path + "." + name, depth + 1)
+      };
       sorted.emplace_back(std::move(name), std::move(serialized));
     }
     util_sort(sorted);
@@ -358,7 +351,6 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
   }
   sol_util_reject_unknown_keys(table, rules.keys, rules.context);
 
-  std::string serialized_options{ "{}" };
   std::optional<pkg_phase> needed_by;
   std::vector<pkg_cfg *> source_dependencies;
   pkg_cfg *weak{ nullptr };
@@ -427,22 +419,15 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
     source = pkg_cfg::weak_ref{};
   }
 
-  // A source string read `submodules` already; beside anything else it would do nothing.
-  if (!source_obj.is<std::string>() && pkg_cfg_parse_submodules(table, rules.context)) {
-    throw_runtime_error({ rules.context, ": submodules requires a git source" });
+  if (!source_obj.is<std::string>()) {
+    pkg_cfg_reject_source_fields(table, rules.context);
   }
 
-  // Check if options field exists and serialize it
-  sol::object options_obj{ table["options"] };
-  if (options_obj.valid() && options_obj.get_type() == sol::type::table) {
-    // Validate options don't contain functions
-    if (contains_function(options_obj)) {
-      throw_runtime_error({ "Unsupported Lua type: function" });
-    }
-    // Serialize to Lua table literal
-    serialized_options = serialize_option_table(options_obj);
-  } else if (options_obj.valid() && options_obj.get_type() != sol::type::lua_nil) {
-    throw_runtime_error({ "Spec 'options' field must be table" });
+  std::string serialized_options{ pkg_cfg_parse_options(table, "Spec") };
+  if (identity.empty() && serialized_options != "{}") {
+    throw_runtime_error({ "Spec 'options' on product '",
+                          *product,
+                          "' needs 'spec', to name whose options they are" });
   }
 
   auto needed_by_str{ sol_util_get_optional<std::string>(table, "needed_by", "Spec") };
@@ -463,6 +448,14 @@ pkg_cfg *pkg_cfg::parse(sol::object const &lua_val,
     };
     if (weak_cfg->needed_by.has_value()) {
       throw_runtime_error({ "weak fallback must not specify 'needed_by'" });
+    }
+    if (serialized_options != "{}" && weak_cfg->serialized_options != serialized_options) {
+      throw_runtime_error({ "weak fallback's 'options' must match the entry's: ",
+                            weak_cfg->identity,
+                            weak_cfg->serialized_options,
+                            " would never answer ",
+                            identity,
+                            serialized_options });
     }
     weak = weak_cfg;
   }
@@ -534,6 +527,23 @@ pkg_cfg *pkg_cfg::parse_fetch_dependency(sol::object const &entry,
                           "' must name a 'spec'" });
   }
   return cfg;
+}
+
+std::vector<pkg_cfg *> pkg_cfg::parse_fetch_dependencies(sol::table const &source_table,
+                                                         pkg_decl_origin const &origin) {
+  if (!has_value(source_table, "dependencies")) { return {}; }
+  sol::object const obj{ source_table["dependencies"] };
+  if (obj.get_type() != sol::type::table) {
+    throw_runtime_error({ "source.dependencies must be array (table)" });
+  }
+  std::vector<pkg_cfg *> deps;
+  for (auto const &entry : sol_util_list(obj.as<sol::table>(), "source.dependencies")) {
+    deps.push_back(parse_fetch_dependency(entry, origin));
+  }
+  pkg_cfg_reject_option_variants(
+      deps,
+      "source.dependencies in " + origin.declaring_file.string());
+  return deps;
 }
 
 pkg_cfg *pkg_cfg::parse_from_stack(sol::state_view lua,
@@ -702,6 +712,10 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
       throw_runtime_error(
           { context, ": submodules requires a git source, not ", info.canonical });
     }
+    if (has_value(table, "ref")) {
+      throw_runtime_error(
+          { context, ": ref requires a git source, not ", info.canonical });
+    }
     return std::nullopt;
   }
 
@@ -709,9 +723,41 @@ std::optional<pkg_cfg::git_source> pkg_cfg_parse_git_source(sol::table const &ta
   if (!ref || ref->empty()) {
     throw_runtime_error({ context, " with git source requires 'ref' field" });
   }
+  if (has_value(table, "sha256")) {
+    throw_runtime_error(
+        { context, ": sha256 cannot verify a git source; pin a commit with 'ref'" });
+  }
   return pkg_cfg::git_source{ .url = info.canonical,
                               .ref = std::move(*ref),
                               .submodules = std::move(submodules) };
+}
+
+void pkg_cfg_reject_source_fields(sol::table const &table, std::string_view context) {
+  if (pkg_cfg_parse_submodules(table, context)) {
+    throw_runtime_error({ context, ": submodules requires a git source" });
+  }
+  if (has_value(table, "ref")) {
+    throw_runtime_error({ context, ": ref requires a git source" });
+  }
+  if (has_value(table, "sha256")) {
+    throw_runtime_error(
+        { context, ": sha256 verifies one downloaded file; this 'source' is not one" });
+  }
+}
+
+std::string pkg_cfg_parse_options(sol::table const &table, std::string_view context) {
+  if (!has_value(table, "options")) { return "{}"; }
+  sol::object const options{ table["options"] };
+  if (options.get_type() != sol::type::table) {
+    throw_runtime_error({ context, " 'options' field must be table" });
+  }
+  return pkg_cfg::serialize_option_table(options);
+}
+
+std::optional<std::vector<std::string>> pkg_cfg_parse_setup(sol::table const &table,
+                                                            std::string_view context) {
+  if (!has_value(table, "setup")) { return std::nullopt; }
+  return sol_util_get_string_list(table, "setup", context);
 }
 
 void pkg_cfg_reject_platforms(sol::table const &table, std::string_view context) {
@@ -808,7 +854,8 @@ pkg_source_match pkg_cfg_source_compare(pkg_cfg::source_t const &lhs,
           [&](pkg_cfg::git_source const &a) {
             return same(a == std::get<pkg_cfg::git_source>(rhs));
           },
-          // A Lua closure has no fingerprint; both were written to produce this spec.
+          // Which of two functions is right no one can say; both were written to produce
+          // this spec.
           [](pkg_cfg::fetch_function const &) { return pkg_source_match::INCOMPARABLE; },
           [](pkg_cfg::weak_ref const &) { return pkg_source_match::SAME; },
           [&](pkg_cfg::bundle_source const &a) {
@@ -840,7 +887,8 @@ std::string source_key(pkg_cfg::git_source const &g) {
 }
 
 std::string source_key(pkg_cfg::local_source const &l) {
-  return "local\n" + (l.declared.empty() ? l.file_path : l.declared).generic_string();
+  return "local\n" + (l.declared.empty() ? l.file_path : l.declared).generic_string() +
+         "\n" + l.sha256;
 }
 
 std::string custom_fetch_source_key(pkg_cfg const &cfg) {
@@ -851,7 +899,14 @@ std::string custom_fetch_source_key(pkg_cfg const &cfg) {
                                      pkg_cfg::declaring_project_root(cfg)) };
     return (rel ? *rel : util_canonical_path(cfg.declaring_file_path)).generic_string();
   }() };
-  return "fetch\n" + declarer + "\n" + cfg.identity + "\n" + cfg.serialized_options;
+  auto const *const bundle{ std::get_if<pkg_cfg::bundle_source>(&cfg.source) };
+  std::string key{
+    "fetch\n" + declarer + "\n" + cfg.identity + "\n" + cfg.serialized_options + "\n" +
+    (bundle ? std::get<pkg_cfg::custom_fetch_source>(bundle->fetch_source).fingerprint
+            : std::get<pkg_cfg::fetch_function>(cfg.source).fingerprint)
+  };
+  for (auto const *dep : cfg.source_dependencies) { (key += "\n") += dep->format_key(); }
+  return key;
 }
 
 }  // namespace envy

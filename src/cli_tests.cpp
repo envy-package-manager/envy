@@ -1246,6 +1246,17 @@ TEST_CASE("cli_parse: trace flag enables structured outputs") {
     CHECK_FALSE(parsed.cli_output.empty());
     CHECK(parsed.trace_outputs.empty());
   }
+
+  SUBCASE("second trace file rejected") {
+    std::vector<std::string> args{ "envy", "--trace=file:a,stderr,file:b", "version" };
+    auto argv{ make_argv(args) };
+
+    auto parsed{ envy::cli_parse(static_cast<int>(args.size()), argv.data()) };
+
+    CHECK_FALSE(parsed.cmd_cfg.has_value());
+    CHECK(parsed.cli_output.find("file:b") != std::string::npos);
+    CHECK(parsed.trace_outputs.empty());
+  }
 }
 
 TEST_CASE("cli_parse: global cache-root flag") {
@@ -3361,13 +3372,6 @@ TEST_CASE("cli_parse: --trace takes an optional, comma-separated spec") {
     CHECK(*out[1].file_path == std::filesystem::path{ "/tmp/t.jsonl" });
   }
 
-  SUBCASE("two files") {
-    auto const out{ outputs({ "envy", "--trace=file:/a,file:/b", "version" }) };
-    REQUIRE(out.size() == 2);
-    CHECK(*out[0].file_path == std::filesystem::path{ "/a" });
-    CHECK(*out[1].file_path == std::filesystem::path{ "/b" });
-  }
-
   SUBCASE("empty tokens are dropped, leaving no destination at all") {
     auto const parsed{ parse_argv({ "envy", "--trace=,,", "version" }) };
     REQUIRE(parsed.cmd_cfg.has_value());
@@ -3540,6 +3544,12 @@ TEST_CASE("cli_parse: every mutually exclusive pair rejects both orders") {
     rejects({ "envy", "import", kFile, "--dir", kDir });
     rejects({ "envy", "import", "--dir", kDir, kFile });
     rejects({ "envy", "import" });
+  }
+
+  SUBCASE("a depot manifest carries its own hashes, so --checksums cannot apply") {
+    CHECK(parse_argv({ "envy", "import", kFile, "--checksums", kOtherFile })
+              .cmd_cfg.has_value());
+    rejects({ "envy", "import", kOtherFile, "--checksums", kOtherFile });
   }
 
   SUBCASE("vendor takes queries or --all, never both and never neither") {

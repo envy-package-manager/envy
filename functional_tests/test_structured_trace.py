@@ -239,6 +239,17 @@ class TestStructuredTrace(EnvyTestCase):
             for a, b in zip(events, events[1:]):
                 self.assertLessEqual(a.ts, b.ts, f"run {attempt}: seq {a.seq} > {b.seq}")
 
+    def test_unopenable_trace_file_is_an_error(self):
+        """Not an uncaught exception, which aborts and leaves a crash report."""
+        result = test_config.run(
+            [str(self.envy), f"--trace=file:{self.work / 'missing' / 'x.jsonl'}", "version"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertTrue(result.stderr.startswith("error: Failed to open trace file"),
+                        result.stderr)
+
     def test_trace_disabled_by_default(self):
         """Verify trace is not output when --trace flag not provided."""
         trace_file = self.cache_root / "trace.jsonl"

@@ -3,10 +3,14 @@
 import hashlib
 import io
 import os
+import random
 import shutil
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
 
 from . import test_config
@@ -41,7 +45,7 @@ def snapshot_tree(root: Path) -> dict[str, bytes]:
         for f in filenames:
             full = Path(dirpath) / f
             rel = full.relative_to(root)
-            tree[str(rel)] = full.read_bytes()
+            tree[rel.as_posix()] = full.read_bytes()
     return tree
 
 
@@ -315,7 +319,7 @@ PACKAGES = {{
             str(manifest),
         )
         self.assertEqual(export.returncode, 1)
-        self.assertIn("no package matching", export.stderr.lower())
+        self.assertIn("not found in manifest", export.stderr.lower())
 
     def test_import_exported_package(self):
         """Export then import: verify package path is printed and usable."""
@@ -504,6 +508,38 @@ PACKAGES = {{
                 after[rel_path],
                 f"Content mismatch for {rel_path}",
             )
+    @unittest.skipIf(os.name == "nt", "Windows narrows archive names; see test_extract")
+    def test_non_ascii_names_roundtrip_without_a_locale(self):
+        """CI and cron run with LC_ALL=C or no LANG; a depot archive must not care."""
+        spec = self.test_dir / "utf8.lua"
+        spec.write_text(
+            'IDENTITY = "local.utf8@v1"\nEXPORTABLE = true\nFETCH = function() end\n'
+            'INSTALL = function(dir) envy.write(dir .. "na\\u{ef}ve.txt", "x") end\n',
+            encoding="utf-8",
+        )
+        manifest = test_config.write_spec_manifest(self.test_dir, [("local.utf8@v1", spec)])
+        env = {k: v for k, v in os.environ.items() if k != "LANG" and k[:3] != "LC_"}
+        env["LC_ALL"] = "C"
+
+        def envy(cache_root: Path, *args) -> str:
+            result = test_config.run(
+                [str(self.envy), f"--cache-root={cache_root}", *map(str, args)],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout
+
+        envy(self.cache_root, "install", "--manifest", manifest)
+        envy(self.cache_root, "export", "local.utf8@v1", "--manifest", manifest,
+             "-o", self.output_dir)
+        (archive,) = self.output_dir.glob("*.tar.zst")
+        other = self.make_temp_dir("other_cache")
+        envy(other, "import", archive)
+        names = [p.name for p in other.rglob("*.txt")]
+        self.assertEqual(["na\u00efve.txt"], names)
+
     def test_import_already_cached(self):
         """Importing a package that's already cached returns immediately."""
         manifest = self.create_manifest(
@@ -1088,11 +1124,10 @@ PACKAGES = {{
         )
         self.assertEqual(export.returncode, 0, f"export failed: {export.stderr}")
 
-        # Write export stdout directly as a checksums file
-        # Replace absolute path with just the filename for checksums format
-        sha_hex, archive_path = parse_export_line(export.stdout)
+        # The export line is a checksums line as printed, path and all.
+        sha_hex, _ = parse_export_line(export.stdout)
         checksums_path = self.test_dir / "checksums.txt"
-        checksums_path.write_text(f"{sha_hex}  {archive_path.name}\n", encoding="utf-8")
+        checksums_path.write_text(export.stdout, encoding="utf-8")
 
         # Import into fresh cache using --dir + --checksums
         import_cache = self.make_temp_dir("import_cache")
@@ -1143,6 +1178,471 @@ PACKAGES = {{
             pkg_path.exists(),
             f"Imported package path should exist: {pkg_path}",
         )
+
+        # That the names matched, not that nothing was looked up: a wrong hash is caught.
+        checksums_path.write_text(export.stdout.replace(sha_hex, "0" * 64), encoding="utf-8")
+        result = test_config.run(
+            [
+                str(self.envy),
+                "--cache-root",
+                str(self.make_temp_dir("import_cache2")),
+                "import",
+                "--dir",
+                str(self.output_dir),
+                "--checksums",
+                str(checksums_path),
+                "--manifest",
+                str(manifest),
+            ],
+            cwd=self.project_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("SHA256 mismatch", result.stderr)
+
+    def _write_build_spec(self, identity: str, build: str, name: str = "built") -> Path:
+        """Manifest for one exportable package whose payload the shell string `build` makes."""
+        spec = self.test_dir / f"{name}.lua"
+        spec.write_text(
+            f'IDENTITY = "{identity}"\nEXPORTABLE = true\n'
+            f"FETCH = function() end\nINSTALL = [[{build}]]\n",
+            encoding="utf-8",
+        )
+        return test_config.write_spec_manifest(self.test_dir, [(identity, spec)])
+
+    @unittest.skipIf(sys.platform == "win32", "the payload is made with ln")
+    def test_hard_links_are_archived_once(self):
+        """One archive copy per file, not per name, and the names share it once imported."""
+        identity = "local.hardlinks@v1"
+        blob = self.test_dir / "blob"
+        blob.write_bytes(random.Random(1).randbytes(4 << 20))  # beyond zstd's window
+        names = [f"link{i}" for i in range(10)]
+        manifest = self._write_build_spec(
+            identity,
+            f'cp "{blob}" blob && cp "{blob}" twin && ln "{blob}" stranger && mkdir sub\n'
+            f"for n in {' '.join(names)}; do ln blob sub/$n; done",
+        )
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        _, archive = parse_export_line(export.stdout)
+        self.assertLess(archive.stat().st_size, 13 << 20)
+
+        shutil.rmtree(self.cache_root / "packages")
+        run = self.run_envy("import", str(archive))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(" 3/3 files ", run.stderr)  # stated and extracted totals agree
+        pkg = Path(run.stdout.strip())
+        linked = [pkg / "blob", *(pkg / "sub" / n for n in names)]
+        self.assertEqual({blob.read_bytes()}, {p.read_bytes() for p in linked})
+        self.assertEqual(1, len({p.stat().st_ino for p in linked}))
+        # Equal bytes are not one file: only what was linked in pkg/ comes back linked.
+        for name in ("twin", "stranger"):
+            self.assertEqual(blob.read_bytes(), (pkg / name).read_bytes())
+            self.assertEqual(1, (pkg / name).stat().st_nlink)
+
+    @unittest.skipIf(sys.platform == "win32", "the payload is made with ln")
+    def test_files_linked_from_a_store_export_as_fast_as_any(self):
+        """Files a package manager hard-links in from its store have no peer in the
+        payload; finding that out must not compare each with every other."""
+        store = self.make_temp_dir("store")
+        for i in range(600):  # of one size and mtime, as a store normalises them
+            (store / f"f{i}").write_bytes(b"%08d" % i)
+            os.utime(store / f"f{i}", (1, 1))
+        for verb in ("cp", "ln"):
+            self._write_build_spec(f"local.store_{verb}@v1", f"{verb} {store}/* .", verb)
+        manifest = test_config.write_spec_manifest(
+            self.test_dir,
+            [(f"local.store_{verb}@v1", self.test_dir / f"{verb}.lua") for verb in ("cp", "ln")],
+        )
+        install = self.run_envy("install", "--manifest", str(manifest))
+        self.assertEqual(install.returncode, 0, install.stderr)
+
+        def export_time(verb: str) -> float:
+            start = time.monotonic()
+            export = self.run_envy(
+                "export", f"local.store_{verb}@v1", "-o", str(self.output_dir),
+                "--manifest", str(manifest),
+            )
+            self.assertEqual(export.returncode, 0, export.stderr)
+            return time.monotonic() - start
+
+        # A busy host slows a run now and then; comparing every pair slowed them all,
+        # some twentyfold.
+        limit = 5 * max(export_time("cp"), 0.08)
+        self.assertLess(min(export_time("ln") for _ in range(3)), limit)
+
+    @unittest.skipIf(sys.platform == "win32", "no file size limit to hit")
+    def test_a_failed_export_keeps_the_archive_it_would_replace(self):
+        """Exporting over a served archive replaces it whole or leaves it as it was."""
+        identity = "local.reexported@v1"
+        blob = self.test_dir / "blob"
+        blob.write_bytes(random.Random(2).randbytes(4 << 20))
+        manifest = self._write_build_spec(identity, f'cp "{blob}" blob')
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        sha_hex, archive = parse_export_line(export.stdout)
+
+        # Writes past the limit fail with EFBIG, as on a full disk.
+        run = test_config.run(
+            test_config.after_sh("trap '' XFSZ; ulimit -f 2048", [
+                self.envy, "--cache-root", self.cache_root,
+                "export", identity, "-o", self.output_dir, "--manifest", manifest,
+            ]),
+            cwd=self.project_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertEqual([archive.name], [p.name for p in self.output_dir.iterdir()])
+        self.assertEqual(sha_hex, hashlib.sha256(archive.read_bytes()).hexdigest())
+
+    def test_a_package_without_a_payload_is_named_not_exported(self):
+        """It has no directory to archive, so the caller's own fetch/ must not stand in."""
+        identity = "local.nopayload@v1"
+        for exportable in ("true", "false"):
+            with self.subTest(EXPORTABLE=exportable):
+                spec = self.test_dir / "nopayload.lua"
+                spec.write_text(
+                    f'IDENTITY = "{identity}"\nEXPORTABLE = {exportable}\n'
+                    "FETCH = function() end\n",
+                    encoding="utf-8",
+                )
+                manifest = test_config.write_spec_manifest(self.test_dir, [(identity, spec)])
+                cwd = self.make_temp_dir("cwd")
+                for name in ("fetch", "pkg"):
+                    (cwd / name).mkdir()
+                    (cwd / name / "private.key").write_text("secret", encoding="utf-8")
+                run = self.run_envy(
+                    "export", "-o", str(self.output_dir), "--manifest", str(manifest), cwd=cwd
+                )
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn(identity, run.stderr)
+                self.assertEqual([], list(self.output_dir.iterdir()))
+
+                run = self.run_envy("package", identity, "--manifest", str(manifest))
+                self.assertNotEqual(0, run.returncode, run.stdout)
+                self.assertIn(identity, run.stderr)
+
+    def test_a_package_without_inputs_round_trips(self):
+        """FETCH = function() end leaves fetch/ empty; what INSTALL made still travels."""
+        identity = "local.inputless@1.0-rc1"  # and a revision may hold a '-'
+        manifest = self._write_build_spec(identity, "echo made > made.txt")
+        _, export = self._install_and_export("built.lua", identity, manifest)
+        self.assertEqual(export.returncode, 0, export.stderr)
+        _, archive = parse_export_line(export.stdout)
+        made = next((self.cache_root / "packages").rglob("made.txt")).read_bytes()
+
+        shutil.rmtree(self.cache_root / "packages")
+        run = self.run_envy("import", str(archive))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(made, (Path(run.stdout.strip()) / "made.txt").read_bytes())
+        self.assertEqual([identity], [p.name for p in (self.cache_root / "packages").iterdir()])
+
+
+class TestExportedDates(EnvyTestCase):
+    """An import dates files as upstream did, since shipped bytecode records its source's
+    date, yet when or where a package was built never shows in its archive."""
+
+    IDENTITY = "local.dated@v1"
+    SHIPPED = {"lib/mod.py": 1_577_923_200, "lib/older.py": 1_500_000_000}
+
+    def setUp(self):
+        super().setUp()
+        archive = self.work / "dated.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, date in self.SHIPPED.items():
+                info = tarfile.TarInfo(f"root/{name}")
+                info.size, info.mtime = 6, date
+                tar.addfile(info, io.BytesIO(b"X = 1\n"))
+        self.archive = archive
+
+    def spec(self, stage: str) -> Path:
+        spec = self.write_spec(
+            "dated.lua",
+            f'IDENTITY = "{self.IDENTITY}"\nEXPORTABLE = true\n'
+            f'FETCH = {{ source = "{self.lua_path(self.archive)}" }}\n{stage}\n'
+            "BUILD = function(install_dir, stage_dir)\n"
+            '  envy.write(stage_dir .. "/lib/built.txt", "B")\nend\n',
+        )
+        return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+
+    def export(self, manifest: Path, **kwargs) -> tuple[Path, bytes]:
+        out = self.make_temp_dir("out")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest, **kwargs)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        return archive, archive.read_bytes()
+
+    def test_a_zips_dates_do_not_depend_on_the_builders_time_zone(self):
+        """A zip's dates name no zone, so they are read as UTC wherever it is built."""
+        self.archive = self.work / "dated.zip"
+        with zipfile.ZipFile(self.archive, "w") as z:
+            z.writestr(zipfile.ZipInfo("root/lib/mod.py", (2020, 1, 2, 0, 0, 0)), "X = 1\n")
+        manifest, built = self.spec("STAGE = { strip = 1 }"), {}
+        for zone in ("UTC0", "EST5", "JST-9"):
+            self.cache_root = self.make_temp_dir("built")
+            archive, built[zone] = self.export(
+                manifest, env={**test_config.get_test_env(), "TZ": zone})
+        self.assertEqual(1, len(set(built.values())), "one key, one archive")
+        self.cache_root = self.make_temp_dir("imported")
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        mod = Path(run.stdout.strip()) / "lib" / "mod.py"
+        self.assertEqual(1_577_923_200, int(mod.stat().st_mtime))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX modes")
+    def test_modes_do_not_depend_on_the_builders_umask(self):
+        """Debian's users have 002 and its root 022: one key is still one archive."""
+        manifest = self.spec("STAGE = { strip = 1 }")
+        built = set()
+        for umask in (0o022, 0o002):
+            self.cache_root = self.make_temp_dir("built")
+            built.add(self.export(manifest, umask=umask)[1])
+        self.assertEqual(1, len(built))
+
+    def test_upstream_dates_survive_and_build_dates_do_not(self):
+        verbs = {
+            "default": "STAGE = { strip = 1 }",
+            "extract": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.extract(fetch_dir .. "/dated.tar.gz", stage_dir, { strip = 1 })\nend',
+            "extract_all": "STAGE = function(fetch_dir, stage_dir)\n"
+            "  envy.extract_all(fetch_dir, stage_dir, { strip = 1 })\nend",
+        }
+        built = {}
+        for verb, stage in verbs.items():
+            self.cache_root = self.make_temp_dir("built")
+            built[verb] = self.export(self.spec(stage))
+        time.sleep(1.1)  # dates are whole seconds
+        for verb, stage in verbs.items():
+            with self.subTest(verb):
+                archive, first = built[verb]
+                manifest = self.spec(stage)
+                self.cache_root = self.make_temp_dir("rebuilt")
+                self.assertEqual(first, self.export(manifest)[1])
+
+                self.cache_root = self.make_temp_dir("imported")
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                pkg = Path(run.stdout.strip())
+                dates = {
+                    f.relative_to(pkg).as_posix(): int(f.stat().st_mtime)
+                    for f in pkg.rglob("*")
+                    if f.is_file()
+                }
+                newest = max(self.SHIPPED.values())  # never older than what it came from
+                self.assertEqual({**self.SHIPPED, "lib/built.txt": newest}, dates)
+
+                self.assertEqual(first, self.export(manifest)[1])
+
+
+class TestFetchOnlyExport(EnvyTestCase):
+    """What a package without EXPORTABLE exports: its fetch/, for another machine to build
+    from. The import must be able to finish the build with that and nothing else."""
+
+    IDENTITY = "local.fetch_only@v1"
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.make_temp_dir("export")
+
+    def install_spec(self, body: str) -> Path:
+        spec = self.write_spec("fetch_only.lua", f'IDENTITY = "{self.IDENTITY}"\n{body}')
+        manifest = test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        return manifest
+
+    def export(self, manifest: Path):
+        return self.run_envy("export", "-o", self.out, "--manifest", manifest)
+
+    def test_a_package_that_fetches_nothing_round_trips(self):
+        """`FETCH = function() end` is how a spec says it has no inputs."""
+        manifest = self.install_spec(
+            "FETCH = function() end\n"
+            'INSTALL = function(install_dir) envy.write(install_dir .. "made.txt", "M") end\n'
+        )
+        run = self.export(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("fetch-only import", run.stdout)
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        pkg = self.pkg_entries(self.IDENTITY)[0] / "pkg"
+        self.assertEqual({"made.txt": b"M"}, snapshot_tree(pkg))
+
+    @unittest.skipIf(shutil.which("git") is None, "git binary not available")
+    def test_a_fetch_that_mixes_git_and_files_is_refused(self):
+        """The clone lives in work/stage/, so fetch/ alone could never build the package."""
+        repo = self.make_git_repo({"g.txt": "from git\n"})
+        extra = self.write_spec("extra.txt", "a file\n")
+        manifest = self.install_spec(
+            f'FETCH = {{ {{ source = "{self.lua_path(repo)}", ref = "main" }},\n'
+            f'  {{ source = "{self.lua_path(extra)}" }} }}\n'
+            "INSTALL = function(install_dir, stage_dir)\n"
+            '  envy.copy(stage_dir .. "repo.git/g.txt", install_dir .. "g.txt")\nend\n'
+        )
+        run = self.export(manifest)
+        self.assertNotEqual(0, run.returncode, run.stdout)
+        self.assertIn(self.IDENTITY, run.stderr)
+        self.assertIn("git", run.stderr)
+        self.assertIn("EXPORTABLE", run.stderr)
+        self.assertEqual([], list(self.out.iterdir()))
+
+    def exported(self, manifest: Path) -> Path:
+        """The archive `manifest` exports; the cache then forgets the package."""
+        run = self.export(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        test_config.rmtree(self.cache_root / "packages")
+        return archive
+
+    def payload(self) -> dict[str, bytes]:
+        entry, = self.pkg_entries(self.IDENTITY)
+        return snapshot_tree(entry / "pkg")
+
+    def pinned(self, name: str, content: str) -> str:
+        path = self.write_spec(f"src/{name}", content)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return f'{{ source = "{self.lua_path(path)}", sha256 = "{digest}", dest = "f" }}'
+
+    def assertRefused(self, manifest: Path):
+        run = self.export(manifest)
+        self.assertNotEqual(0, run.returncode, run.stdout)
+        self.assertIn(self.IDENTITY, run.stderr)
+        self.assertIn("EXPORTABLE", run.stderr)
+        self.assertNotIn("git", run.stderr)
+        self.assertEqual([], list(self.out.iterdir()))
+
+    def test_a_package_that_used_up_its_fetch_is_refused(self):
+        """Its importers would run the same verbs on what the first install left."""
+        fetch = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        used_up = {
+            "STAGE moved it": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.move(fetch_dir .. "f", stage_dir .. "f") end\n',
+            "STAGE rewrote it": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.write(fetch_dir .. "f", "patched")\n'
+            '  envy.copy(fetch_dir .. "f", stage_dir .. "f") end\n',
+            "INSTALL moved all of it": "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.move(fetch_dir:sub(1, -2), install_dir .. "src") end\n',
+            "INSTALL deleted it": "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir .. "f", install_dir .. "f")\n'
+            "  envy.remove(fetch_dir:sub(1, -2)) end\n",
+        }
+        for what, verb in used_up.items():
+            with self.subTest(what):
+                self.assertRefused(self.install_spec(fetch + verb))
+                test_config.rmtree(self.cache_root / "packages")
+
+    def test_a_fetch_left_in_tmp_dir_is_refused(self):
+        """Only commit_fetch puts a file in fetch/; an archive of nothing builds nothing."""
+        manifest = self.install_spec(
+            'FETCH = function(tmp_dir) envy.write(tmp_dir .. "f", "F") end\n'
+            "INSTALL = function(install_dir, _, _, tmp_dir)\n"
+            '  envy.copy(tmp_dir .. "f", install_dir .. "f")\nend\n'
+        )
+        self.assertRefused(manifest)
+
+    def test_a_package_installed_as_exportable_kept_no_fetch(self):
+        """The spec's text is not in the key, so dropping EXPORTABLE finds the same entry."""
+        body = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        self.install_spec(body + "EXPORTABLE = true\n")
+        self.assertRefused(self.install_spec(body))
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs modes that bind")
+    def test_a_read_only_fetch_still_installs_and_exports(self):
+        """Marking it failed after the entry was complete: an error, then a cache hit."""
+        manifest = self.install_spec(
+            f"FETCH = {self.pinned('f.txt', 'F')}\n"
+            "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir .. "f", install_dir .. "f")\n'
+            '  envy.run("chmod 555 \\"$F\\"", { env = { F = fetch_dir } })\nend\n'
+        )
+        self.exported(manifest)
+
+    def test_a_verb_sees_the_same_fetch_built_or_imported(self):
+        """The same hash is the same bytes, though the verb copies all it is handed, and
+        leaves a file of its own there."""
+        manifest = self.install_spec(
+            f"FETCH = {self.pinned('f.txt', 'F')}\n"
+            "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir, install_dir .. "all")\n'
+            '  envy.write(fetch_dir .. "sub/log", "installed")\nend\n'
+        )
+        built = self.payload()
+        self.assertEqual({"all/f": b"F"}, built)
+        archive = self.exported(manifest)
+        with tarfile.open(archive.with_suffix(".old"), "w") as tar:  # as an older envy's
+            for name, data in (("fetch/f", b"F"), ("fetch/envy-complete", b"")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        for older in (False, True):
+            with self.subTest(older=older):
+                if older:
+                    archive.with_suffix(".old").replace(archive)
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                run = self.install(manifest)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(built, self.payload())
+                test_config.rmtree(self.cache_root / "packages")
+
+    def test_a_failed_build_uses_the_import_up(self):
+        """What the failed attempt did to fetch/, and a FETCH edited since, both count."""
+        one, two = self.pinned("one.txt", "ONE"), self.pinned("two.txt", "TWO")
+        copy = 'envy.copy(fetch_dir .. "f", install_dir .. "f")'
+        move = 'envy.move(fetch_dir .. "f", install_dir .. "f")'
+
+        def spec(fetch: str, install: str) -> str:
+            verb = "function(install_dir, _, fetch_dir)"
+            return f"FETCH = {fetch}\nINSTALL = {verb} {install} end\n"
+
+        archive = self.exported(self.install_spec(spec(one, copy)))
+        for what, broken, fixed, expected in (
+            ("moved it away", move + ' error("hiccup")', spec(one, move), b"ONE"),
+            ("another pin", 'error("hiccup")', spec(two, copy), b"TWO"),
+        ):
+            with self.subTest(what):
+                if (self.cache_root / "packages").exists():
+                    test_config.rmtree(self.cache_root / "packages")
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                path = self.write_spec(
+                    "fetch_only.lua", f'IDENTITY = "{self.IDENTITY}"\n{spec(one, broken)}'
+                )
+                run = self.install(
+                    test_config.write_spec_manifest(self.work, [(self.IDENTITY, path)])
+                )
+                self.assertIn("hiccup", run.stderr)
+                self.install_spec(fixed)
+                self.assertEqual({"f": expected}, self.payload())
+
+    def test_an_imported_fetch_is_not_downloaded_from_the_depot_too(self):
+        body = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        archive = self.exported(self.install_spec(body))
+        requests: list[str] = []
+        url = self.serve_directory(self.out, requests)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (self.out / "depot.txt").write_text(
+            f"{digest}  {url}/{archive.name}\n", encoding="utf-8"
+        )
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+        manifest = self.work / "envy.lua"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + f'PACKAGE_DEPOTS = {{ "{url}/depot.txt" }}\n',
+            encoding="utf-8",
+        )
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"f": b"F"}, self.payload())
+        self.assertNotIn(f"/{archive.name}", requests)
 
 
 if __name__ == "__main__":

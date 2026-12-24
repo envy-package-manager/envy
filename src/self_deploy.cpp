@@ -5,7 +5,6 @@
 #include "shell_hooks.h"
 #include "tui.h"
 #include "util.h"
-#include "version.h"
 
 #include <exception>
 #include <filesystem>
@@ -24,21 +23,6 @@ namespace envy {
 
 namespace {
 
-void update_latest_if_newer(path const &envy_dir, std::string_view version) {
-  auto const latest_path{ envy_dir / "latest" };
-  try {
-    if (std::filesystem::exists(latest_path)) {
-      auto const content{ util_load_file(latest_path) };
-      std::string_view const current{ reinterpret_cast<char const *>(content.data()),
-                                      content.size() };
-      if (!version_is_newer(version, current)) { return; }
-    }
-  } catch (...) {
-    // TOCTOU race: file may vanish between exists() and load; treat as missing.
-  }
-  util_write_file(latest_path, version);
-}
-
 bool copy_binary(path const &src, path const &dst) {
   std::error_code ec;
 
@@ -49,11 +33,11 @@ bool copy_binary(path const &src, path const &dst) {
 
   // Atomic deploy: copy to temp, set permissions, then rename. Avoids ETXTBSY on
   // Linux when another process is executing the destination binary concurrently.
-  auto const tmp{ dst.parent_path() /
-                  (std::string{ kUtilTempPrefix } + dst.filename().string()) };
+  scoped_path_cleanup tmp{ dst.parent_path() /
+                           (std::string{ kUtilTempPrefix } + dst.filename().string()) };
 
   std::filesystem::copy_file(src,
-                             tmp,
+                             tmp.path(),
                              std::filesystem::copy_options::overwrite_existing,
                              ec);
   if (ec) {
@@ -62,7 +46,7 @@ bool copy_binary(path const &src, path const &dst) {
   }
 
 #ifndef _WIN32
-  std::filesystem::permissions(tmp,
+  std::filesystem::permissions(tmp.path(),
                                std::filesystem::perms::owner_exec |
                                    std::filesystem::perms::group_exec |
                                    std::filesystem::perms::others_exec,
@@ -74,24 +58,23 @@ bool copy_binary(path const &src, path const &dst) {
   }
 #endif
 
-  std::filesystem::rename(tmp, dst, ec);
+  std::filesystem::rename(tmp.path(), dst, ec);
   if (ec) {
-    std::filesystem::remove(tmp);
     tui::warn("self-deploy: failed to install binary: %s", ec.message().c_str());
     return false;
   }
 
+  tmp.release();
   return true;
 }
 
-// This binary and its types into `c`, `latest` bumped; false (warned) if the copy failed.
+// This binary and its types into `c`; false (warned) if the copy failed.
 bool deploy(cache &c) {
   auto result{ c.ensure_envy(ENVY_VERSION_STR) };
   if (!result.already_cached) {
     util_write_file(result.types_path, util_unpack_resource(embedded::kTypeDefinitions));
     if (!copy_binary(platform::get_exe_path(), result.binary_path)) { return false; }
   }
-  update_latest_if_newer(result.envy_dir.parent_path(), ENVY_VERSION_STR);
   return true;
 }
 

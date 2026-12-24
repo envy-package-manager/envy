@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -459,6 +461,12 @@ TEST_CASE("scoped_path_cleanup reset switches targets and cleans previous file")
   CHECK_FALSE(std::filesystem::exists(second));
 }
 
+TEST_CASE("util_load_file names a directory as one") {
+  // Linux opens a directory and seeks to its end at 2^63-1, which no buffer can hold.
+  CHECK_THROWS_WITH(envy::util_load_file("test_data/tree_hash"),
+                    doctest::Contains("is a directory: test_data/tree_hash"));
+}
+
 TEST_CASE("util_load_file loads empty file") {
   auto path = make_temp_path("empty");
   std::ignore = std::ofstream{ path };  // Create empty file
@@ -541,6 +549,32 @@ TEST_CASE("util_load_file handles files with null bytes") {
   CHECK(data[5] == 0x00);
   CHECK(data[6] == 0x00);
   CHECK(data[7] == 'e');
+}
+
+TEST_CASE("util_retry_refused outwaits a refusal, no other failure, and not for ever") {
+  int calls{ 0 };
+  envy::util_retry_refused([&] {
+    if (++calls < 3) {
+      envy::throw_system_error(EACCES, std::generic_category(), { "held" });
+    }
+  });
+  CHECK(calls == 3);
+
+  calls = 0;
+  CHECK_THROWS_AS(envy::util_retry_refused([&] {
+                    ++calls;
+                    envy::throw_system_error(ENOSPC, std::generic_category(), { "full" });
+                  }),
+                  std::system_error);
+  CHECK(calls == 1);
+
+  calls = 0;
+  CHECK_THROWS_AS(envy::util_retry_refused([&] {
+                    ++calls;
+                    envy::throw_system_error(EACCES, std::generic_category(), { "held" });
+                  }),
+                  std::system_error);
+  CHECK(calls == 8);
 }
 
 TEST_CASE("util_temp_sibling names a temp beside its target: prefix, tag, pid, sequence") {
@@ -1302,18 +1336,18 @@ TEST_CASE("util_parse_archive_filename: platform/arch variants") {
 
 TEST_CASE("util_parse_archive_filename: invalid filenames return nullopt") {
   CHECK_FALSE(
-      envy::util_parse_archive_filename("local.pkg-darwin-arm64-blake3-hash").has_value());
+      envy::util_parse_archive_filename("local.pkg-darwin-arm64-blake3-ab").has_value());
 
   CHECK_FALSE(envy::util_parse_archive_filename("local.pkg@v1").has_value());
 
-  CHECK_FALSE(envy::util_parse_archive_filename("local.pkg@v1-darwin-arm64-sha256-hash")
+  CHECK_FALSE(envy::util_parse_archive_filename("local.pkg@v1-darwin-arm64-sha256-ab")
                   .has_value());
 
   CHECK_FALSE(
-      envy::util_parse_archive_filename("local.pkg@v1--arm64-blake3-hash").has_value());
+      envy::util_parse_archive_filename("local.pkg@v1--arm64-blake3-ab").has_value());
 
   CHECK_FALSE(
-      envy::util_parse_archive_filename("local.pkg@v1-darwin--blake3-hash").has_value());
+      envy::util_parse_archive_filename("local.pkg@v1-darwin--blake3-ab").has_value());
 
   CHECK_FALSE(
       envy::util_parse_archive_filename("local.pkg@v1-darwin-arm64-blake3-").has_value());
@@ -1329,24 +1363,18 @@ TEST_CASE("util_parse_archive_filename: invalid filenames return nullopt") {
 }
 
 TEST_CASE("util_parse_archive_filename: empty revision after @") {
-  // pkg@-darwin-arm64-blake3-hash: empty revision, first dash is delimiter
   auto const r{ envy::util_parse_archive_filename(
       "pkg@-darwin-arm64-blake3-abcdef0123456789") };
-  // The parser treats everything up to the first '-' after '@' as revision.
-  // With "pkg@-..." the revision is empty, identity = "pkg@".
-  // This is a valid parse — the identity is unusual but parseable.
+  // An empty revision is unusual but parseable.
   REQUIRE(r.has_value());
   CHECK(r->identity == "pkg@");
   CHECK(r->platform == "darwin");
 }
 
 TEST_CASE("util_parse_archive_filename: multiple @ signs") {
-  // First '@' is the identity delimiter; second '@' is part of revision chars
   auto const r{ envy::util_parse_archive_filename(
       "a@b@v1-darwin-arm64-blake3-abcdef0123456789") };
-  // Parser finds first '@' at position 1, then looks for '-' after 'b@v1'.
-  // 'b@v1' contains no '-', so it scans to the first '-' which separates revision from
-  // platform.
+  // The first '@' ends the name; a second one is part of the revision.
   REQUIRE(r.has_value());
   CHECK(r->identity == "a@b@v1");
   CHECK(r->platform == "darwin");
@@ -1362,19 +1390,33 @@ TEST_CASE("util_parse_archive_filename: no content before @") {
   CHECK(r->platform == "darwin");
 }
 
-TEST_CASE("util_parse_archive_filename: revision with hyphen") {
-  // Revision "rc-1" contains a hyphen — parser stops at first '-' after '@'
-  auto const r{ envy::util_parse_archive_filename(
-      "tool@rc-1-darwin-arm64-blake3-abcdef0123456789") };
-  // Parser finds '@' then first '-' after it: identity = "tool@rc"
-  // remaining = "1-darwin-arm64-blake3-abcdef0123456789"
-  // platform = "1", arch = "darwin", tag = "arm64" → tag != "blake3" → nullopt
-  // Actually: let's check what happens
-  // After @: "rc-1-darwin-arm64-blake3-abcdef0123456789"
-  // First dash: pos=2, so identity = "tool@rc", remaining = "1-darwin-arm64-blake3-..."
-  // split_next: platform="1", arch="darwin", tag="arm64", hash="blake3-abcdef0123456789"
-  // tag != "blake3" → nullopt
-  CHECK_FALSE(r.has_value());
+TEST_CASE("util_parse_archive_filename: a revision may hold hyphens") {
+  for (std::string const &identity :
+       { "tool@rc-1", "local.foo@1.0-rc1", "a.b@1-2-3", "a.b@-", "a.b@x-blake3-ab" }) {
+    CAPTURE(identity);
+    auto const r{ envy::util_parse_archive_filename(
+        identity + "-darwin-arm64-blake3-abcdef0123456789") };
+    REQUIRE(r.has_value());
+    CHECK(r->identity == identity);
+    CHECK(r->platform == "darwin");
+    CHECK(r->arch == "arm64");
+    CHECK(r->hash_prefix == "abcdef0123456789");
+  }
+
+  auto const labelled{ envy::util_parse_archive_filename(
+      "a.b~my-label@1.0-rc1-linux-x86_64-blake3-ab") };
+  REQUIRE(labelled.has_value());
+  CHECK(labelled->identity == "a.b@1.0-rc1");
+  CHECK(labelled->label == "my-label");
+}
+
+TEST_CASE("util_parse_archive_filename: the hash is lowercase hex, whole") {
+  std::string const stem{ "local.pkg@v1-darwin-arm64-blake3-abcdef0123456789" };
+  CHECK(envy::util_parse_archive_filename(stem).has_value());
+  for (std::string const &renamed : { " (1)", "_1", " copy", ".1", "X", "A" }) {
+    CAPTURE(renamed);
+    CHECK_FALSE(envy::util_parse_archive_filename(stem + renamed).has_value());
+  }
 }
 
 TEST_CASE("util_parse_platforms names each script platform set") {

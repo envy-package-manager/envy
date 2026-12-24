@@ -40,9 +40,10 @@ namespace envy::platform {
 
 class file_lock : uncopyable {
  public:
-  // Called once before blocking, when the lock is already held. That wait is unbounded —
-  // another envy owns the entry — so a caller can draw a row instead of looking hung.
-  using contended_cb_t = std::function<void()>;
+  // Called when another envy already holds the lock, so a caller can draw a row instead of
+  // looking hung. False blocks for however long that takes; true asks again in a moment,
+  // for one that may yet give up, by throwing.
+  using contended_cb_t = std::function<bool()>;
 
   explicit file_lock(std::filesystem::path const &path, contended_cb_t on_contended = {});
   ~file_lock();
@@ -64,8 +65,13 @@ class file_lock : uncopyable {
   std::unique_ptr<impl> impl_;
 };
 
+// Files or whole directories. On Windows any open file under `from` blocks a rename, so a
+// scanner's brief hold on a fresh one is waited out.
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to);
-void touch_file(std::filesystem::path const &path);
+void touch_file(std::filesystem::path const &path, std::string_view content = {});
+
+// When the file was last written, in seconds since 1970.
+std::int64_t file_date(std::filesystem::path const &path);
 std::filesystem::path create_unique_temp_file(std::string_view prefix);
 
 // Atomically claim a new private directory under `parent`, named `prefix`-<unique>.
@@ -143,14 +149,12 @@ void env_var_unset(char const *name);
 // Returns default error_code on success, or the final OS error on failure.
 std::error_code remove_all_with_retry(std::filesystem::path const &target);
 
-// One unlink, one rmdir, one mkdir, native and without std::filesystem's per-call
+// One unlink, one rmdir, native and without std::filesystem's per-call
 // status() and error_code construction: a bulk tree operation makes these calls once per
 // entry, where that overhead is the measurement. False means it did not happen -- the
-// caller decides whether that is fatal. make_dir tolerates an existing directory, and
-// creates no parents: the caller that needs them creates them in order.
+// caller decides whether that is fatal.
 bool remove_file(std::filesystem::path const &path);
 bool remove_empty_dir(std::filesystem::path const &path);
-bool make_dir(std::filesystem::path const &path);
 
 // Copy `src` to `dst` by sharing its blocks copy-on-write, preserving the mode: APFS
 // `clonefile`, btrfs/XFS `FICLONE`. False -- not an error -- when the platform, the
@@ -163,6 +167,10 @@ bool clone_file(std::filesystem::path const &src, std::filesystem::path const &d
 // (an antivirus scan, an indexer). Other probe errors return true and are left for the
 // consumer to report. Share modes exist only on Windows, so POSIX returns true.
 bool file_released(std::filesystem::path const &path);
+
+// One string for every name of a hard-linked file on this host. Empty when `path` is its
+// only name or the filesystem will not say.
+std::string hard_link_key(std::filesystem::path const &path);
 
 struct file_holder {
   std::uint32_t pid;
@@ -228,6 +236,7 @@ bool is_tty();
 platform_id native();
 std::string_view os_name();
 std::string_view arch_name();
+inline platform_target host() { return { os_name(), arch_name() }; }
 
 // Platform-correct executable suffix: ".exe" on Windows, "" otherwise.
 std::string_view exe_suffix();
@@ -238,6 +247,11 @@ std::filesystem::path exe_name(std::string_view base);
 std::vector<std::string> get_environment();
 
 int get_process_id();
+
+// Lift the open-file limit towards the host's (macOS starts a process at 256); put the
+// caller's back right before an exec (allocates nothing: safe after fork). POSIX only.
+void raise_open_file_limit();
+void restore_open_file_limit() noexcept;
 
 // Execute a child process with explicit environment.
 int exec_process(std::filesystem::path const &binary,

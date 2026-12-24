@@ -51,6 +51,13 @@ struct bundle {
   static pkg_cfg::bundle_source parse_inline(sol::table const &table,
                                              pkg_decl_origin const &origin);
 
+  // Where `table` says to get bundle `identity`: the one reader for a BUNDLES alias, an
+  // inline declaration and a pure bundle dependency.
+  static pkg_cfg::bundle_source parse_source(std::string identity,
+                                             sol::table const &table,
+                                             pkg_decl_origin const &origin,
+                                             std::string_view context);
+
   // Bundle → BUNDLE_ONLY package cfg, memoized by bundle identity. Every
   // referenced bundle becomes a package so it rides the ordinary scheduling,
   // progress-bar, and outcome-row machinery instead of a bundle-only copy of it;
@@ -69,6 +76,10 @@ struct bundle {
   // Call this before loading any spec files from the bundle.
   void configure_package_path(sol::state &lua) const;
 };
+
+// Throws if a spec out of a bundle has the bundle's own identity: both would be one key,
+// and the bundle, whose payload is no spec, would answer for it.
+void bundle_check_spec_identity(std::string const &spec, std::string const &bundle);
 
 // One transfer of a bundle's payload. The caller owns progress; manifest scope has none.
 using bundle_fetcher =

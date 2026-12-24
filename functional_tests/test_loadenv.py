@@ -393,5 +393,49 @@ PACKAGES = {{
         )
 
 
+class TestLoadenvUnderPcall(EnvyTestCase):
+    """pcall(envy.loadenv, m) puts a C frame between envy and the file that called it."""
+
+    def test_the_calling_file_still_anchors_it(self):
+        sub = self.work / "sub"
+        sub.mkdir()
+        (self.work / "ov.lua").write_text('return { from = "root" }\n', encoding="utf-8")
+        (sub / "ov.lua").write_text('return { from = "cwd" }\n', encoding="utf-8")
+        self.write_manifest(
+            "PACKAGES = {}\n"
+            'local ok, o = pcall(envy.loadenv, "ov")\n'
+            "print(ok and o.from or o)\n"
+            'print(select(2, pcall(envy.abspath, "x")))\n'
+        )
+        run = self.run_envy("install", cwd=sub)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertRegex(run.stderr, r"(?m)\broot$")
+        self.assertNotRegex(run.stderr, r"(?m)\bcwd$")
+        self.assertPathContains(run.stderr, f"{self.work.resolve().name}/x")
+
+
+class TestLoadenvErrorLocation(EnvyTestCase):
+    def test_a_helper_error_names_the_helper_and_the_specs_own_line(self):
+        for load in ('envy.loadenv("lib.helper_file")', 'require("lib.helper_file")'):
+            with self.subTest(load=load):
+                self.write_spec(
+                    "lib/helper_file.lua",
+                    "local M = {}\nfunction M.go(t)\n  return t.a.b\nend\nreturn M\n",
+                )
+                spec = self.write_spec(
+                    "a.lua",
+                    'IDENTITY = "local.a@v1"\n'
+                    f'package.path = "{self.lua_path(self.work)}/?.lua"\n'
+                    f"local h = {load}\nFETCH = function() end\n"
+                    "INSTALL = function()\n  local x = h.go({})\n  return x\nend\n",
+                )
+                run = self.install(
+                    test_config.write_spec_manifest(self.work, [("local.a@v1", spec.name)])
+                )
+                self.assertNotEqual(0, run.returncode)
+                self.assertIn("helper_file.lua:3:", run.stderr)
+                self.assertRegex(run.stderr, r"(?m)Spec file: .*a\.lua:6$")
+
+
 if __name__ == "__main__":
     unittest.main()

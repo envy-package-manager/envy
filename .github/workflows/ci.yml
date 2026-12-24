@@ -254,6 +254,7 @@ jobs:
         run: python3 tools/bench_tree_hash.py --quick --stats --json tree-hash-bench.json --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload tree-hash benchmark
+        continue-on-error: true  # a failure here must not skip the envy upload below
         if: always() && !matrix.sanitizer
         uses: actions/upload-artifact@v7
         with:
@@ -424,6 +425,7 @@ jobs:
         run: python3 tools/bench_tree_hash.py --quick --stats --json tree-hash-bench.json --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload tree-hash benchmark
+        continue-on-error: true  # a failure here must not skip the envy upload below
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -510,8 +512,12 @@ jobs:
         continue-on-error: true
         uses: mozilla-actions/sccache-action@v0.0.11
 
+      # build.bat runs the unit tests. The first to start PowerShell pays for its cold start,
+      # which has passed their 30s watchdog here; the run lists slow tests, so it still shows.
       - name: Build
         id: build
+        env:
+          ENVY_TEST_TIMEOUT: 120
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -property installationPath
@@ -613,6 +619,7 @@ jobs:
         run: py -3.13 tools/bench_tree_hash.py --quick --stats --json tree-hash-bench.json --summary "$env:GITHUB_STEP_SUMMARY"
 
       - name: Upload tree-hash benchmark
+        continue-on-error: true  # a failure here must not skip the envy upload below
         if: always()
         uses: actions/upload-artifact@v7
         with:

@@ -17,6 +17,7 @@ from .trace_parser import PkgPhase
 
 PY = Path(sys.executable)
 WINDOWS = sys.platform == "win32"
+NOTHING_TO_INSTALL = "INSTALL = function() end\n"  # an empty payload, on purpose
 TIMEOUT = 60  # a held-Lua-lock regression hangs; this turns it into a failure
 
 # Writes its arguments after the first, as JSON, to the file the first names.
@@ -61,12 +62,12 @@ class TestPhaseProducts(EnvyTestCase):
             "FETCH = function() end\n" + body,
         )
 
-    def manifest(self, *specs: tuple[str, Path], setup: list[str] | None = None,
+    def manifest(self, *specs: tuple, setup: list[str] | None = None,
                  header: str = "") -> Path:
         entries = [("local.py@v1", self.py_spec), ("local.tool@v1", self.tool_spec)]
         lines = [test_config.spec_entry(*e) for e in entries]
-        for identity, path in specs:
-            lines.append(test_config.spec_entry(identity, path, setup=setup))
+        for identity, path, *own in specs:
+            lines.append(test_config.spec_entry(identity, path, setup=own[0] if own else setup))
         m = test_config.write_spec_manifest(self.work, lines)
         if header:
             m.write_text(m.read_text(encoding="utf-8") + header, encoding="utf-8")
@@ -357,12 +358,13 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertFalse(checked.exists())
 
     def test_unselected_and_off_platform_pairs_go_unchecked(self):
+        other_os = "linux" if WINDOWS else "windows"
         c = self.write_spec(
             "c.lua",
             'IDENTITY = "local.c@v1"\nUSER_MANAGED = true\n'
             "SETUP = {\n"
             "  main = { CHECK = function() return true end, INSTALL = function() end },\n"
-            '  away = { PLATFORMS = { "plan9" }, CHECK = "{{nope}}", INSTALL = "x" },\n'
+            f'  away = {{ PLATFORMS = {{ "{other_os}" }}, CHECK = "{{{{nope}}}}", INSTALL = "x" }},\n'
             '  other = { CHECK = "{{nope}}", INSTALL = "x" },\n'
             "}\n",
         )
@@ -429,7 +431,7 @@ class TestPhaseProducts(EnvyTestCase):
             "SETUP = { main = { CHECK = function() return true end,\n"
             "                   INSTALL = function() end } }\n",
         )
-        c = self.consumer('BUILD = "{{py}} -c 1"\n',
+        c = self.consumer('BUILD = "{{py}} -c 1"\n' + NOTHING_TO_INSTALL,
                           deps='{ product = "rec", needed_by = "install" }, '
                                f'{{ spec = "local.mid@v1", source = "{self.lua_path(mid)}", '
                                'needed_by = "build" }')
@@ -563,7 +565,7 @@ class TestPhaseProducts(EnvyTestCase):
             "envtool.lua",
             'IDENTITY = "local.envtool@v1"\n'
             'DEPENDENCIES = { { product = "py" } }\n'
-            "FETCH = function() end\n"
+            "FETCH = function() end\n" + NOTHING_TO_INSTALL +
             "ENV = function(pkg_dir, pkg_state_dir) return { PHASE_STATE = pkg_state_dir } end\n"
             "PRODUCTS = { envrec = { command = { \"{{py}}\", \"-c\",\n"
             "  \"import json, os, sys; json.dump([os.environ['PHASE_STATE']], "
@@ -577,7 +579,7 @@ class TestPhaseProducts(EnvyTestCase):
     def test_bare_name_outside_the_phase_runs_the_hosts(self):
         """As if the script weren't there: the project's `zz` is no dependency of c's."""
         out = self.work / "zz.json"
-        c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n')
+        c = self.consumer(f'BUILD = "zz {out.as_posix()} h"\n' + NOTHING_TO_INSTALL)
         m = self.manifest(("local.other@v1", self.other_spec()), ("local.c@v1", c))
         r = self.install(m, env=self.host_tool("zz"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
@@ -600,15 +602,15 @@ class TestPhaseProducts(EnvyTestCase):
         """No envy.lua for the scripts' launcher to find: their bin dir would only fail, so
         a lone `--manifest ci.lua` leaves its phases' bare names to the host's PATH."""
         out = self.work / "ci.json"
-        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n')
+        c = self.consumer(f'BUILD = "rec {out.as_posix()} v"\n' + NOTHING_TO_INSTALL)
         ci = self.manifest(("local.c@v1", c)).rename(self.work / "ci.lua")
         r = self.install(ci, env=self.host_tool("rec"), timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(["v"], json.loads(out.read_text("utf-8")))
 
     def test_bare_name_resolves_the_graph_its_build_did(self):
-        """`install local.a@v1` leaves local.b@v1 out, so `tag` is the weak fallback's; a
-        bare name's process resolves those roots too, not the whole manifest."""
+        """`install local.a@v1` answers `tag` with local.b@v1's, as a whole install would; a
+        bare name's process resolves those roots too, so it says the same."""
         def tagger(name: str) -> Path:
             return self.user_spec(name, f'{{ tag = {{ command = {{ "{PY.as_posix()}", "-c",'
                                         f' "import json, sys; json.dump([\'{name}\'], '
@@ -624,13 +626,43 @@ class TestPhaseProducts(EnvyTestCase):
             "BUILD = function()\n"
             f'  envy.run("{{{{tag}}}} {braces.as_posix()}")\n'
             f'  envy.run("tag {bare.as_posix()}")\n'
-            "end\n",
+            "end\n" + NOTHING_TO_INSTALL,
         )
         m = self.manifest(("local.b@v1", b), ("local.a@v1", a))
         r = self.install(m, "local.a@v1", timeout=TIMEOUT)
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(["fb"], json.loads(braces.read_text("utf-8")))
-        self.assertEqual(["fb"], json.loads(bare.read_text("utf-8")))
+        self.assertEqual(["b"], json.loads(braces.read_text("utf-8")))
+        self.assertEqual(["b"], json.loads(bare.read_text("utf-8")))
+
+    def test_a_bare_name_ignores_another_platforms_entry(self):
+        """The other platform's row, listed first, won the key in the bare name's process,
+        so the host's `tag` ran instead: another payload under the same hash."""
+        here = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+        there = "linux" if WINDOWS else "windows"
+
+        def tagger(filename: str) -> Path:
+            return self.write_spec(
+                filename,
+                'IDENTITY = "local.t@v1"\nFETCH = function() end\n' + NOTHING_TO_INSTALL +
+                f'PRODUCTS = {{ tag = {{ command = {{ "{PY.as_posix()}", "-c",'
+                f' "import json, sys; json.dump([\'t\'], open(sys.argv[1], \'w\'))" }} }} }}\n')
+        t, other = tagger("t.lua"), tagger("t-elsewhere.lua")
+        env = self.host_tool("tag")
+        for i, foreign in enumerate((t, other)):
+            with self.subTest(source=foreign.name):
+                out = self.work / f"tag{i}.json"
+                c = self.consumer(f'BUILD = "tag {out.as_posix()} host"\n' + NOTHING_TO_INSTALL,
+                                  deps='{ spec = "local.t@v1" }')
+                rows = "\n".join(
+                    f'  {{ spec = "local.t@v1", source = "{self.lua_path(src)}",'
+                    f' platforms = {{ "{on}" }} }},'
+                    for src, on in ((foreign, there), (t, here)))
+                m = test_config.write_spec_manifest(
+                    self.work, [rows, test_config.spec_entry("local.c@v1", c)])
+                test_config.rmtree(self.cache_root / "packages")
+                r = self.install(m, env=env, timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(["t"], json.loads(out.read_text("utf-8")))
 
     def test_own_product_runs_by_bare_name(self):
         """No nested install: the package is mid-build, holding its own lock."""
@@ -740,7 +772,7 @@ class TestPhaseProducts(EnvyTestCase):
         s = self.write_spec(
             "s.lua",
             'IDENTITY = "local.s@v1"\nFETCH = function() end\n'
-            f"BUILD = [==[{self.probe(seen)}]==]\n",
+            f"BUILD = [==[{self.probe(seen)}]==]\n" + NOTHING_TO_INSTALL,
         )
         parent = self.write_spec(
             "parent.lua",
@@ -757,7 +789,7 @@ class TestPhaseProducts(EnvyTestCase):
             "  end } } }\n"
             "SETUP = { m = { CHECK = function() return true end, INSTALL = function() end } }\n",
         )
-        c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n")
+        c = self.consumer(f"BUILD = [==[{self.probe(seen_c)}]==]\n" + NOTHING_TO_INSTALL)
         self.install_ok(self.manifest(("local.parent@v1", parent), ("local.c@v1", c)))
         bin_dir = os.path.realpath(self.work / "envy-bin")
         path, phase = self.probed(seen)
@@ -808,6 +840,240 @@ class TestPhaseProducts(EnvyTestCase):
                 self.assertNotIn(bin_dir, path)
                 self.assertIsNone(phase)
 
+    def bin_dir_first(self, env: dict[str, str]) -> dict[str, str]:
+        """`env` as CI leaves it once a step adds the project's bin dir to PATH."""
+        return {**env, "PATH": os.pathsep.join([str(self.work / "envy-bin"), env["PATH"]])}
+
+    def test_an_inherited_bin_dir_satisfies_no_pair(self):
+        """The pair's CHECK finds the host's `uown`, or nothing: never the product's own
+        script, which would report an absent tool as installed."""
+        out, installed = self.marker("installed.json")
+        check = '"where.exe uown"' if WINDOWS else '"command -v uown"'
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = {check},\n"
+            f"  INSTALL = function() {installed} end }} }}\n",
+        )
+        m = self.manifest(("local.u@v1", u), setup=["main"])
+        r = self.install(m, env=self.bin_dir_first(test_config.get_test_env()),
+                         timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(out.exists(), "CHECK found the product's own script")
+
+    def test_no_phase_sees_the_callers_project_root(self):
+        """`envy run` and an activation export it; a payload that recorded it would differ
+        by who built it."""
+        c = self.consumer(f"BUILD = [==[{PY.as_posix()} -c \"import json, os; json.dump("
+                          "os.environ.get('ENVY_PROJECT_ROOT'), open('root.json', 'w'))\""
+                          "]==]\n")
+        m = self.manifest(("local.c@v1", c))
+        env = {**test_config.get_test_env(), "ENVY_PROJECT_ROOT": str(self.work)}
+        r = self.install(m, env=env, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIsNone(self.read(m, "root.json"))
+
+    def capped(self, log: Path, command: str) -> str:
+        """`command`, noted in `log`; past 20 notes it fails instead, so that a command
+        which runs itself ends."""
+        return f"echo x >> '{log}'; test $(wc -l < '{log}') -le 20 && {command}"
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_may_probe_its_own_tool_by_name(self):
+        """`envy run uown` leads PATH with the bin dir. A CHECK that found bin/uown there
+        would run the product, so the CHECK, so the product, without end."""
+        checks = self.work / "checks"
+        for check in ("uown /dev/null ver", "{{uown}} /dev/null ver"):
+            with self.subTest(check=check):
+                checks.unlink(missing_ok=True)
+                u = self.write_spec(
+                    "u.lua",
+                    'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\n'
+                    'PRODUCTS = { uown = "uown" }\n'
+                    f"SETUP = {{ main = {{ CHECK = [==[{self.capped(checks, check)}]==],\n"
+                    "  INSTALL = function() end } }\n",
+                )
+                m = self.manifest(("local.u@v1", u), setup=["main"])
+                env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+                self.assertEqual(0, self.install(m, env=env, timeout=TIMEOUT).returncode)
+                checks.unlink()
+                out = self.work / "out.json"
+                r = self.run_envy("run", "uown", out, "all", cwd=self.work, env=env,
+                                  timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
+                self.assertEqual(1, len(checks.read_text().splitlines()), "CHECKs run")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_manifest_may_run_a_products_tool_by_name(self):
+        """As a CHECK may: envy.run at manifest scope finds the host's, not bin/uown."""
+        runs, out = self.work / "runs", self.work / "out.json"
+        u = self.user_spec("u", '{ uown = "uown" }')
+        text = self.capped(runs, "uown /dev/null ver")
+        m = self.manifest(("local.u@v1", u), header=f"envy.run([==[{text}]==])\n")
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.install(m, env=env, timeout=TIMEOUT).returncode)
+        runs.unlink()
+        r = self.run_envy("run", "uown", out, "all", cwd=self.work, env=env, timeout=TIMEOUT)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
+        self.assertEqual(1, len(runs.read_text().splitlines()), "manifest loads")
+
+    def printer(self, name: str, tool: str, *lines: str, install: str = "") -> Path:
+        """local.<name>@v1: installs `tool`, a script that prints "pinned"."""
+        return self.write_spec(
+            f"{name}.lua",
+            f'IDENTITY = "local.{name}@v1"\nFETCH = function() end\n'
+            + (install or "INSTALL = [==[printf '#!/bin/sh\\necho pinned\\n' >" +
+                          f"{tool}; chmod +x {tool}]==]\n")
+            + f'PRODUCTS = {{ {tool} = "{tool}" }}\n' + "".join(lines),
+        )
+
+    def install_with_scripts(self, manifest: Path):
+        """Installs where bin-dir scripts find this cache, and so this envy."""
+        env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        return self.install(manifest, env=env, timeout=TIMEOUT)
+
+    @staticmethod
+    def shell_from(*names: str) -> str:
+        """A DEFAULT_SHELL that local.<name>@v1, each, must supply first."""
+        depends = ", ".join(f'"local.{name}@v1"' for name in names)
+        return (f"DEFAULT_SHELL = {{ DEPENDS = {{ {depends} }},\n"
+                "  SHELL = function() return ENVY_SHELL.BASH end }\n")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_check_that_needs_its_own_package_is_false(self):
+        """bin/zz runs the pairs of zz's package first, so this CHECK again, and so on: the
+        second below it says so and fails, instead of filling the process table."""
+        checks, err = self.work / "checks", self.work / "err"
+        run = f"envy-bin/zz 2>>'{err}'"
+        p = self.printer("p", "zz", "SETUP = { main = { INSTALL = function() end,\n"
+                                    f"  CHECK = [==[{self.capped(checks, run)}]==] }} }}\n")
+        r = self.install_with_scripts(self.manifest(("local.p@v1", p, ["main"])))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertLess(len(checks.read_text().splitlines()), 20, "one install's CHECKs")
+        self.assertIn("a SETUP CHECK of local.p@v1 runs itself", err.read_text("utf-8"))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_check_may_end_its_own_recursion(self):
+        """One that tells it is below itself, and asks nothing more, is satisfied."""
+        p = self.printer("p", "zz", "SETUP = { main = { INSTALL = 'touch done; echo x >>runs',\n"
+                                    '  CHECK = [==[test -n "$BELOW" && exit 0\n'
+                                    '    test -e done && BELOW=1 envy-bin/zz >out]==] } }\n')
+        m = self.manifest(("local.p@v1", p, ["main"]))
+        for _ in range(2):
+            r = self.install_with_scripts(m)
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertNotIn("still not satisfied", r.stderr)
+        self.assertEqual("pinned\n", (self.work / "out").read_text())
+        self.assertEqual("x\n", (self.work / "runs").read_text())
+
+    def test_waiting_for_a_call_that_waits_for_it_fails(self):
+        """bin/zz needs the pair running it done, and the pair needs bin/zz done. Neither
+        could end, so the call gives up and says why, and the pair fails with it."""
+        zz = f"& {self.work}\\envy-bin\\zz.exe" if WINDOWS else f"{self.work}/envy-bin/zz"
+        own = self.printer("own", "zz", (
+            f'SETUP = {{ main = {{ CHECK = "exit 1", INSTALL = [==[{zz}]==] }} }}\n'))
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own, ["main"])))
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("setup:main started this call and is waiting for it", r.stderr)
+
+    def test_a_build_that_asks_for_its_own_package_fails(self):
+        """The same deadlock from an ordinary build, through another command."""
+        ask = (f"{'& ' if WINDOWS else ''}'{self.envy}' --cache-root '{self.cache_root}'"
+               f" package local.own@v1 --manifest '{self.work / 'envy.lua'}'")
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\n'
+            f"BUILD = [==[{ask}]==]\n" + NOTHING_TO_INSTALL)
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own)))
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("local.own@v1 started this call and is waiting for it", r.stderr)
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_the_same_package_in_another_cache_is_no_caller(self):
+        """Another envy building local.own in another cache ends, so waiting for it is fine."""
+        other, err = self.make_temp_dir("other"), self.work / "err"
+        ask = (f"'{self.envy}' --cache-root '{other}'"
+               f" package local.own@v1 --manifest '{self.work / 'envy.lua'}'")
+        until = "for i in $(seq 200); do {} && break; sleep 0.05; done"
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\nBUILD = [==[\n'
+            f"cd '{self.work}'\n"
+            "if mkdir outer 2>/dev/null; then\n"
+            f"  {ask} >/dev/null 2>&1 &\n"
+            f"  {until.format('test -e held')}\n"
+            f"  ({until.format('grep -q release err')}; touch freed) &\n"
+            f"  {ask} 2>err\n"
+            f"else touch held; {until.format('test -e freed')}; fi\n]==]\n"
+            + NOTHING_TO_INSTALL)
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own)))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("release", err.read_text("utf-8"))
+        self.assertNotIn("started this call", err.read_text("utf-8"))
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_call_left_behind_waits_for_its_caller(self):
+        """The same call in the background is no deadlock: it runs once the pair is done."""
+        err, waited = self.work / "err", self.work / "waited"
+        own = self.printer("own", "zz", (
+            'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'
+            "  envy-bin/zz >out 2>err &\n"
+            "  for i in $(seq 200); do\n"
+            "    grep -q 'release setup:main, which started this call' err && touch waited && break\n"
+            "    sleep 0.05\n"
+            "  done\n"
+            "  touch done]==] } }\n"))
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own, ["main"])))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertTrue(waited.exists(), err.read_text("utf-8"))
+        self.await_condition(lambda: (self.work / "out").read_text() == "pinned\n", "zz")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_what_supplies_the_shell_runs_a_tool_that_needs_none(self):
+        """`zz` installs from Lua: nothing it needs is still being built, whoever asks."""
+        z = self.printer("z", "zz", install=(
+            'INSTALL = function(dir)\n'
+            '  envy.write(dir .. "/zz", "#!/bin/sh\\necho pinned\\n", { executable = true })\n'
+            "end\n"))
+        specs = [("local.z@v1", z)]
+        for name in ("p", "q"):
+            specs.append((f"local.{name}@v1", self.write_spec(
+                f"{name}.lua",
+                f'IDENTITY = "local.{name}@v1"\nFETCH = function() end\nBUILD = function()\n'
+                f'  envy.run(envy.PROJECT_ROOT .. "/envy-bin/zz >" .. envy.PROJECT_ROOT .. "/{name}")\n'
+                "end\n" + NOTHING_TO_INSTALL)))
+        r = self.install_with_scripts(self.manifest(*specs, header=self.shell_from("p", "q")))
+        self.assertEqual(0, r.returncode, r.stderr)
+        for name in ("p", "q"):
+            self.assertEqual("pinned\n", (self.work / name).read_text())
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_pair_may_run_a_tool_that_needs_its_sibling(self):
+        """`wrap` needs every pair of u. The one running it is satisfied; the other runs, or
+        is waited for, as it would be from anywhere else."""
+        w = self.write_spec(
+            "w.lua",
+            'IDENTITY = "local.w@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { product = "uown" } }\n'
+            'PRODUCTS = { wrap = { command = { "{{uown}}" } } }\n'
+            "SETUP = { main = { CHECK = function() return true end, INSTALL = function() end } }\n")
+        for order in ("", 'DEPENDS = { "b" }, '):
+            with self.subTest(order=order):
+                for name in ("a", "b", "out"):
+                    (self.work / name).unlink(missing_ok=True)
+                u = self.write_spec(
+                    "u.lua",
+                    'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\n'
+                    'PRODUCTS = { uown = "/bin/echo" }\nSETUP = {\n'
+                    f'  a = {{ {order}CHECK = "test -e a", INSTALL = "touch a; envy-bin/wrap hi >out" }},\n'
+                    '  b = { CHECK = "test -e b", INSTALL = "sleep 0.5; touch b" } }\n')
+                r = self.install_with_scripts(
+                    self.manifest(("local.u@v1", u, ["a", "b"]), ("local.w@v1", w)))
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual("hi\n", (self.work / "out").read_text())
+
     def test_manifest_flag_names_another_project(self):
         """`--manifest` names another project, whose tool runs instead; its own phases see
         their own ENVY_PHASE, none of this one's."""
@@ -815,7 +1081,7 @@ class TestPhaseProducts(EnvyTestCase):
         oth = self.write_spec(
             "oth.lua",
             'IDENTITY = "local.oth@v1"\nFETCH = function() end\n'
-            f"BUILD = [==[{self.probe(seen)}]==]\n"
+            f"BUILD = [==[{self.probe(seen)}]==]\n{NOTHING_TO_INSTALL}"
             f'PRODUCTS = {{ oz = {{ command = {{ "{PY.as_posix()}" }} }} }}\n',
         )
         other = test_config.write_spec_manifest(self.make_temp_dir("other"),

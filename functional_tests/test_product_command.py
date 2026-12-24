@@ -146,7 +146,8 @@ class TestProductCommand(EnvyTestCase):
         if WINDOWS:
             decoy.write_bytes(test_config.product_shim().read_bytes())
         else:
-            decoy.write_text("#!/bin/sh\necho '[\"decoy\"]'\n", encoding="utf-8")
+            decoy.write_text("#!/bin/sh\n# envy-managed schema \"9\"\necho '[\"decoy\"]'\n",
+                             encoding="utf-8")
             decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
         return decoy.parent
 
@@ -410,6 +411,65 @@ class TestProductCommand(EnvyTestCase):
                 self.assertEqual("", r.stdout)
                 self.assertFalse(ran.exists())
 
+    def off_host_tool(self, more: str = "") -> Path:
+        """local.tool@v1 whose product `off` is another OS's alone."""
+        other = "linux" if WINDOWS else "windows"
+        return self.tool_spec(
+            '{ ["tool.py"] = "lib/tool.py", off = { value = "lib/off",'
+            f' platforms = {{ "{other}" }} }}{more} }}')
+
+    def test_a_product_of_another_os_is_neither_printed_nor_run(self):
+        """The product's own `platforms` leave this host out; its package installs."""
+        m = self.manifest(("local.py@v1", self.py_spec),
+                          ("local.tool@v1", self.off_host_tool()))
+        for argv, why in ((("product", "off"), "no package on this host provides 'off'"),
+                          (("bin", "--product", "off"), "no package on this host provides 'off'"),
+                          (("bin", "off"), "'off' is neither a command nor a product")):
+            with self.subTest(argv=argv):
+                r = self.run_envy(*argv, "--manifest", m)
+                self.assertNotEqual(0, r.returncode, r.stdout)
+                self.assertIn(why, r.stderr)
+                self.assertEqual("", r.stdout)
+        self.assertIn("off", json.loads(self.ok("product", "--json", "--manifest", m)))
+
+    def test_a_host_command_cannot_name_a_product_of_another_os(self):
+        m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.off_host_tool(
+            ', bad = { command = { "{{off}}", "--fixed" } }')))
+        self.fails(m, "nothing in its dependency closure provides 'off'")
+
+    # -- stdout -------------------------------------------------------------
+
+    def noisy(self) -> Path:
+        """A manifest and a spec that write to stdout as they load and as they install."""
+        def noise(where: str) -> str:
+            return f'io.write("[io {where}]\\n"); envy.stdout("[envy {where}]\\n")\n'
+
+        spec = self.write_spec("noisy.lua", (
+            noise("load") + 'IDENTITY = "local.noisy@v1"\nEXPORTABLE = true\n'
+            'PRODUCTS = { noisy = "payload" }\nFETCH = function() end\n'
+            f"INSTALL = function(install_dir) {noise('install')}"
+            '  io.open(install_dir .. "/payload", "w"):close() end\n'))
+        m = self.manifest(("local.noisy@v1", spec))
+        m.write_text(m.read_text(encoding="utf-8") + noise("manifest"), encoding="utf-8")
+        return m
+
+    def test_stdout_is_the_value_alone(self):
+        """`$(envy product x)` and `--json | jq` read stdout; what Lua prints is stderr's."""
+        m = self.noisy()
+        for argv, lines in ((("product", "noisy"), 1), (("package", "local.noisy"), 1),
+                            (("export", "-o", self.work / "out"), 1)):
+            for state in ("cold", "warm"):
+                with self.subTest(argv=argv, state=state):
+                    r = self.run_envy(*argv, "--manifest", m)
+                    self.assertEqual(0, r.returncode, r.stderr)
+                    self.assertEqual(lines, len(r.stdout.splitlines()), r.stdout)
+                    self.assertNotIn("[io ", r.stdout)
+                    self.assertIn("[io load]", r.stderr)
+                    self.assertIn("[envy load]", r.stderr)
+            test_config.rmtree(self.cache_root / "packages")
+        self.assertEqual(
+            ["noisy"], list(json.loads(self.ok("product", "--json", "--manifest", m))))
+
     def test_json_lists_a_command_as_its_predicted_argv(self):
         m = self.standard()
         data = json.loads(self.ok("product", "--manifest", m, "--json"))
@@ -539,7 +599,7 @@ class TestProductCommand(EnvyTestCase):
         self.assertIn("PRODUCTS['tool'].command", err)
 
     def test_command_function_off_its_platforms_is_not_validated_or_listed(self):
-        """As a table command off its platforms: only a splice or a direct use calls it."""
+        """As a table command off its platforms: nothing here runs it."""
         other = "linux" if WINDOWS else "windows"
         m = self.manifest(("local.py@v1", self.py_spec), ("local.tool@v1", self.fn_tool(
             '  error("called")', f', platforms = {{ "{other}" }}')))

@@ -3,7 +3,8 @@ fail. Long paths off stops the run at import, saying how to fix it; rmtree outwa
 Windows image still mapped after its exit, and no longer; a spawn outwaits an executable a
 sibling's child still holds open for writing, and no longer; a fixture's git leaves nothing
 running in its repo; a deployed .exe is the shim byte for byte; a subprocess budget never
-undercuts a slow runner's ENVY_TEST_TIMEOUT.
+undercuts a slow runner's ENVY_TEST_TIMEOUT; a hung command fails its own test, and a run
+the watchdog ends still reports the failures before it.
 """
 
 from __future__ import annotations
@@ -158,12 +159,64 @@ class TestTargetNewlines(unittest.TestCase):
             EnvyTestCase.assertTargetNewlines(self, exe)
 
 
+@unittest.skipIf(sys.platform == "win32", "nothing forks on Windows")
+class TestNoPythonInAFork(unittest.TestCase):
+    def test_the_runner_refuses_preexec_fn(self):
+        ran = test_config.run(
+            [sys.executable, "-c",
+             "import subprocess, sys; from functional_tests.__main__ import _forbid_fork\n"
+             "sys.addaudithook(_forbid_fork); subprocess.run(['true'], check=True)\n"
+             "print('plain'); subprocess.run(['true'], preexec_fn=lambda: None)"],
+            cwd=Path(__file__).resolve().parent.parent, capture_output=True)
+        self.assertEqual("plain\n", ran.stdout, ran.stderr)
+        self.assertIn("preexec_fn in the threaded test runner", ran.stderr)
+
+
 class TestRunTimeoutFloor(unittest.TestCase):
     def test_a_timeout_is_floored_at_the_runners_budget(self):
-        self.assertEqual(30, test_config._floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))
+        self.assertEqual(30, test_config.floored_timeout(0.05, {"ENVY_TEST_TIMEOUT": "30"}))
 
     def test_without_a_budget_a_timeout_stands(self):
-        self.assertEqual(0.05, test_config._floored_timeout(0.05, {}))
+        self.assertEqual(0.05, test_config.floored_timeout(0.05, {}))
+
+
+class TestHungTestReport(unittest.TestCase):
+    envy_watchdog_timeout = 60
+
+    def run_suite(self, budget: int, hang: str) -> str:
+        """What the parallel runner prints for one failing test and one that hangs."""
+        suite = Path(tempfile.mkdtemp(prefix="suite-", dir=test_config.RUN_TEMP_ROOT)) / "s"
+        self.addCleanup(test_config.rmtree, suite.parent)
+        suite.mkdir()
+        (suite / "__init__.py").touch()
+        (suite / "test_tiny.py").write_text(
+            "import sys, time, unittest\n"
+            "from functional_tests import test_config\n"
+            "class Tiny(unittest.TestCase):\n"
+            "    def test_fails(self):\n"
+            "        self.fail('an ordinary failure')\n"
+            "    def test_hangs(self):\n"
+            f"        {hang}\n",
+            encoding="utf-8")
+        ran = test_config.run(
+            [sys.executable, "-c",
+             "import pathlib, sys, unittest; from functional_tests import __main__ as m; "
+             "m._run_parallel(unittest.TestLoader(), pathlib.Path(sys.argv[1]), 2)", suite],
+            cwd=Path(__file__).resolve().parent.parent, capture_output=True, timeout=50,
+            env={**os.environ, "ENVY_TEST_TIMEOUT": str(budget)})
+        self.assertEqual(1, ran.returncode, ran.stdout + ran.stderr)
+        self.assertIn("an ordinary failure", ran.stdout, ran.stderr)
+        return ran.stdout + ran.stderr
+
+    def test_a_hung_command_times_out_before_its_test_is_killed(self):
+        said = self.run_suite(3, "time.sleep(0.8); test_config.run("
+                                 "[sys.executable, '-c', 'import time; time.sleep(20)'], "
+                                 "timeout=2)")
+        self.assertIn("TimeoutExpired", said)
+        self.assertNotIn("watchdog: test", said)
+
+    def test_a_hung_test_is_killed_after_the_failures_are_reported(self):
+        self.assertIn("test_tiny.Tiny.test_hangs' exceeded", self.run_suite(1, "time.sleep(20)"))
 
 
 if __name__ == "__main__":

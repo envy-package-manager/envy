@@ -5,7 +5,27 @@ Tests check mode, environment variables, and option combinations.
 
 import unittest
 
+from .env import EnvyTestCase
 from .test_ctx_run_base import CtxRunTestBase
+
+
+class TestCtxRunScriptArray(EnvyTestCase):
+    def test_lines_run_in_index_order(self):
+        """Explicit indices land in the table's hash part, which iterates in any order."""
+        run = self.run_lua(
+            "local r = envy.run({ [1] = 'echo 1', [2] = 'echo 2', [3] = 'echo 3',\n"
+            "  [4] = 'echo 4' }, { capture = true })\n"
+            "envy.stdout(r.stdout)\n"
+            "envy.stdout(envy.run({ 'echo a', nil, 'echo c' }, { capture = true }).stdout)\n"
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["1", "2", "3", "4", "a", "c"], run.stdout.split())
+
+    def test_a_named_key_is_not_a_line(self):
+        self.assertIn(
+            "envy.run: script must be a list; it has the key 'note'",
+            self.lua_error("envy.run({ 'echo 1', note = 'echo note' })"),
+        )
 
 
 class TestCtxRunCheckMode(CtxRunTestBase):

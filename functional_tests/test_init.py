@@ -112,13 +112,15 @@ class TestEnvyInit(EnvyTestCase):
 
     def test_a_failed_init_leaves_no_manifest(self) -> None:
         """envy.lua is written last, so an init that fails can be rerun, not refused."""
-        (self._project_dir / ".git").mkdir(parents=True)
-        (self._project_dir / ".gitignore").mkdir()  # appending to it fails
+        launcher = self._bin_dir / ("envy.bat" if sys.platform == "win32" else "envy")
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("theirs\n")
         result = self._run_init()
         self.assertNotEqual(0, result.returncode)
+        self.assertIn("not envy-managed", result.stderr)
         self.assertFalse((self._project_dir / "envy.lua").exists())
 
-        (self._project_dir / ".gitignore").rmdir()
+        launcher.unlink()
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
@@ -255,6 +257,16 @@ class TestEnvyInit(EnvyTestCase):
         self.assertNotIn("@envy sha256sums", manifest)
         # No stray blank line where the directive would have gone.
         self.assertNotIn("\n\n\n", manifest)
+
+    def test_init_pin_sums_refuses_a_page_that_is_no_sums_file(self) -> None:
+        """What a captive portal answers must not become the pin."""
+        mirror, _ = self._stage_sums_mirror(b"<html>please log in</html>")
+
+        result = self._run_init(mirror=mirror, pin_sums=True)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("SHA256SUMS", result.stderr)
+        self.assertFalse((self._project_dir / "envy.lua").exists())
 
     def test_init_pin_sums_writes_nothing_when_the_fetch_fails(self) -> None:
         """Fail before creating files: a half-initialized unattested project is worse.
@@ -520,7 +532,8 @@ class TestSelfDeployment(EnvyTestCase):
 
         # Find and run the cached binary
         envy_cache = self._cache_dir / "envy"
-        version_dirs = [d for d in envy_cache.iterdir() if d.is_dir()]
+        version_dirs = list(envy_cache.iterdir())
+        self.assertEqual([test_config.get_envy_version()], [d.name for d in version_dirs])
 
         if sys.platform == "win32":
             cached_binary = version_dirs[0] / "envy.exe"
@@ -539,66 +552,6 @@ class TestSelfDeployment(EnvyTestCase):
         )
         self.assertEqual(0, result2.returncode, f"stderr: {result2.stderr}")
         self.assertIn("envy version", result2.stderr)
-
-
-class TestLatestFileGuarding(EnvyTestCase):
-    """Test that the 'latest' pointer only advances forward."""
-
-    def setUp(self) -> None:
-        self._temp_dir = self.make_temp_dir("_temp_dir")
-        self._cache_dir = self._temp_dir / "cache"
-        self._project_dir = self._temp_dir / "project"
-        self._bin_dir = self._temp_dir / "bin"
-        self._envy = test_config.get_envy_executable()
-        self._version = test_config.get_envy_version()
-
-    def tearDown(self) -> None:
-        if hasattr(self, "_temp_dir") and self._temp_dir.exists():
-            shutil.rmtree(self._temp_dir, ignore_errors=True)
-
-    def _run_envy_init(self) -> subprocess.CompletedProcess[str]:
-        """Run envy init to trigger self-deployment."""
-        env = test_config.get_test_env()
-        env["ENVY_CACHE_ROOT"] = str(self._cache_dir)
-        cmd = [str(self._envy), "init", str(self._project_dir), str(self._bin_dir), "--platform", test_config.HOST_PLATFORMS]
-        return test_config.run(cmd, capture_output=True, text=True, env=env, timeout=30)
-
-    def test_latest_not_downgraded_by_older_version(self) -> None:
-        """Pre-populated latest with higher version is not overwritten."""
-        # Pre-populate cache with a fake version higher than the binary's
-        envy_dir = self._cache_dir / "envy"
-        envy_dir.mkdir(parents=True)
-        latest = envy_dir / "latest"
-        latest.write_text("999.0.0")
-
-        result = self._run_envy_init()
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        # Binary version < 999.0.0, so latest must remain 999.0.0
-        self.assertEqual("999.0.0", latest.read_text())
-
-    def test_latest_written_when_no_file_exists(self) -> None:
-        """With no pre-existing latest file, self-deploy writes it."""
-        result = self._run_envy_init()
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        latest = self._cache_dir / "envy" / "latest"
-        self.assertTrue(latest.exists(), "latest file should be created")
-        self.assertEqual(self._version, latest.read_text())
-
-    def test_latest_overwritten_when_corrupt(self) -> None:
-        """Corrupt latest file is overwritten (unparseable current -> write)."""
-        envy_dir = self._cache_dir / "envy"
-        envy_dir.mkdir(parents=True)
-        latest = envy_dir / "latest"
-        latest.write_text("not-a-version")
-
-        result = self._run_envy_init()
-        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
-
-        # Corrupt current -> overwrite with binary's version
-        self.assertEqual(self._version, latest.read_text())
-
 
 
 class TestEnvyInitGitignore(EnvyTestCase):
@@ -665,6 +618,31 @@ class TestEnvyInitGitignore(EnvyTestCase):
         self._init()
         lines = self._gitignore.read_text().splitlines()
         self.assertEqual(["out/", *self._ENTRIES], lines)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need elevation on Windows")
+    def test_appends_through_a_link(self) -> None:
+        """A shared .gitignore stays shared."""
+        shared = self._project_dir / "shared-ignores"
+        shared.write_text("out/\n")
+        self._gitignore.symlink_to(shared.name)
+        self._init()
+        self.assertTrue(self._gitignore.is_symlink(), "the link became a file")
+        self.assertEqual(["out/", *self._ENTRIES], shared.read_text().splitlines())
+
+    @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0, "root writes anywhere")
+    def test_a_link_into_a_read_only_directory_only_warns(self) -> None:
+        """The project is complete without it."""
+        shared = self._temp_dir / "ro" / "ignores"
+        shared.parent.mkdir()
+        shared.write_text("out/\n")
+        self._gitignore.symlink_to(shared)
+        shared.parent.chmod(0o555)
+        self.addCleanup(shared.parent.chmod, 0o755)
+        result = self._init()
+        self.assertIn(".gitignore", result.stderr)
+        self.assertIn("Permission denied", result.stderr)
+        self.assertEqual("out/\n", shared.read_text())
+        self.assertTrue((self._project_dir / "envy.lua").exists())
 
     def test_leaves_the_file_alone_when_already_ignored(self) -> None:
         original = ".envy/\n.envy-cache-*\nout/\n"

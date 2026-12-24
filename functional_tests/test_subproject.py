@@ -368,6 +368,47 @@ class TestSubproject(EnvyTestCase):
         self.assertPathContains(run.stderr, "one/envy.lua")
         self.assertPathContains(run.stderr, "two/envy.lua")
 
+    def test_a_protected_loadenv_stays_in_the_subproject(self):
+        """Its directory and its globals, not the root's, though pcall hides the caller."""
+        self.write_sub()
+        for directory, name in ((self.tree, "root"), (self.sub, "sub")):
+            (directory / "m.lua").write_text(
+                f'return {{ said = "{name}:" .. tostring(WHO) }}\n', encoding="utf-8"
+            )
+        manifest = self.sub / "envy.lua"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + 'WHO = "sub"\nlocal ok, m = pcall(envy.loadenv, "m")\n'
+            "print(ok and m.said or m)\n",
+            encoding="utf-8",
+        )
+        top = self.write_super()
+        top.write_text(
+            top.read_text(encoding="utf-8").replace("local sub =", 'WHO = "root"\nlocal sub ='),
+            encoding="utf-8",
+        )
+        run = self.install(top, cwd=self.tree)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("sub:sub", run.stderr)
+
+    def test_an_entry_behind_a_hole_still_resolves_in_the_subproject(self):
+        """The root may take any one entry, wherever in the list it stands."""
+        manifest = self.write_sub()
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + "PACKAGES = { [1] = PACKAGES[2], [3] = PACKAGES[1] }\n",
+            encoding="utf-8",
+        )
+        top = self.write_super()
+        top.write_text(
+            f'-- @envy bin "envy-bin"\n-- @envy platforms "{test_config.HOST_PLATFORMS}"\n'
+            'PACKAGES = { envy.subproject("sub").PACKAGES[3] }\n',
+            encoding="utf-8",
+        )
+        run = self.install(top, cwd=self.tree)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("[local.subtool@v1] installed", run.stderr)
+
     def test_a_missing_subproject_names_the_argument_and_the_resolved_path(self):
         manifest = self.tree / "envy.lua"
         manifest.write_text(

@@ -52,6 +52,7 @@ if(DEFINED libarchive_SOURCE_DIR AND DEFINED libarchive_BINARY_DIR)
     # builds inherit the platform definitions instead of redefining POSIX
     # aliases like id_t.
     envy_patch_libarchive_cmakelists("${libarchive_SOURCE_DIR}" "${libarchive_BINARY_DIR}")
+    envy_patch_libarchive_read("${libarchive_SOURCE_DIR}")
 
     # Pre-configure zstd detection for libarchive (CHECK_FUNCTION_EXISTS can't
     # link against targets that haven't been built yet, so we hint the variables)
@@ -72,6 +73,17 @@ unset(_libarchive_archive)
 unset(_libarchive_archive_norm)
 unset(_libarchive_cmake)
 unset(_libarchive_sources)
+
+# umask(2) reports a mask only by setting one, for every thread at once; envy_umask
+# (src/platform_posix.cpp) answers without.
+if(NOT WIN32)
+    foreach(_target archive libarchive archive_static)
+        if(TARGET ${_target})
+            target_compile_definitions(${_target} PRIVATE umask=envy_umask)
+        endif()
+    endforeach()
+    unset(_target)
+endif()
 
 if(TARGET archive)
     add_library(libarchive::libarchive ALIAS archive)

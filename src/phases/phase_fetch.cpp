@@ -3,6 +3,7 @@
 #include "cache.h"
 #include "engine.h"
 #include "fetch.h"
+#include "fetch_git.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
@@ -11,6 +12,7 @@
 #include "sha256.h"
 #include "sol_util.h"
 #include "trace.h"
+#include "tree_hash.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "uri.h"
@@ -99,12 +101,26 @@ fetch_entry fetch_entry_parse(sol::table const &tbl, std::string_view context) {
   }
 
   return { .source = source.as<std::string>(),
-           .sha256 = sol_util_get_optional<std::string>(tbl, "sha256", context),
+           .sha256 = sol_util_get_sha256(tbl, context),
            .ref = sol_util_get_optional<std::string>(tbl, "ref", context),
            .post_data = sol_util_get_optional<std::string>(tbl, "post_data", context),
            .dest = sol_util_get_optional<std::string>(tbl, "dest", context),
            .submodules = parse_submodules(tbl, context) };
 }
+
+namespace {
+
+// A repository named by a relative path is `root`'s, like any other local source.
+std::string anchor_git_source(std::string const &source,
+                              std::optional<std::filesystem::path> const &root) {
+  std::filesystem::path const repo{ source };
+  return root && git_url_is_local(source) && !source.starts_with("file://") &&
+                 repo.is_relative()
+             ? (*root / repo).string()
+             : source;
+}
+
+}  // namespace
 
 fetch_request url_to_fetch_request(fetch_entry const &entry,
                                    std::filesystem::path const &dest,
@@ -121,6 +137,22 @@ fetch_request url_to_fetch_request(fetch_entry const &entry,
   }
   if (entry.submodules && !git) {
     throw_runtime_error({ "submodules requires a git source in ", context, ": ", url });
+  }
+  if (ref && !git) {
+    throw_runtime_error({ "ref requires a git source in ",
+                          context,
+                          ": ",
+                          url,
+                          " (did you mean ",
+                          url,
+                          ".git?)" });
+  }
+  if (entry.sha256 && git) {
+    throw_runtime_error({ "sha256 cannot verify a git source in ",
+                          context,
+                          ": ",
+                          url,
+                          " (a full commit id in 'ref' pins it)" });
   }
 
   switch (info.scheme) {
@@ -148,7 +180,7 @@ fetch_request url_to_fetch_request(fetch_entry const &entry,
       if (!ref.has_value() || ref->empty()) {
         throw_runtime_error({ "Git URLs require 'ref' field in ", context });
       }
-      return fetch_request_git{ .source = info.canonical,
+      return fetch_request_git{ .source = anchor_git_source(info.canonical, file_root),
                                 .destination = dest,
                                 .ref = *ref,
                                 .scheme = info.scheme,
@@ -176,18 +208,39 @@ struct fetch_spec {
   std::string sha256;
 };
 
-std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
-                                          std::filesystem::path const &fetch_dir,
-                                          std::filesystem::path const &stage_dir,
-                                          std::string const &key);
-std::vector<size_t> determine_downloads_needed(std::vector<fetch_spec> const &specs,
-                                               std::string const &identity);
-void execute_downloads(std::vector<fetch_spec> const &specs,
-                       std::vector<size_t> const &to_download_indices,
-                       std::string const &key,
-                       tui::section_handle section);
+// Each attempt fetches into an empty fetch/. What earlier ones left waits beside it,
+// however this one ends, and only a declared file that still matches its sha256 comes
+// back.
+void set_aside_prior_fetch(cache::scoped_entry_lock const *lock) {
+  std::error_code ec;
+  std::filesystem::permissions(lock->fetch_dir(),  // a verb may have made it read-only
+                               std::filesystem::perms::owner_all,
+                               std::filesystem::perm_options::add,
+                               ec);
+  std::vector<std::filesystem::directory_entry> const left{
+    std::filesystem::directory_iterator{ lock->fetch_dir() },
+    std::filesystem::directory_iterator{}
+  };
+  for (auto const &entry : left) {
+    std::filesystem::create_directories(lock->prior_fetch_dir());
+    std::filesystem::rename(entry.path(),
+                            lock->prior_fetch_dir() / entry.path().filename(),
+                            ec);
+    if (ec) { ec = tree_remove_insisting(entry.path()); }  // costs a download, no more
+    if (ec) {
+      throw_runtime_error({ "fetch: cannot clear ",
+                            entry.path(),
+                            " left by an earlier attempt: ",
+                            ec.message() });
+    }
+  }
+}
 
-bool run_programmatic_fetch(sol::protected_function fetch_func,
+void fetch_declared(sol::object const &fetch_obj,
+                    cache::scoped_entry_lock const *lock,
+                    pkg *p);
+
+void run_programmatic_fetch(sol::protected_function fetch_func,
                             cache::scoped_entry_lock *lock,
                             std::string const &identity,
                             engine &eng,
@@ -208,31 +261,13 @@ bool run_programmatic_fetch(sol::protected_function fetch_func,
       "FETCH",
       [&]() { return fetch_func(util_path_with_separator(tmp_dir), opts); }) };
 
-  bool should_mark_complete{ true };
   sol::object return_value{ result };
 
   if (return_value.get_type() == sol::type::none ||
       return_value.get_type() == sol::type::lua_nil) {
     // Imperative fetch: the function did its own downloading.
   } else if (return_value.is<std::string>() || return_value.is<sol::table>()) {
-    auto const fetch_specs{
-      parse_fetch_field(return_value, lock->fetch_dir(), lock->stage_dir(), identity)
-    };
-
-    if (!fetch_specs.empty()) {
-      auto const to_download{ determine_downloads_needed(fetch_specs, identity) };
-      execute_downloads(fetch_specs, to_download, identity, p->tui_section);
-
-      bool const has_git_repos =
-          std::any_of(fetch_specs.begin(), fetch_specs.end(), [](auto const &spec) {
-            return std::holds_alternative<fetch_request_git>(spec.request);
-          });
-
-      if (has_git_repos) {
-        tui::debug("fetch: git repos present — result not cacheable");
-        should_mark_complete = false;
-      }
-    }
+    fetch_declared(return_value, lock, p);
   } else {
     throw_runtime_error({ "Fetch function for ",
                           identity,
@@ -240,14 +275,12 @@ bool run_programmatic_fetch(sol::protected_function fetch_func,
                           sol::type_name(lua, return_value.get_type()),
                           ")" });
   }
-
-  // tmp_dir cleanup handled by lock destructor
-  return should_mark_complete;
 }
 
 fetch_spec create_fetch_spec(fetch_entry entry,
                              std::filesystem::path const &fetch_dir,
                              std::filesystem::path const &stage_dir,
+                             std::optional<std::filesystem::path> const &file_root,
                              std::unordered_set<std::string> &basenames,
                              std::string const &context) {
   std::string const &url{ entry.source };
@@ -272,10 +305,10 @@ fetch_spec create_fetch_spec(fetch_entry entry,
     }
   }
 
-  if (basenames.contains(basename)) {
+  // Without case on every platform: where the filesystem folds it, they are one file.
+  if (!basenames.insert(util_lower_ascii(basename)).second) {
     throw_runtime_error({ "Fetch filename collision: ", basename, " in ", context });
   }
-  basenames.insert(basename);
 
   auto const info{ uri_classify(url) };
 
@@ -284,35 +317,34 @@ fetch_spec create_fetch_spec(fetch_entry entry,
                                         ? stage_dir / basename
                                         : fetch_dir / basename };
 
-  return { .request = url_to_fetch_request(entry, dest, context),
+  return { .request = url_to_fetch_request(entry, dest, context, file_root),
            .sha256 = entry.sha256.value_or("") };
 }
 
-// Parse the fetch field from Lua into a vector of fetch_specs.
+// Parse the fetch field from Lua into a vector of fetch_specs, a relative local source
+// read from `file_root`.
 std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
                                           std::filesystem::path const &fetch_dir,
                                           std::filesystem::path const &stage_dir,
+                                          std::optional<std::filesystem::path> file_root,
                                           std::string const &key) {
   sol::type const fetch_type{ fetch_obj.get_type() };
+  std::unordered_set<std::string> basenames;
 
   switch (fetch_type) {
-    case sol::type::string: {
-      std::string const url{ fetch_obj.as<std::string>() };
-      std::string basename{ uri_extract_filename(url) };
-      if (basename.empty()) {
-        throw_runtime_error({ "Cannot extract filename from URL: ", url, " in ", key });
-      }
-      std::filesystem::path dest{ fetch_dir / basename };
-
-      return { { .request = url_to_fetch_request({ .source = url }, dest, key),
-                 .sha256 = "" } };
-    }
+    case sol::type::string:
+      return { create_fetch_spec({ .source = fetch_obj.as<std::string>() },
+                                 fetch_dir,
+                                 stage_dir,
+                                 file_root,
+                                 basenames,
+                                 key) };
 
     case sol::type::table: {
       std::vector<fetch_spec> specs;
-      std::unordered_set<std::string> basenames;
 
       sol::table tbl{ fetch_obj.as<sol::table>() };
+      std::string const what{ "spec '" + key + "': FETCH" };
 
       sol::object first_elem{ tbl[1] };
       sol::type first_elem_type{ first_elem.get_type() };
@@ -321,6 +353,7 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
         specs.push_back(create_fetch_spec(fetch_entry_parse(entry_tbl, key),
                                           fetch_dir,
                                           stage_dir,
+                                          file_root,
                                           basenames,
                                           key));
       } };
@@ -328,9 +361,9 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
       if (first_elem_type == sol::type::none || first_elem_type == sol::type::lua_nil) {
         process_table_entry(tbl);
       } else if (first_elem_type == sol::type::string) {
-        size_t const len{ tbl.size() };
-        for (size_t i = 1; i <= len; ++i) {
-          sol::object elem{ tbl[i] };
+        size_t i{ 0 };
+        for (auto const &elem : sol_util_list(tbl, what)) {
+          ++i;
           if (!elem.is<std::string>()) {
             throw_runtime_error({ "Array element ", i, " must be string in ", key });
           }
@@ -339,13 +372,14 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
           specs.push_back(create_fetch_spec({ .source = std::move(url) },
                                             fetch_dir,
                                             stage_dir,
+                                            file_root,
                                             basenames,
                                             key));
         }
       } else if (first_elem_type == sol::type::table) {
-        size_t const len{ tbl.size() };
-        for (size_t i = 1; i <= len; ++i) {
-          sol::object elem_obj{ tbl[i] };
+        size_t i{ 0 };
+        for (auto const &elem_obj : sol_util_list(tbl, what)) {
+          ++i;
           if (!elem_obj.is<sol::table>()) {
             throw_runtime_error({ "FETCH for ",
                                   key,
@@ -369,16 +403,18 @@ std::vector<fetch_spec> parse_fetch_field(sol::object const &fetch_obj,
   }
 }
 
-// Check cache and determine which files need downloading.
+// Move the files that still match their sha256 from `prior` into place; returns the rest.
 std::vector<size_t> determine_downloads_needed(std::vector<fetch_spec> const &specs,
+                                               std::filesystem::path const &prior,
                                                std::string const &identity) {
   std::vector<size_t> to_download;
 
   for (size_t i = 0; i < specs.size(); ++i) {
     auto const &spec{ specs[i] };
     auto const &dest{ get_destination(spec.request) };
+    auto const kept{ prior / dest.filename() };
 
-    if (!std::filesystem::exists(dest)) {  // File doesn't exist: download
+    if (std::error_code ec; !std::filesystem::is_regular_file(kept, ec)) {
       to_download.push_back(i);
       continue;
     }
@@ -386,23 +422,21 @@ std::vector<size_t> determine_downloads_needed(std::vector<fetch_spec> const &sp
     if (spec.sha256.empty()) {  // No SHA256: always re-download (no cache trust)
       tui::debug("fetch: %s has no sha — always downloads",
                  dest.filename().string().c_str());
-      std::filesystem::remove(dest);
       to_download.push_back(i);
       continue;
     }
 
-    // File exists with SHA256 - verify cached version
     try {
-      sha256_verify(spec.sha256, sha256(dest));
+      sha256_verify(spec.sha256, sha256(kept));
+      std::filesystem::rename(kept, dest);
       tui::debug("fetch: %s cached (sha ok)", dest.filename().string().c_str());
       ENVY_TRACE(download_skipped,
                  identity,
                  .url = get_source(spec.request),
                  .reason = "cached, sha256 verified");
-    } catch (std::exception const &e) {  // hash mismatch, delete and re-download
+    } catch (std::exception const &e) {
       tui::debug("fetch: %s sha mismatch — re-downloading",
                  dest.filename().string().c_str());
-      std::filesystem::remove(dest);
       to_download.push_back(i);
     }
   }
@@ -465,6 +499,7 @@ void execute_downloads(std::vector<fetch_spec> const &specs,
                      result->resolved_destination.filename().string().c_str());
         } catch (std::exception const &e) {
           errors.push_back(get_source(specs[spec_idx].request) + ": " + e.what());
+          tree_remove_best_effort(get_destination(specs[spec_idx].request));
         }
       }
     }
@@ -489,10 +524,24 @@ void execute_downloads(std::vector<fetch_spec> const &specs,
 }
 
 // fetch = "source" or fetch = {source="..."} or fetch = {{...}}
-// Returns true if fetch should be marked complete (cacheable), false otherwise
-bool run_declarative_fetch(sol::object const &fetch_obj,
+void fetch_declared(sol::object const &fetch_obj,
+                    cache::scoped_entry_lock const *lock,
+                    pkg *p) {
+  std::string const &identity{ p->cfg->identity };
+  auto const specs{ parse_fetch_field(
+      fetch_obj,
+      lock->fetch_dir(),
+      lock->stage_dir(),
+      p->spec_file_path ? std::optional{ p->spec_file_path->parent_path() } : std::nullopt,
+      identity) };
+  execute_downloads(specs,
+                    determine_downloads_needed(specs, lock->prior_fetch_dir(), identity),
+                    identity,
+                    p->tui_section);
+}
+
+void run_declarative_fetch(sol::object const &fetch_obj,
                            cache::scoped_entry_lock *lock,
-                           std::string const &identity,
                            engine &eng,
                            pkg *p) {
   // A submodules predicate is Lua run on fetch's workers: it gets FETCH's envy.* context.
@@ -507,31 +556,7 @@ bool run_declarative_fetch(sol::object const &fetch_obj,
   std::filesystem::create_directories(lock->stage_dir(), ec);
   if (ec) { throw_runtime_error({ "Failed to create stage directory: ", ec.message() }); }
 
-  auto const fetch_specs{
-    parse_fetch_field(fetch_obj, lock->fetch_dir(), lock->stage_dir(), identity)
-  };
-  if (fetch_specs.empty()) { return true; }  // No specs = cacheable (nothing to do)
-
-  execute_downloads(fetch_specs,
-                    determine_downloads_needed(fetch_specs, identity),
-                    identity,
-                    p->tui_section);
-
-  // Check if git repos - if so, don't mark fetch complete (git clones are not cacheable)
-  bool const has_git_repos{ std::any_of(fetch_specs.begin(),
-                                        fetch_specs.end(),
-                                        [](auto const &spec) {
-                                          return std::holds_alternative<fetch_request_git>(
-                                              spec.request);
-                                        }) };
-
-  if (has_git_repos) {
-    tui::debug(
-        "phase fetch: skipping fetch completion marker (git repos are not cacheable)");
-    return false;
-  }
-
-  return true;  // Mark complete
+  fetch_declared(fetch_obj, lock, p);
 }
 
 }  // namespace
@@ -544,32 +569,34 @@ void run_fetch_phase(pkg *p, engine &eng) {
   cache::scoped_entry_lock *lock = p->lock.get();
   if (!lock) { return; }  // cache hit — nothing to fetch
 
-  if (lock->is_fetch_complete()) { return; }
+  if (lock->use_fetch_import()) {  // FETCH ran elsewhere
+    lock->mark_fetched();
+    return;
+  }
 
   std::string const &identity{ p->cfg->identity };
+  tui_actions::await_release_tracked(lock->fetch_dir(), p->tui_section, identity);
+  set_aside_prior_fetch(lock);
 
   auto const lua_acc{ p->lua.lock() };
   sol::state_view lua_view{ *lua_acc };
   sol::object fetch_obj{ lua_view["FETCH"] };
 
-  bool should_mark_complete{ true };
-
   if (!fetch_obj.valid()) {
-    return;  // no FETCH field
+    // no FETCH field
   } else if (fetch_obj.is<sol::protected_function>()) {
-    should_mark_complete = run_programmatic_fetch(fetch_obj.as<sol::protected_function>(),
-                                                  lock,
-                                                  identity,
-                                                  eng,
-                                                  p);
+    run_programmatic_fetch(fetch_obj.as<sol::protected_function>(),
+                           lock,
+                           identity,
+                           eng,
+                           p);
   } else if (fetch_obj.is<std::string>() || fetch_obj.is<sol::table>()) {
-    should_mark_complete = run_declarative_fetch(fetch_obj, lock, identity, eng, p);
+    run_declarative_fetch(fetch_obj, lock, eng, p);
   } else {
     throw_runtime_error(
         { "Fetch field must be nil, string, table, or function in ", identity });
   }
-
-  if (should_mark_complete) { lock->mark_fetch_complete(); }
+  lock->mark_fetched();
 }
 
 }  // namespace envy

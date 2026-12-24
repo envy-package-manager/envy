@@ -5,6 +5,7 @@ error handling, and basic integration scenarios.
 """
 
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -12,11 +13,27 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import urlsplit
 import unittest
 
 from . import test_config
 from .env import EnvyTestCase
+from .git_server import GitServer
+
+
+class HeldGitServer(GitServer):
+    """Answers nobody until `go` is set; `asked` once somebody has connected."""
+
+    def __init__(self, root: Path):
+        self.asked, self.go = threading.Event(), threading.Event()
+        super().__init__(root)
+
+    def _serve(self, conn: socket.socket) -> None:
+        self.asked.set()
+        self.go.wait(test_config.floored_timeout(30))
+        super()._serve(conn)
 
 
 def _is_macos_ci_sanitizer_build() -> bool:
@@ -268,6 +285,26 @@ class TestFetchGit(EnvyTestCase):
         self.assertEqual(["transfer"], self._retry_reasons(f"https://127.0.0.1:{port}/x.git",
                                                            git_timeout_ms=10000))
 
+    def test_a_missing_local_repository_is_named_at_once(self):
+        """Not retried for a minute and a half as an "unsupported URL protocol"."""
+        (self.work / "file.git").write_text("not a directory")
+        for name in ("typo.git", "file.git"):
+            repo = self.work / name
+            spec = self.write_spec(
+                "local_git.lua", 'IDENTITY = "local.local_git@v1"\n'
+                f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{"0" * 40}" }}\n')
+            manifest = test_config.write_spec_manifest(
+                self.work, [("local.local_git@v1", spec)])
+            for args in (["fetch", repo, self.work / "out", "--ref", "main"],
+                         ["install", "--manifest", manifest], ["git-resolve", repo, "main"]):
+                with self.subTest(repo=name, command=args[0]):
+                    run = self.run_envy(*args, env={
+                        **os.environ, "ENVY_FETCH_ATTEMPTS": "2",
+                        "ENVY_FETCH_RETRY_BASE_MS": "1"})
+                    self.assertNotEqual(0, run.returncode)
+                    self.assertEqual([], run.events("download_retry"))
+                    self.assertPathContains(run.stderr, f"no git repository at {repo}")
+
     def test_nonexistent_repository(self):
         """Non-existent repository URL should fail."""
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -335,6 +372,82 @@ class TestFetchGit(EnvyTestCase):
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("ref", result.stderr.lower())
+
+    def fetch_into(self, dest: Path, repo: Path, ref: str):
+        return test_config.run(
+            [str(self.envy), "fetch", str(repo), str(dest), "--ref", ref],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_a_directory_with_files_in_it_is_refused(self):
+        """A clone once began by deleting whatever the destination held."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        dest = self.make_temp_dir("mine")
+        (dest / "notes").mkdir()
+        (dest / "notes" / "n.txt").write_text("precious")
+        for ref in ("nosuch", "main"):
+            with self.subTest(ref):
+                result = self.fetch_into(dest, repo, ref)
+                self.assertNotEqual(0, result.returncode, result.stderr)
+                self.assertEqual("precious", (dest / "notes" / "n.txt").read_text())
+                self.assertIn("not an empty directory", result.stderr)
+
+    def test_a_failed_clone_leaves_the_destination_as_it_was(self):
+        """So correcting the ref and running it again is not refused."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        empty = self.make_temp_dir("empty")
+        for dest, was_there in ((empty, True), (empty / "new", False)):
+            with self.subTest(was_there=was_there):
+                self.assertNotEqual(0, self.fetch_into(dest, repo, "nosuch").returncode)
+                self.assertEqual(was_there, dest.exists())
+                self.assertEqual([], list(dest.glob("*")))
+        result = self.fetch_into(empty, repo, "main")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("from git", (empty / "g.txt").read_text())
+
+    def test_a_second_clone_into_one_place_leaves_the_first_alone(self):
+        """Two `make -j` targets, say: the second once deleted the first's clone, and the
+        first then deleted the second's."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        for name, was_there in (("empty", True), ("new", False)):
+            with self.subTest(was_there=was_there):
+                dest = self.work / name
+                if was_there:
+                    dest.mkdir()
+                server = HeldGitServer(repo.parent)
+                self.addCleanup(server.close)
+                self.addCleanup(server.go.set)
+                first = subprocess.Popen(
+                    [str(self.envy), "fetch", f"git://127.0.0.1:{server.port}/{repo.name}",
+                     str(dest), "--ref", "main"], stderr=subprocess.PIPE, text=True)
+                self.addCleanup(first.communicate)
+                self.addCleanup(first.kill)
+                self.assertTrue(server.asked.wait(test_config.floored_timeout(20)))
+                second = self.fetch_into(dest, repo, "main")
+                self.assertNotEqual(0, second.returncode, "the first already has it")
+                self.assertIn("another envy fetch is cloning into", second.stderr)
+                server.go.set()
+                stderr = first.communicate(timeout=test_config.floored_timeout(20))[1]
+                self.assertEqual(0, first.returncode, stderr)
+                self.assertEqual({".git", "g.txt"}, {p.name for p in dest.iterdir()})
+
+    def test_a_refused_clone_deletes_nothing(self):
+        """Not even what an interrupted one left, which only a clone that may go ahead clears."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        dest = self.make_temp_dir("mine")
+        left = dest / ".envy-tmp-clone" / "half"
+        left.parent.mkdir()
+        left.write_text("a clone")
+        (dest / "n.txt").write_text("precious")
+        self.assertNotEqual(0, self.fetch_into(dest, repo, "main").returncode)
+        self.assertEqual({".envy-tmp-clone", "n.txt"}, {p.name for p in dest.iterdir()})
+        self.assertEqual("a clone", left.read_text())
+
+        (dest / "n.txt").unlink()
+        result = self.fetch_into(dest, repo, "main")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({".git", "g.txt"}, {p.name for p in dest.iterdir()})
 
     # ========================================================================
     # Edge Cases
@@ -503,6 +616,166 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
         self.assertIn("local.fetch_git_parallel_declarative@v1", result.stderr)
+
+
+class TestGitThroughAProxy(EnvyTestCase):
+    """http(s)_proxy carries git as it does every other download: behind a proxy no host
+    resolves, so a git source that ignored it could never be fetched."""
+
+    def test_fetch_and_resolve_reach_the_proxy(self):
+        schemes = {"https": "CONNECT nohost.invalid:443",
+                   "http": "GET http://nohost.invalid/r.git/info/refs"}
+        for scheme, asks in schemes.items():
+            url = f"{scheme}://nohost.invalid/r.git"
+            for args in (["fetch", url, self.work / f"out-{scheme}", "--ref", "main"],
+                         ["git-resolve", url, "main"]):
+                with self.subTest(command=args[0], scheme=scheme):
+                    proxy, seen = self.refusing_proxy()
+                    env = {k: v for k, v in test_config.get_test_env().items()
+                           if k.lower() not in ("no_proxy", "http_proxy", "https_proxy")}
+                    run = self.run_envy(*args, env={**env, "http_proxy": proxy,
+                                                    "https_proxy": proxy})
+                    self.assertNotEqual(0, run.returncode)
+                    self.assertTrue(any(line.startswith(asks) for line in seen),
+                                    f"proxy saw {seen}; {run.stderr}")
+
+    def through(self, url: str, **proxies: str) -> str:
+        """What `envy fetch` of the repo at `url` says with only `proxies` set."""
+        env = {k: v for k, v in test_config.get_test_env().items()
+               if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy")}
+        run = self.run_envy("fetch", url, self.work / "out", "--ref", "main",
+                            env={**env, **proxies})
+        self.assertNotEqual(0, run.returncode)
+        return run.stderr
+
+    def test_no_proxy_covers_what_it_covers_for_other_downloads(self):
+        """As curl reads it: blanks separate names too, a name covers what is below it, and
+        a network covers its addresses."""
+        server, _ = self.refusing_proxy(status=404)
+        nohost = "http://git.nohost.invalid"
+        reserved = "http://192.0.2.1"  # WinHTTP sends no proxy a request to this host itself
+        for no_proxy, host, direct in (("localhost, 127.0.0.1", server, True),
+                                       ("localhost 127.0.0.1", server, True),
+                                       ("127.0.0.0/8", server, True),
+                                       ("192.0.2.0/33", reserved, False),
+                                       ("10.0.0.0/8,2.0.2.1", reserved, False),
+                                       ("NoHost.invalid", nohost, True),
+                                       (".nohost.invalid", nohost, True),
+                                       ("*", nohost, True),
+                                       ("host.invalid,git", nohost, False)):
+            with self.subTest(no_proxy=no_proxy, host=host):
+                proxy, seen = self.refusing_proxy()
+                err = self.through(f"{host}/r.git", http_proxy=proxy, no_proxy=no_proxy)
+                self.assertEqual(direct, not seen, f"proxy saw {seen}; {err}")
+
+    @unittest.skipIf(sys.platform == "win32", "names there have no case")
+    def test_an_uppercase_http_proxy_is_no_setting(self):
+        """A CGI server sets HTTP_PROXY from a request's Proxy header, so curl ignores it."""
+        proxy, seen = self.refusing_proxy()
+        self.through("http://nohost.invalid/r.git", HTTP_PROXY=proxy)
+        self.assertEqual([], seen)
+
+    def test_a_socks_proxy_is_refused_by_name(self):
+        proxy, seen = self.refusing_proxy()
+        address = proxy.replace("http:", "socks5h:")
+        for scheme in ("http", "https"):
+            with self.subTest(scheme):
+                err = self.through(f"{scheme}://nohost.invalid/r.git",
+                                   **{f"{scheme}_proxy": address})
+                self.assertIn("git here needs an http:// proxy, not socks5h://", err)
+        self.assertEqual([], seen)
+
+    @unittest.skipIf(shutil.which("git") is None, "git binary not available")
+    def test_an_http_proxy_answers_for_the_server(self):
+        repo = self.work / "r.git"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo)]
+        repo.mkdir()
+        (repo / "file.txt").write_text("through the proxy", encoding="utf-8")
+        for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "m"]):
+            subprocess.run([*git, *args], check=True)
+        root = self.work
+
+        class Proxy(BaseHTTPRequestHandler):  # serves nohost.invalid as git's own server does
+            def relay(self):
+                url = urlsplit(self.path)
+                assert url.netloc == "nohost.invalid", self.path
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                env = {**os.environ, "GIT_PROJECT_ROOT": str(root), "GIT_HTTP_EXPORT_ALL": "1",
+                       "REQUEST_METHOD": self.command, "PATH_INFO": url.path,
+                       "QUERY_STRING": url.query, "CONTENT_LENGTH": str(len(sent)),
+                       "CONTENT_TYPE": self.headers.get("Content-Type", "")}
+                head, _, body = subprocess.run(
+                    ["git", "http-backend"], input=sent, env=env, stdout=subprocess.PIPE,
+                    check=True).stdout.partition(b"\r\n\r\n")
+                self.send_response(200)
+                for line in head.decode().splitlines():
+                    self.send_header(*line.split(": ", 1))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = relay  # noqa: N815 -- http.server's names
+
+            def log_message(self, *_args):
+                return
+
+        env = {k: v for k, v in test_config.get_test_env().items()
+               if k.lower() not in ("no_proxy", "http_proxy", "https_proxy")}
+        out = self.work / "out"
+        run = self.run_envy("fetch", "http://nohost.invalid/r.git", out, "--ref", "main",
+                            env={**env, "http_proxy": self.serve_handler(Proxy)})
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("through the proxy", (out / "file.txt").read_text(encoding="utf-8"))
+
+
+@unittest.skipIf(shutil.which("git") is None, "git binary not available")
+class TestCheckoutBytes(EnvyTestCase):
+    """One package key is one set of bytes, so a checkout is what the commit holds and its
+    own .gitattributes asks for, whatever line endings the host's git config wants."""
+
+    IDENTITY = "local.git_bytes@v1"
+
+    def install_with(self, home: Path) -> dict[str, bytes]:
+        """The payload a fresh cache gets on a host whose HOME is `home`."""
+        self.cache_root = self.make_temp_dir("cache")
+        env = {**test_config.get_test_env(), "HOME": str(home), "USERPROFILE": str(home),
+               "XDG_CONFIG_HOME": str(home / ".config")}
+        run = self.install(self.manifest, env=env)
+        self.assertEqual(0, run.returncode, run.stderr)
+        tree = self.pkg_entries(self.IDENTITY)[0] / "pkg" / "bytes.git"
+        return {n: (tree / n).read_bytes() for n in ("run.sh", "run.bat", "data.bin")}
+
+    def test_the_hosts_git_config_changes_no_byte(self):
+        repo = self.make_git_repo({".gitattributes": "* text=auto\n*.bat text eol=crlf\n"
+                                                     "*.bin -text\n"}, label="bytes")
+        (repo / "run.sh").write_bytes(b"#!/bin/sh\necho hi\n")
+        (repo / "run.bat").write_bytes(b"@echo hi\r\n")
+        (repo / "data.bin").write_bytes(b"a\nb\r\nc\n")
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-m", "bytes", cwd=repo)
+        sha = self.git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+        spec = self.write_spec(
+            "git_bytes.lua",
+            f'IDENTITY = "{self.IDENTITY}"\n'
+            f'FETCH = {{ source = "{self.lua_path(repo)}", ref = "{sha}" }}\n')
+        self.manifest = test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+
+        want = {"run.sh": b"#!/bin/sh\necho hi\n", "run.bat": b"@echo hi\r\n",
+                "data.bin": b"a\nb\r\nc\n"}
+        for label, files in {
+            "nothing": {},
+            "autocrlf": {".gitconfig": "[core]\n\tautocrlf = true\n"},
+            "eol": {".gitconfig": "[core]\n\teol = crlf\n"},
+            "attributesFile": {".gitconfig": "[core]\n\tattributesFile = ~/attrs\n",
+                               "attrs": "* text eol=crlf\n"},
+            "default attributes": {".config/git/attributes": "* text eol=crlf\n"},
+        }.items():
+            with self.subTest(host=label):
+                home = self.make_temp_dir("home")
+                for rel, text in files.items():
+                    (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (home / rel).write_text(text, encoding="utf-8")
+                self.assertEqual(want, self.install_with(home))
 
 
 if __name__ == "__main__":

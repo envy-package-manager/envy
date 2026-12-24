@@ -25,10 +25,16 @@ manifest strings); this builds the environment on top of it.
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import (
+    BaseHTTPRequestHandler,
+    SimpleHTTPRequestHandler,
+    ThreadingHTTPServer,
+)
 from pathlib import Path
 
 from . import test_config
@@ -215,16 +221,71 @@ class EnvyTestCase(unittest.TestCase):
     def install(self, manifest: Path, *extra, **kwargs) -> EnvyRun:
         return self.run_envy("install", "--manifest", manifest, *extra, **kwargs)
 
+    # -- handshakes with a running envy -------------------------------------
+
+    def await_condition(self, predicate, what: str, proc=None, timeout: float = 30.0):
+        """Poll until `predicate` holds and return its value; fail, naming `what` was
+        awaited, once `proc` has exited without it or time (floored) runs out."""
+        deadline = time.monotonic() + test_config.floored_timeout(timeout)
+        while True:
+            exited = proc is not None and proc.poll() is not None  # before the last look
+            if value := predicate():
+                return value
+            self.assertFalse(exited, f"never saw {what}: the process exited")
+            self.assertLess(time.monotonic(), deadline, f"never saw {what}: timed out")
+            time.sleep(0.01)
+
+    @staticmethod
+    def wait_for_file_cmd(path: Path) -> str:
+        """A default-shell command that blocks until `path` exists.
+
+        Bounded so a broken handshake fails the test instead of wedging the run.
+        """
+        target = path.as_posix()
+        if sys.platform == "win32":
+            return (
+                f"for ($i=0; $i -lt 1200; $i++) {{ if (Test-Path '{target}') {{ break }}; "
+                "Start-Sleep -Milliseconds 100 }"
+            )
+        return (
+            f"i=0; while [ $i -lt 1200 ]; do [ -f '{target}' ] && break; "
+            "sleep 0.1; i=$((i+1)); done"
+        )
+
+    # -- stub servers -------------------------------------------------------
+
     def serve_directory(self, directory: Path, requests: list[str] | None = None) -> str:
         """Serve `directory` over HTTP for the test's lifetime; returns the base URL.
 
-        The port comes from the OS and contents are read per request, so a test can
-        change what a fixed URL returns between runs. `requests` logs every path asked.
+        Contents are read per request, so a test can change what a fixed URL returns
+        between runs. `requests` logs every path asked.
         """
-        server = ThreadingHTTPServer(
-            ("127.0.0.1", 0),
-            partial(QuietHTTPHandler, directory=str(directory), requests=requests),
+        return self.serve_handler(
+            partial(QuietHTTPHandler, directory=str(directory), requests=requests)
         )
+
+    def refusing_proxy(self, status: int = 403) -> tuple[str, list[str]]:
+        """An HTTP proxy that answers everything with `status`; its url, and the request
+        lines it got."""
+        seen: list[str] = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def refuse(self):
+                seen.append(self.requestline)
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_CONNECT = refuse  # noqa: N815 -- http.server's names
+
+            def log_message(self, *_args):
+                return
+
+        return self.serve_handler(Proxy), seen
+
+    def serve_handler(self, handler) -> str:
+        """Serve `handler` on a port from the OS until the test ends; returns the base URL."""
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         thread = test_config.serve_in_thread(server)
 
         def stop():
@@ -238,8 +299,7 @@ class EnvyTestCase(unittest.TestCase):
             thread.join(timeout=SERVER_SHUTDOWN_TIMEOUT_S)
             if thread.is_alive():
                 raise AssertionError(
-                    f"stub HTTP server for {directory} did not stop within "
-                    f"{SERVER_SHUTDOWN_TIMEOUT_S}s"
+                    f"stub HTTP server did not stop within {SERVER_SHUTDOWN_TIMEOUT_S}s"
                 )
 
         self.addCleanup(stop)

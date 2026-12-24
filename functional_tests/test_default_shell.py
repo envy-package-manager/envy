@@ -426,6 +426,33 @@ PACKAGES = {{
         )
         self.assertEqual([], run.events("default_shell_resolved"))
 
+    def test_a_pair_for_another_platform_needs_no_interpreter(self):
+        """A payload waits for the shell its dependencies' pairs may need: those that run."""
+        interp = self._spec("interp", SPEC_INTERPRETER)
+        dep = self.write_spec("dep.lua", """IDENTITY = "local.dep@v1"
+USER_MANAGED = true
+SETUP = {
+  there = { PLATFORMS = { envy.PLATFORM == "windows" and "linux" or "windows" },
+            CHECK = "exit 0", INSTALL = "exit 0" },
+  here = { CHECK = "exit 0", INSTALL = "exit 0" },
+}
+""")
+        top = self._spec("top", """IDENTITY = "local.top@v1"
+DEPENDENCIES = {{ {{ spec = "local.dep@v1", source = "dep.lua" }} }}
+FETCH = {{ source = "{ARCHIVE}", sha256 = "{HASH}" }}
+""")
+        manifest = self.write_manifest(f"""
+PACKAGES = {{
+  {{ spec = "local.ds_interp@v1", source = "{self.lua_path(interp)}" }},
+  {{ spec = "local.dep@v1", source = "{self.lua_path(dep)}", setup = {{ "there" }} }},
+  {{ spec = "local.top@v1", source = "{self.lua_path(top)}" }},
+}}
+{SHELL_FN}""")
+        run = self.run_envy("install", "local.top@v1", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(self.pkg_complete("local.top@v1"))
+        self.assertFalse(self.pkg_complete("local.ds_interp@v1"), run.stderr)
+
     # -- declaration errors -------------------------------------------------
 
     def test_product_without_depends_is_refused(self):
@@ -566,3 +593,101 @@ DEFAULT_SHELL = {
         run = self.install(manifest)
         self.assertNotEqual(0, run.returncode)
         self.assertIn("DEPENDS requires SHELL to be a function", run.stderr)
+
+
+class TestTheShellIsInTheHash(EnvyTestCase):
+    """A payload is keyed by the DEFAULT_SHELL that ran its scripts. This one is a script
+    of the project's own, naming itself in what it builds."""
+
+    TOOL = """
+import sys
+open("built-by", "w").write("{flavor}" + "".join(sys.argv[1:-1]))
+"""
+    PY = Path(sys.executable).as_posix()
+
+    def setUp(self):
+        super().setUp()
+        self.specs = self.make_temp_dir("specs")
+        self.write_spec("app.lua", 'IDENTITY = "local.app@v1"\nFETCH = function() end\n'
+                                   'STAGE = "echo hi > out"\n', self.specs)
+
+    def project(self, shell: str, flavor: str = "one", rows: str = "") -> Path:
+        root = self.make_temp_dir("project")
+        (root / "shell.py").write_text(self.TOOL.format(flavor=flavor))
+        app = self.lua_path(self.specs / "app.lua")
+        return self.write_manifest(
+            f'local sh = envy.PROJECT_ROOT .. "/shell.py"\n{shell}\nPACKAGES = {{ {{ spec = "local.app@v1", source = "{app}" }}, {rows} }}\n',
+            root)
+
+    def file_shell(self, args: str = "sh") -> str:
+        return f'{{ file = {{ "{self.PY}", {args} }}, ext = ".txt" }}'
+
+    def built(self, name: str = "app") -> list[str]:
+        return sorted(f.read_text() if (f := e / "pkg" / "built-by").exists() else "built-in"
+                      for e in self.pkg_entries(f"local.{name}@v1"))
+
+    def install_ok(self, manifest: Path, *args) -> None:
+        run = self.install(manifest, *args)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_each_shell_builds_its_own(self):
+        value = f"DEFAULT_SHELL = {self.file_shell()}"
+        def fn(kind: str) -> str:
+            return (f'local k = {{ kind = "{kind}" }}\n'
+                    f"DEFAULT_SHELL = function() return {self.file_shell('sh, k.kind')} end")
+        for shell, flavor, want in (
+            ("", "one", "built-in"),
+            (value, "one", "one"),
+            (value, "two", "two"),
+            (fn("x"), "one", "onex"),
+            (fn("y"), "one", "oney"),
+            (fn("y"), "two", "twoy"),
+        ):
+            with self.subTest(want=want):
+                before = self.built()
+                for _ in range(2):  # another checkout of the same project shares it
+                    self.install_ok(self.project(shell, flavor))
+                self.assertEqual(sorted([*before, want]), self.built())
+
+    def test_a_function_that_finds_its_own_way_in_is_the_projects_alone(self):
+        """No hash can see which file it names, so no other project may share the result."""
+        for flavor in ("one", "two"):
+            self.install_ok(self.project(
+                "DEFAULT_SHELL = function() return "
+                + self.file_shell('envy.PROJECT_ROOT .. "/shell.py"') + " end", flavor))
+        self.assertEqual(["one", "two"], self.built())
+
+    def test_naming_the_builtin_changes_nothing(self):
+        self.install_ok(self.project(""))
+        name = "POWERSHELL" if sys.platform == "win32" else "BASH"
+        self.install_ok(self.project(f"DEFAULT_SHELL = ENVY_SHELL.{name}"))
+        self.assertEqual(["built-in"], self.built())
+
+    def test_what_runs_no_script_is_not_keyed_by_it(self):
+        self.write_spec("app.lua", 'IDENTITY = "local.app@v1"\n'
+                                   f'FETCH = "{self.lua_path(self.specs / "data.txt")}"\n',
+                        self.specs)
+        (self.specs / "data.txt").write_text("data")
+        self.install_ok(self.project(""))
+        self.install_ok(self.project(f"DEFAULT_SHELL = {self.file_shell()}"))
+        self.assertEqual(1, len(self.pkg_entries("local.app@v1")))
+
+    def test_a_bootstrap_package_has_one_build(self):
+        """A depot's tool, and what it depends on, always get the built-in: not only once a
+        depot is consulted, nor only when what makes them bootstrap packages is asked for."""
+        self.write_spec("lib.lua", 'IDENTITY = "local.lib@v1"\nFETCH = function() end\n'
+                                   'STAGE = "echo hi > out"\n', self.specs)
+        self.write_spec("tool.lua", 'IDENTITY = "local.tool@v1"\nFETCH = function() end\n'
+                                    'DEPENDENCIES = { { spec = "local.lib@v1", source = "lib.lua"'
+                                    ' } }\nSTAGE = "echo hi > out"\n', self.specs)
+        rows = ", ".join(f'{{ spec = "local.{n}@v1", source = '
+                         f'"{self.lua_path(self.specs / n)}.lua" }}' for n in ("tool", "lib"))
+        shell = (f"DEFAULT_SHELL = function() return {self.file_shell()} end\n"
+                 'PACKAGE_DEPOTS = { { DEPENDS = { "local.tool@v1" },'
+                 " FETCH = function() return {} end } }")
+        for args in (["local.lib"], ["local.lib", "--ignore-depot"], ["--ignore-depot"], []):
+            with self.subTest(args=args):
+                self.install_ok(self.project(shell, rows=rows), *args)
+                self.assertEqual(["built-in"], self.built("lib"))
+        self.assertEqual(["built-in"], self.built("tool"))
+        self.assertEqual(["one"], self.built())

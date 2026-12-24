@@ -4,6 +4,8 @@
 #include "fetch_error.h"
 #include "fetch_git.h"
 #include "fetch_http.h"
+#include "libgit2_util.h"
+#include "parallel.h"
 #include "platform.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -11,6 +13,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -23,11 +26,15 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
 namespace envy {
 namespace {
+
+// Per fetch() call: each holds a socket and an open file, and servers throttle floods.
+constexpr unsigned kMaxTransfers{ 16 };
 
 std::filesystem::path prepare_destination(std::filesystem::path destination) {
   if (destination.empty()) {
@@ -61,39 +68,32 @@ std::filesystem::path resolve_file_path(
 fetch_result fetch_local_file(std::string const &canonical_path,
                               std::filesystem::path const &destination,
                               std::optional<std::filesystem::path> const &file_root) {
-  auto const source{ resolve_file_path(canonical_path, file_root) };
+  auto const named{ resolve_file_path(canonical_path, file_root) };
 
   // Validate source exists
   std::error_code ec;
-  if (!std::filesystem::exists(source, ec)) {
-    throw_runtime_error({ "fetch: source file does not exist: ", source });
+  if (!std::filesystem::exists(named, ec)) {
+    throw_runtime_error({ "fetch: source file does not exist: ", named });
   }
   if (ec) {
-    throw_runtime_error({ "fetch: failed to check source: ", source, ": ", ec.message() });
+    throw_runtime_error({ "fetch: failed to check source: ", named, ": ", ec.message() });
+  }
+
+  bool const is_directory{ std::filesystem::is_directory(named, ec) };
+  if (ec) {
+    throw_runtime_error(
+        { "fetch: failed to check if source is directory: ", named, ": ", ec.message() });
+  }
+  // A directory named through a link is the one it names; links inside it stay links.
+  auto const source{ is_directory ? util_canonical_path(named) : named };
+  if (is_directory && util_path_inside(util_canonical_path(destination), source)) {
+    throw_runtime_error({ "fetch: destination ", destination, " is inside its source" });
   }
 
   auto const dest{ prepare_destination(destination) };
 
-  bool const is_directory{ std::filesystem::is_directory(source, ec) };
-  if (ec) {
-    throw_runtime_error(
-        { "fetch: failed to check if source is directory: ", source, ": ", ec.message() });
-  }
-
   if (is_directory) {
-    std::filesystem::copy(source,
-                          dest,
-                          std::filesystem::copy_options::recursive |
-                              std::filesystem::copy_options::overwrite_existing,
-                          ec);
-    if (ec) {
-      throw_runtime_error({ "fetch: failed to copy directory: ",
-                            source,
-                            " -> ",
-                            dest,
-                            ": ",
-                            ec.message() });
-    }
+    tree_copy(source, dest, tree_list(source), "fetch");
   } else {
     std::filesystem::copy_file(source,
                                dest,
@@ -110,6 +110,36 @@ fetch_result fetch_local_file(std::string const &canonical_path,
                        .resolved_destination = dest };
 }
 
+// As git clone: only a new or an empty destination, left as it was found on failure, so
+// the caller's own files are safe and trying again is not refused.
+void fetch_git_into(fetch_request_git const &req,
+                    std::filesystem::path const &dest,
+                    std::string const &trace_spec,
+                    std::mutex &predicates) {
+  std::error_code ec;
+  bool const existed{ std::filesystem::exists(dest, ec) };
+  if (ec || (existed && (!std::filesystem::is_directory(dest, ec) ||
+                         !std::filesystem::is_empty(dest, ec) || ec))) {
+    throw_runtime_error(
+        { "fetch: git destination exists and is not an empty directory: ", dest });
+  }
+
+  try {
+    fetch_git(req, dest, trace_spec, predicates);
+  } catch (...) {
+    if (!existed) {
+      tree_remove_best_effort(dest);
+    } else {
+      std::vector<std::filesystem::directory_entry> const partial{
+        std::filesystem::directory_iterator{ dest, ec },
+        std::filesystem::directory_iterator{}
+      };
+      for (auto const &entry : partial) { tree_remove_best_effort(entry.path()); }
+    }
+    throw;
+  }
+}
+
 fetch_result fetch_single(fetch_request const &request,
                           std::string const &trace_spec,
                           std::mutex &predicates) {
@@ -123,7 +153,7 @@ fetch_result fetch_single(fetch_request const &request,
     return info;
   } };
 
-  // Each attempt re-runs the backend's own setup, including the destination wipe.
+  // Each attempt re-runs the backend's own setup, including truncating the destination.
   auto const retrying{ [&](auto const &req, auto const &attempt) -> fetch_result {
     std::optional<fetch_result> result;
     fetch_retrying([&] { result = attempt(); }, req.progress, trace_spec, req.source);
@@ -171,8 +201,7 @@ fetch_result fetch_single(fetch_request const &request,
           // Retried per repository inside: one blip must not restart a submodule tree.
           [&](fetch_request_git const &req) -> fetch_result {
             auto const dest{ prepare_destination(req.destination) };
-            tree_remove_best_effort(dest);
-            fetch_git(req, dest, trace_spec, predicates);
+            fetch_git_into(req, dest, trace_spec, predicates);
             return fetch_result{ .scheme = req.scheme,
                                  .resolved_source = std::filesystem::path{ req.source },
                                  .resolved_destination = dest };
@@ -217,6 +246,11 @@ retry_policy const &fetch_retry_policy() {
   };
   return policy;
 }
+
+// A fetch_once_scope is open, and what each source it found down died of.
+std::atomic_bool g_once{ false };
+std::mutex g_once_mutex;
+std::vector<std::pair<std::string, fetch_error>> g_once_failed;  // guarded by g_once_mutex
 
 // fetch() runs a thread per request, so an unjittered wait marches a batch that all
 // failed against one bad mirror straight back onto it in lockstep.
@@ -395,6 +429,23 @@ void fetch_await_release(std::filesystem::path const &path,
   }
 }
 
+fetch_patience fetch_current_patience() {
+  using std::chrono::seconds;
+  return g_once ? fetch_patience{ .connect = seconds{ 5 }, .silence = seconds{ 10 } }
+                : fetch_patience{ .connect = seconds{ 30 }, .silence = seconds{ 60 } };
+}
+
+fetch_once_scope::fetch_once_scope() {
+  g_once = true;
+  libgit2_set_timeouts();
+}
+
+fetch_once_scope::~fetch_once_scope() {
+  g_once = false;
+  libgit2_set_timeouts();
+  g_once_failed.clear();
+}
+
 // The single retry seam. Retrying here rather than inside a backend gives http, ftp
 // and git one policy; git calls in once per repository, so a tree of submodules never
 // restarts whole. s3 joins only for the statuses aws-c-s3 won't retry itself. Safe
@@ -406,6 +457,13 @@ void fetch_retrying(function_ref<void()> once,
                     std::string const &url) {
   auto const &policy{ fetch_retry_policy() };
 
+  if (g_once) {
+    std::lock_guard const lock(g_once_mutex);
+    for (auto const &[source, error] : g_once_failed) {
+      if (source == url) { throw fetch_error{ error }; }
+    }
+  }
+
   // Anchored on the first failure rather than on entry, so a long transfer that succeeds
   // late is never charged for a budget it did not need.
   std::optional<std::chrono::steady_clock::time_point> first_failure;
@@ -414,7 +472,11 @@ void fetch_retrying(function_ref<void()> once,
     try {
       return once();
     } catch (fetch_error const &e) {
-      if (attempt >= policy.attempts || !fetch_error_retryable(e)) { throw; }
+      if (g_once && fetch_error_retryable(e)) {
+        std::lock_guard const lock(g_once_mutex);
+        g_once_failed.emplace_back(url, e);
+      }
+      if (g_once || attempt >= policy.attempts || !fetch_error_retryable(e)) { throw; }
 
       auto const now{ std::chrono::steady_clock::now() };
       if (!first_failure) { first_failure = now; }
@@ -456,67 +518,53 @@ void fetch_retrying(function_ref<void()> once,
 std::vector<fetch_result_t> fetch(std::vector<fetch_request> const &requests,
                                   std::string trace_spec) {
   std::vector<fetch_result_t> results(requests.size());
-
-  std::vector<std::thread> workers;
-  workers.reserve(requests.size());
-
-  // Read on the calling thread: the engine's per-package context is thread-local, so
-  // every worker below has to reopen it or its log lines come out unattributed.
-  std::string const log_ctx{ tui::log_ctx() };
   std::mutex predicates;
 
-  for (size_t i = 0; i < requests.size(); ++i) {
-    workers.emplace_back([i, &requests, &results, &trace_spec, &log_ctx, &predicates]() {
-      tui::log_ctx_scope const worker_log_ctx{ log_ctx };
+  parallel_for(requests.size(), kMaxTransfers, [&](size_t i) {
+    // The source URL names the retry target, so it is always needed; the rest is
+    // trace-only work gated on trace_enabled so a disabled stream costs nothing here.
+    std::string const source{ envy::visit([](auto const &r) { return r.source; },
+                                          requests[i]) };
+    bool const tracing{ tui::trace_enabled() };
+    if (tracing) {
+      ENVY_TRACE(
+          download_start,
+          trace_spec,
+          .url = source,
+          .destination = envy::visit([](auto const &r) { return r.destination.string(); },
+                                     requests[i]));
+    }
+    auto const start{ std::chrono::steady_clock::now() };
 
-      // The source URL names the retry target, so it is always needed; the rest is
-      // trace-only work gated on trace_enabled so a disabled stream costs nothing here.
-      std::string const source{ envy::visit([](auto const &r) { return r.source; },
-                                            requests[i]) };
-      bool const tracing{ tui::trace_enabled() };
+    try {
+      results[i] = fetch_single(requests[i], trace_spec, predicates);
+
       if (tracing) {
-        ENVY_TRACE(download_start,
+        auto const &res{ std::get<fetch_result>(results[i]) };
+        std::error_code size_ec;
+        auto const bytes{
+          std::filesystem::is_regular_file(res.resolved_destination, size_ec)
+              ? std::filesystem::file_size(res.resolved_destination, size_ec)
+              : 0
+        };
+        ENVY_TRACE(download_complete,
                    trace_spec,
                    .url = source,
-                   .destination =
-                       envy::visit([](auto const &r) { return r.destination.string(); },
-                                   requests[i]));
+                   .bytes = static_cast<std::int64_t>(size_ec ? 0 : bytes),
+                   .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count());
       }
-      auto const start{ std::chrono::steady_clock::now() };
+    } catch (std::exception const &e) { results[i] = std::string(e.what()); } catch (...) {
+      results[i] = "Unknown error during fetch";
+    }
 
-      try {
-        results[i] = fetch_single(requests[i], trace_spec, predicates);
-
-        if (tracing) {
-          auto const &res{ std::get<fetch_result>(results[i]) };
-          std::error_code size_ec;
-          auto const bytes{
-            std::filesystem::is_regular_file(res.resolved_destination, size_ec)
-                ? std::filesystem::file_size(res.resolved_destination, size_ec)
-                : 0
-          };
-          ENVY_TRACE(download_complete,
-                     trace_spec,
-                     .url = source,
-                     .bytes = static_cast<std::int64_t>(size_ec ? 0 : bytes),
-                     .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - start)
-                                        .count());
-        }
-      } catch (std::exception const &e) {
-        results[i] = std::string(e.what());
-      } catch (...) { results[i] = "Unknown error during fetch"; }
-
-      if (tracing) {
-        if (auto const *error{ std::get_if<std::string>(&results[i]) }) {
-          ENVY_TRACE(download_failed, trace_spec, .url = source, .error = *error);
-        }
+    if (tracing) {
+      if (auto const *error{ std::get_if<std::string>(&results[i]) }) {
+        ENVY_TRACE(download_failed, trace_spec, .url = source, .error = *error);
       }
-    });
-  }
-
-  for (auto &t : workers) { t.join(); }
-
+    }
+  });
   return results;
 }
 

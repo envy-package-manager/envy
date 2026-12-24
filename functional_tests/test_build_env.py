@@ -128,7 +128,8 @@ USER_MANAGED = true
 DEPENDENCIES = { { spec = "local.c@r0", source = "c.lua" } }
 SETUP = {
   main = {
-    CHECK = 'echo "ONLY_C=$ONLY_C" > "$ENVY_TEST_OUT"; exit 1',
+    CHECK = [[grep -q CARGO_HOME "$ENVY_TEST_OUT" && exit 0
+      echo "ONLY_C=$ONLY_C" > "$ENVY_TEST_OUT"; exit 1]],
     INSTALL = 'echo "CARGO_HOME=$CARGO_HOME" >> "$ENVY_TEST_OUT"',
   },
 }

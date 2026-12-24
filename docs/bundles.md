@@ -34,7 +34,7 @@ There is no separate "library" concept. Shared helper code (like JFrog fetchers 
 
 ### Bundle Versioning vs Spec Versioning
 
-Bundle identity (`acme.toolchain-specs@v1`) and spec identities (`acme.gcc@v2`) are **independent**. A bundle at `@v1` can contain specs at `@v2`, `@v3`, etc. Updating a spec's version (e.g., adding a new GCC version `acme.gcc@v3`) doesn't require updating the bundle version—just add the new spec to `SPECS`.
+Bundle identity (`acme.toolchain-specs@v1`) and spec identities (`acme.gcc@v2`) are **independent**, and never equal: a spec with its bundle's identity is an error. A bundle at `@v1` can contain specs at `@v2`, `@v3`, etc. Updating a spec's version (e.g., adding a new GCC version `acme.gcc@v3`) doesn't require updating the bundle version—just add the new spec to `SPECS`.
 
 Bundle version changes indicate structural changes to the bundle itself (reorganizing files, changing helper APIs, removing deprecated specs).
 
@@ -475,7 +475,7 @@ error: Bundle 'acme.toolchain-specs@v1' declares spec 'acme.gcc@v2' at 'specs/gc
 
 ### Revision Immutability
 
-Fetched bundle and spec revisions are **immutable**: a remote's `sha256` or a git commit `ref` pins the bytes, and a mismatch on fetch is an error—the author bumps the revision. So envy never re-fetches "just in case" content changed. A bundle directory at a local path is read in place, like a local spec, so edits land on the next run. A local archive is cached once, keyed on its path, as a remote is. Inside the declaring project that path is relative to the project's root however written (`envy.abspath` included), so clones and worktrees share it; outside, on its absolute path, so `../../shared/b.tar.gz` from a manifest and from `specs/` are two entries. Directories resolve; a symlinked archive keys and opens as named, so `b.gz -> b.tar.gz` never borrows its target's entry.
+Fetched bundle and spec revisions are **immutable**: a remote's `sha256` or a git commit `ref` pins the bytes, and a mismatch on fetch is an error—the author bumps the revision. So envy never re-fetches "just in case" content changed. A bundle directory at a local path is read in place, like a local spec, so edits land on the next run. A local archive is cached once, keyed on its path, as a remote is; with a `sha256` it is verified and keyed on that digest, which a directory cannot carry. Inside the declaring project that path is relative to the project's root however written (`envy.abspath` included) and the content counts too, so clones and worktrees share it and another project's archive at the same place doesn't; outside, on its absolute path, so `../../shared/b.tar.gz` from a manifest and from `specs/` are two entries. Directories resolve; a symlinked archive keys and opens as named, so `b.gz -> b.tar.gz` never borrows its target's entry.
 
 ---
 

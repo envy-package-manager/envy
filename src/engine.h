@@ -6,6 +6,7 @@
 #include "pkg_cfg.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
+#include "platform.h"
 #include "product_value.h"
 #include "shell.h"
 #include "task_engine.h"
@@ -64,20 +65,36 @@ class unresolved_reference_error : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// Every failure of a run, each once. what() joins them all; `unsaid` is what the CLI still
+// has to print, since a failure with siblings still running is logged as it happens.
+class run_failures : public std::runtime_error {
+ public:
+  explicit run_failures(std::vector<std::string> messages)
+      : std::runtime_error{ util_join(messages, "\n") }, unsaid{ std::move(messages) } {}
+
+  std::vector<std::string> unsaid;
+};
+
 // Domain adapter over task_engine: packages are tasks whose steps are the
 // pkg_phase ladder; SETUP pairs are one-step tasks spawned by their package's
 // setup phase. All envy semantics (spec parsing, weak-reference/product
 // resolution, registries) live here; scheduling lives in task_engine.
 class engine : unmovable {
  public:
-  engine(cache &cache, manifest const *manifest = nullptr);
+  // `target`: the platform whose graph this resolves; only the host's may run.
+  engine(cache &cache,
+         manifest const *manifest = nullptr,
+         platform_target target = platform::host());
   ~engine();
+
+  platform_target target() const { return target_; }
 
   pkg *ensure_pkg(pkg_cfg const *cfg);
 
   pkg *find_exact(pkg_key const &key) const;
   std::vector<pkg *> find_matches(std::string_view query) const;
   std::vector<pkg *> packages() const;  // every interned package, in map order
+  // The package providing `product_name` on this host; null if only other platforms' do.
   pkg *find_product_provider(std::string const &product_name) const;
   std::vector<product_info> collect_all_products() const;
 
@@ -99,12 +116,12 @@ class engine : unmovable {
   // Ratchet a package's target to full completion (no wait).
   void extend_to_completion(pkg_key const &key);
 
-  // Block until the package has fully completed; throws its failure message.
-  void wait_for_completion(pkg_key const &key);
+  // Block until every package has completed or failed; throws run_failures.
+  void wait_for_completion(std::vector<pkg_key> const &keys);
 
   // Spawn one single-step task per selected SETUP pair of `parent` (sibling
   // DEPENDS become edges), wait for all of them, and re-throw the first failure
-  // verbatim (each pair stores its own). Called by the parent's setup phase.
+  // (each pair stores and reports its own). Called by the parent's setup phase.
   void run_setup_pairs_for(pkg *parent, std::vector<std::string> const &pair_names);
 
   // Shell for `p`'s string verbs. A DEFAULT_SHELL function is evaluated on first
@@ -116,11 +133,19 @@ class engine : unmovable {
   // failure to every caller.
   resolved_shell default_shell(pkg *p);
 
+  // Waits until default_shell(p) answers at once: for a caller about to take a lock whose
+  // code may never ask, so a failure is left to whoever does.
+  void settle_default_shell(pkg *p);
+
   // The shell for the project's own text (COMMANDS strings): DEFAULT_SHELL as a package
   // outside every bootstrap closure gets it, its function evaluated as default_shell does.
   resolved_shell project_shell();
   // DEFAULT_SHELL's DEPENDS, installed once project_shell() returns.
   std::vector<pkg *> const &project_shell_deps() const { return default_shell_deps_; }
+
+  // The DEFAULT_SHELL `p`'s hash names: null when its scripts run in the platform's own.
+  // Settled by check: whatever could make `p` a bootstrap package has loaded.
+  default_shell_decl const *hashed_shell(pkg const &p) const;
 
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
@@ -128,22 +153,17 @@ class engine : unmovable {
   // Resolves the host roots, fills in the bin dir (deploy_refresh), runs to completion.
   void run_full(std::vector<pkg_cfg const *> const &roots);
 
-  void resolve_graph(std::vector<pkg_cfg const *> const &roots);
+  // A weak reference `roots` reach may be answered by any manifest entry, as in a whole
+  // install: the rest are loaded then. `alone` answers from `roots` instead.
+  void resolve_graph(std::vector<pkg_cfg const *> const &roots, bool alone = false);
 
   // Keys of every root resolve_graph was given, in order: a phase's bare name re-resolves
-  // exactly these, or its weak references could pick other providers.
+  // exactly these, or a spec this run never loaded could fail it.
   std::vector<std::string> resolved_roots() const;
 
-  // Runs every resolved package to completion; throws the aggregated failures.
+  // Completes the roots and all they depend on, not what was loaded only to answer a weak
+  // reference; throws run_failures.
   void run_to_completion();
-
-  struct weak_resolution_result {
-    size_t resolved{ 0 };
-    size_t fallbacks_started{ 0 };
-    size_t unresolved{ 0 };
-    std::vector<std::string> missing_without_fallback;
-  };
-  weak_resolution_result resolve_weak_references();
 
   void extend_dependencies_to_completion(pkg *p);
 
@@ -162,8 +182,8 @@ class engine : unmovable {
   void set_depot_index(package_depot_index idx);
   void set_ignore_depot(bool ignore);
 
-  // Depot access for the import phase. Lazily interns + starts the single-step
-  // "#depot" task on first use (fetches every PACKAGE_DEPOTS manifest, running
+  // Depot access for a cache miss, before it takes its entry's lock. Lazily starts the
+  // single-step "#depot" task on first use (fetches every PACKAGE_DEPOTS manifest, running
   // FETCH functions after their DEPENDS complete) and blocks until the merged
   // index is published. Returns nullptr when no depot is configured, depot is
   // ignored, or `p` is in the depot's DEPENDS closure (depot_bootstrap —
@@ -219,14 +239,28 @@ class engine : unmovable {
   std::string trace_display(std::string const &key) const;
   void process_fetch_dependencies(pkg *p);
 
-  // Every failed task's message, deduplicated and sorted, newline-joined. A
-  // dependent re-stores its dependency's message verbatim, so the raw list repeats.
-  std::string aggregated_failures() const;
+  // Every failed task's message, deduplicated and sorted: a dependent re-stores its
+  // dependency's message verbatim, so the raw list repeats.
+  std::vector<std::string> failure_messages() const;
+  void throw_if_failed();  // run_failures, less what log_failure already printed
+
+  // Failure hooks, on the failed task's worker. An error a task raised itself prints once,
+  // unless resolve_graph is running: it throws what fails, for its caller to report.
+  void log_failure(std::string const &key);
+  void report_failed_pkg(pkg *p);  // and its row's last word: failed or skipped
+
+  // Intern the packages `depends` names and flag them `kind`, without starting any.
+  // `what` prefixes a query's error; `reason` is why each is in the closure.
+  std::vector<pkg *> intern_closure(std::vector<std::string> const &depends,
+                                    pkg_closure kind,
+                                    std::string const &what,
+                                    char const *reason);
 
   // Intern DEFAULT_SHELL.DEPENDS and flag the closure. resolve_graph calls it before
   // any worker exists, so a member's own string verbs see the carve-out without
-  // racing; the #default_shell task repeats it (a no-op) and is what starts them.
+  // racing; the #default_shell task repeats it (a no-op) and is what runs them.
   void intern_default_shell_deps();
+  void intern_depot_deps();  // PACKAGE_DEPOTS' DEPENDS, once
 
   // Whether `p` is exempt from the manifest shell: no package at all, or one in a
   // bootstrap closure. Pure atomic reads — a wait predicate calls it.
@@ -238,6 +272,15 @@ class engine : unmovable {
   // to observe the entry — that edge is what makes the provider's payload
   // readable, so registry visibility must not lag behind it.
   void register_products(pkg *p);
+
+  struct weak_pass {
+    size_t resolved{ 0 };               // to a match or a fallback
+    std::vector<std::string> missing;   // nothing matches, and no fallback
+    std::vector<std::string> unusable;  // what matches is ambiguous, or not the one pinned
+  };
+  weak_pass resolve_weak_references();
+  bool load_rest_of_manifest();  // once, for weak references; false: already done
+
   void validate_product_fallbacks();
   void validate_product_commands();
   void validate_setup_selections();
@@ -253,27 +296,31 @@ class engine : unmovable {
   static constexpr char kDepotTaskKey[]{ "#depot" };
   static constexpr char kDefaultShellTaskKey[]{ "#default_shell" };
 
+  void start_shared_task(char const *key);  // a throw would lose the once_flag's latch
   void ensure_depot_task_started();
-  std::vector<pkg *> spawn_depot_dependencies();  // #depot on_start (worker thread)
-  void run_depot_step();                          // #depot step 0 (worker thread)
+  void run_depot_step();  // #depot step 0 (worker thread)
 
   void ensure_default_shell_task_started();
   void run_default_shell_step();  // #default_shell step 0 (worker thread)
 
   cache &cache_;
   manifest const *manifest_{ nullptr };  // For bundle fetch function lookup
+  platform_target const target_;
+  // This host's PACKAGES entries that select SETUP pairs: they hold however a query
+  // reaches the package.
+  std::vector<std::pair<pkg_key, pkg_cfg const *>> manifest_setups_;
 
   // DEFAULT_SHELL: the declaration is parsed at construction (so a malformed one
   // fails the run early), the function form evaluated by the #default_shell task.
   // Callers block on the global condition until READY/FAILED (or their own closure
   // membership lands). default_shell_deps_ is written once, before any worker can
-  // read it; the value and the error are written before the state flips.
+  // read it; the value is written before the state flips. A failure is the task's own:
+  // waiting on it throws what it, or the dependency it inherited it from, died of.
   default_shell_decl default_shell_decl_;
   std::vector<pkg *> default_shell_deps_;
   std::once_flag default_shell_task_once_;
   std::atomic<task_state> default_shell_state_{ task_state::NOT_READY };
   default_shell_cfg_t default_shell_;
-  std::string default_shell_error_;
   std::unique_ptr<pkg> default_shell_consumer_;
 
   // Depot state machine: importers block on the global condition until READY/
@@ -282,24 +329,32 @@ class engine : unmovable {
   std::once_flag depot_task_once_;
   std::optional<package_depot_index> depot_index_;
   std::atomic<task_state> depot_state_{ task_state::NOT_READY };
-  std::string depot_error_;  // written by #depot worker before FAILED publishes
   std::atomic_bool depot_pre_set_{ false };
   std::atomic_bool depot_ignored_{ false };
 
-  // #depot worker-local: written in on_start, read by edges/step on the same
-  // thread. lua_index → deps for each FETCH entry; flat list for edge queries.
+  // lua_index → deps for each FETCH entry: the #depot worker's own.
   std::vector<std::pair<size_t, std::vector<pkg *>>> depot_fn_deps_;
-  std::vector<pkg *> depot_edge_deps_;
 
   // Domain state (mutex_ guards the maps below; never held across core_ waits)
   std::unordered_map<pkg_key, std::unique_ptr<pkg>> packages_;
   mutable std::mutex mutex_;
   std::atomic_int pending_spec_fetches_{ 0 };
 
+  // The rest of the manifest is loaded, or is not to be. Until it is no weak reference is
+  // answered: what a depot brings in is in it too, whether or not one is consulted.
+  bool whole_manifest_{ false };  // resolve_graph's own
+
   std::vector<std::string> resolved_roots_;  // guarded by mutex_
 
-  // Product registry: maps product name → provider package (built during resolution)
-  std::unordered_map<std::string, pkg *> product_registry_;
+  std::atomic_bool resolving_{ false };              // inside resolve_graph, or it threw
+  std::unordered_set<std::string> logged_failures_;  // guarded by mutex_
+
+  // Product name → its one provider on target_, or a package offering it elsewhere alone.
+  struct product_provider {
+    pkg *p;
+    bool here;  // the entry's platforms admit target_
+  };
+  std::unordered_map<std::string, product_provider> product_registry_;
 
   // Bundle registry: maps bundle identity → bundle (populated during fetch)
   std::unordered_map<std::string, std::unique_ptr<bundle>> bundle_registry_;
@@ -324,15 +379,29 @@ resolved_shell pkg_default_shell(pkg *p);
 // `p`'s shell if it resolves now (see default_shell_known), else nullopt.
 std::optional<resolved_shell> pkg_known_shell(pkg *p);
 
+// A platform whose PACKAGES entries are neither this host's nor those of one listed
+// before.
+struct foreign_platform {
+  platform_target on;
+  std::vector<pkg_cfg const *> roots;
+};
+std::vector<foreign_platform> engine_foreign_platforms(manifest const &m);
+
+// Calls `visit` with each one's graph, as far as this host can tell; installs only what a
+// spec fetch needs. False if a spec would not load, so products may be missing; no throw.
+bool engine_visit_foreign(cache &c,
+                          manifest const &m,
+                          std::vector<foreign_platform> const &platforms,
+                          bool ignore_depot,
+                          function_ref<void(engine &)> visit);
+
 // Filter pkg_cfgs to those matching the current host platform.
 // Packages with empty platforms match all hosts.
 std::vector<pkg_cfg const *> engine_filter_host_platform(
     std::vector<pkg_cfg const *> const &cfgs);
 
-// Resolve manifest packages against optional query list.
-// Empty queries = all packages (unfiltered — callers handle platform filtering).
-// Non-empty queries = match each query, throw if not found or wrong platform.
-// cmd_name used in error messages (e.g. "install").
+// This host's entries of `packages`: those `queries` name, each exactly one, or all of
+// them without any. Throws for a query that names none here; cmd_name prefixes it.
 std::vector<pkg_cfg const *> engine_resolve_targets(
     std::vector<pkg_cfg *> const &packages,
     std::vector<std::string> const &queries,

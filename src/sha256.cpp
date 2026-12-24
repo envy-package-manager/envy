@@ -4,16 +4,89 @@
 #include "platform.h"
 #include "util.h"
 
+#if defined(_WIN32)
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/sha.h>  // aws-lc's, which TLS links already
+#endif
+
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 
-#include <bcrypt.h>
-
 namespace envy {
+
+namespace {
+
+// Each of these asks the CPU it runs on for SHA instructions and has code for one without.
+#if defined(_WIN32)
+
+class hasher : unmovable {
+ public:
+  hasher() {
+    check(BCryptOpenAlgorithmProvider(&alg_, BCRYPT_SHA256_ALGORITHM, nullptr, 0));
+    check(BCryptCreateHash(alg_, &hash_, nullptr, 0, nullptr, 0, 0));
+  }
+
+  ~hasher() {
+    if (hash_) { BCryptDestroyHash(hash_); }
+    if (alg_) { BCryptCloseAlgorithmProvider(alg_, 0); }
+  }
+
+  void update(void const *data, std::size_t n) {
+    check(BCryptHashData(hash_,
+                         static_cast<PUCHAR>(const_cast<void *>(data)),
+                         static_cast<ULONG>(n),
+                         0));
+  }
+
+  void finish(sha256_t &out) {
+    check(BCryptFinishHash(hash_, out.data(), static_cast<ULONG>(out.size()), 0));
+  }
+
+ private:
+  static void check(NTSTATUS status) {
+    if (!BCRYPT_SUCCESS(status)) {
+      throw_runtime_error({ "sha256: BCrypt failed with status ", status });
+    }
+  }
+
+  BCRYPT_ALG_HANDLE alg_{ nullptr };
+  BCRYPT_HASH_HANDLE hash_{ nullptr };
+};
+
+#elif defined(__APPLE__)
+
+class hasher : unmovable {
+ public:
+  hasher() { CC_SHA256_Init(&ctx_); }
+  void update(void const *data, std::size_t n) {
+    CC_SHA256_Update(&ctx_, data, static_cast<CC_LONG>(n));
+  }
+  void finish(sha256_t &out) { CC_SHA256_Final(out.data(), &ctx_); }
+
+ private:
+  CC_SHA256_CTX ctx_;
+};
+
+#else
+
+class hasher : unmovable {
+ public:
+  hasher() { SHA256_Init(&ctx_); }
+  void update(void const *data, std::size_t n) { SHA256_Update(&ctx_, data, n); }
+  void finish(sha256_t &out) { SHA256_Final(out.data(), &ctx_); }
+
+ private:
+  SHA256_CTX ctx_;
+};
+
+#endif
+
+}  // namespace
 
 sha256_t sha256(std::filesystem::path const &file_path,
                 byte_progress_cb_t const &progress) {
@@ -29,40 +102,14 @@ sha256_t sha256(std::filesystem::path const &file_path,
     throw_runtime_error({ "sha256: cannot size ", file_path, ": ", size_ec.message() });
   }
 
-  BCRYPT_ALG_HANDLE alg_handle{ nullptr };
-  NTSTATUS status{
-    BCryptOpenAlgorithmProvider(&alg_handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0)
-  };
-  if (!BCRYPT_SUCCESS(status)) {
-    throw_runtime_error({ "sha256: BCryptOpenAlgorithmProvider failed" });
-  }
-
-  auto alg_deleter = [](BCRYPT_ALG_HANDLE h) { BCryptCloseAlgorithmProvider(h, 0); };
-  std::unique_ptr<void, decltype(alg_deleter)> alg_scope(alg_handle, alg_deleter);
-
-  BCRYPT_HASH_HANDLE hash_handle{ nullptr };
-  status = BCryptCreateHash(alg_handle, &hash_handle, nullptr, 0, nullptr, 0, 0);
-  if (!BCRYPT_SUCCESS(status)) {
-    throw_runtime_error({ "sha256: BCryptCreateHash failed" });
-  }
-
-  auto hash_deleter = [](BCRYPT_HASH_HANDLE h) { BCryptDestroyHash(h); };
-  std::unique_ptr<void, decltype(hash_deleter)> hash_scope(hash_handle, hash_deleter);
-
   // One file-reading path in the process: the same platform-native reader the subtree
   // hash uses, so read sizing, readahead and short-read handling are decided once.
+  hasher h;
   std::uint64_t hashed{ 0 };
   file_read_chunks(file_native_path(file_path),
                    total,
                    [&](void const *data, std::size_t n) {
-                     auto const hash_status{ BCryptHashData(
-                         hash_handle,
-                         const_cast<PUCHAR>(static_cast<unsigned char const *>(data)),
-                         static_cast<ULONG>(n),
-                         0) };
-                     if (!BCRYPT_SUCCESS(hash_status)) {
-                       throw_runtime_error({ "sha256: BCryptHashData failed" });
-                     }
+                     h.update(data, n);
                      hashed += n;
                      if (progress) { progress(hashed, total); }
                    });
@@ -71,12 +118,7 @@ sha256_t sha256(std::filesystem::path const &file_path,
   if (progress) { progress(hashed, total); }
 
   sha256_t digest{};
-  status =
-      BCryptFinishHash(hash_handle, digest.data(), static_cast<ULONG>(digest.size()), 0);
-  if (!BCRYPT_SUCCESS(status)) {
-    throw_runtime_error({ "sha256: BCryptFinishHash failed" });
-  }
-
+  h.finish(digest);
   return digest;
 }
 

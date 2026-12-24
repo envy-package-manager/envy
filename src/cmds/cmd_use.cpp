@@ -1,12 +1,8 @@
 #include "cmd_use.h"
 
 #include "envy_release.h"
-#include "fetch.h"
 #include "manifest.h"
-#include "platform.h"
-#include "sha256.h"
 #include "tui.h"
-#include "tui_actions.h"
 #include "util.h"
 
 #include "cli_parse.h"
@@ -14,9 +10,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
-#include <variant>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -58,35 +55,6 @@ splice insert_sums_line(std::string_view content,
 // edits a reader most needs to see unambiguously.
 std::string quoted_or_none(std::optional<std::string> const &value) {
   return value ? "\"" + *value + "\"" : "(none)";
-}
-
-// The release's SHA256SUMS, hashed -- the value '@envy sha256sums' carries. Must describe
-// the published file byte-for-byte, so fetching it doubles as proof the release exists.
-std::string fetch_sums_hex(std::string const &mirror, std::string const &version) {
-  auto const url{ envy_release_sums_url(mirror, version) };
-  auto const tmp{ platform::create_unique_temp_dir("envy-use-sums") };
-  scoped_path_cleanup const cleanup{ tmp };
-  auto const dest{ tmp / std::string{ kEnvyReleaseSumsFile } };
-
-  std::vector<std::string> const labels{ std::string{ kEnvyReleaseSumsFile } };
-  auto const results{
-    tui_actions::fetch_tracked({ fetch_request_from_url(url, dest) }, "use", labels)
-  };
-  if (results.empty()) {
-    throw_runtime_error({ "use: failed to download ", url, ": unknown error" });
-  }
-  if (auto const *err{ std::get_if<std::string>(&results[0]) }) {
-    throw_runtime_error({ "use: failed to download ",
-                          url,
-                          ": ",
-                          *err,
-                          "\n       envy ",
-                          version,
-                          " may not be published on that mirror." });
-  }
-
-  auto const hash{ sha256(dest) };
-  return util_bytes_to_hex(hash.data(), hash.size());
 }
 
 }  // namespace
@@ -172,16 +140,19 @@ void cmd_use::execute() {
       cfg_.manifest_path,
       cfg_.subproject,
       subproject_anchor(cfg_.subproject, cfg_.project_dir)) };
-  auto const bytes{ util_load_file(path) };
-  std::string_view const content{ reinterpret_cast<char const *>(bytes.data()),
-                                  bytes.size() };
-  auto const meta{ parse_envy_meta(content, path) };
-  meta.require_host("use");  // before the network: nothing here serves this OS
+  auto const read{ [&path] {
+    auto const bytes{ util_load_file(path) };
+    std::string content{ bytes.begin(), bytes.end() };
+    auto meta{ parse_envy_meta(content, path) };
+    return std::pair{ std::move(content), std::move(meta) };
+  } };
+  auto const asked{ read().second };
+  asked.require_host("use");  // before the network: nothing here serves this OS
   auto const name{ path.filename().string() };
 
   // Not broken, just floating to latest. Nothing to retarget, and adding a directive would
   // silently convert the project to pinned, so leave that conversion to its author.
-  if (!meta.version) {
+  if (!asked.version) {
     throw_runtime_error(
         { "use: ",
           path,
@@ -193,29 +164,38 @@ void cmd_use::execute() {
           "\"\n       to the manifest header." });
   }
 
-  // The manifest keeps whatever it already chose: gaining or losing attestation is never a
-  // side effect of changing versions.
+  auto const mirror_of{ [this](envy_meta const &m) {
+    return cfg_.mirror ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
+                       : envy_release_mirror(std::getenv("ENVY_MIRROR"), m.mirror);
+  } };
+  auto const mirror{ mirror_of(asked) };
+
+  // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
+  // no pin to write: it turns an unpublished version into an error here, not a failed
+  // bootstrap.
+  auto sums_hex{ cfg_.force
+                     ? std::nullopt
+                     : std::optional{
+                           envy_release_fetch_sums_hex(mirror, cfg_.version, "use") } };
+
+  auto const [content, meta]{ read() };  // again: an edit saved during the fetch counts
+  if (!cfg_.force && mirror_of(meta) != mirror) {  // its release may be another build's
+    throw_runtime_error({ "use: '@envy mirror' changed while SHA256SUMS was fetched from ",
+                          mirror,
+                          "; the manifest is as you saved it. Run it again" });
+  }
+
+  // The manifest keeps whatever it chose: gaining or losing attestation is never a side
+  // effect of changing versions.
   auto const pin{ cfg_.pin_sums || (!cfg_.no_pin_sums && meta.sha256sums.has_value()) };
-  if (pin && cfg_.force) {
+  if (pin && !sums_hex) {
     throw_runtime_error(
         { "use: --force cannot be combined with a sums pin: the pin's value comes only "
           "from "
           "the release's SHA256SUMS. Drop --force, or pass --no-pin-sums to stop "
           "attesting." });
   }
-
-  auto const mirror{ cfg_.mirror
-                         ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
-                         : envy_release_mirror(std::getenv("ENVY_MIRROR"), meta.mirror) };
-
-  // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
-  // no pin to write: it turns an unpublished version into an error here, not a failed
-  // bootstrap.
-  auto const sums_hex{ [this, &mirror, pin]() -> std::optional<std::string> {
-    if (cfg_.force) { return std::nullopt; }
-    auto hex{ fetch_sums_hex(mirror, cfg_.version) };
-    return pin ? std::optional{ std::move(hex) } : std::nullopt;
-  }() };
+  if (!pin) { sums_hex.reset(); }
 
   auto const updated{ use_rewrite_header(content, cfg_.version, sums_hex) };
   if (updated == content) {
@@ -226,7 +206,7 @@ void cmd_use::execute() {
     return;
   }
 
-  util_write_file(path, updated);
+  util_write_file(util_canonical_path(path), updated);  // through a link, not over it
 
   // Loud by design. The edit is a durable change to a checked-in file, not a shell-session
   // switch, and the verb invites that misreading.

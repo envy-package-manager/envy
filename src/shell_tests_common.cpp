@@ -88,7 +88,7 @@ TEST_CASE("shell_quote_argv: cmd") {
   CHECK(q({ "start" }) == "\"start\"");
 
   CHECK_THROWS_WITH(q({ "say \"hi\"" }), doctest::Contains("cmd cannot quote"));
-  CHECK_THROWS_WITH(q({ "wow!" }), doctest::Contains("cmd cannot quote 'wow!'"));
+  CHECK(q({ "g.cmd", "wow!" }) == "call \"g.cmd\" \"wow!\"");  // no delayed expansion
   CHECK_THROWS_WITH(q({ "x", "a\r\nb" }), doctest::Contains("a line break"));
   CHECK_THROWS_WITH(q({ "g.cmd", "50%" }), doctest::Contains("'call' expands '%'"));
   CHECK_THROWS_WITH(q({ "g.cmd", "a^b" }), doctest::Contains("'call' expands '%'"));

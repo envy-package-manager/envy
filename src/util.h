@@ -224,6 +224,7 @@ std::string util_read_file_or_empty(std::filesystem::path const &path);
 
 // ASCII case-insensitive equality: Windows file names, and macOS's by default.
 bool util_iequals_ascii(std::string_view a, std::string_view b);
+std::string util_lower_ascii(std::string_view s);
 
 // Names util_write_file's temp files, which sit beside the target until renamed over it.
 inline constexpr std::string_view kUtilTempPrefix{ ".envy-tmp-" };
@@ -242,6 +243,10 @@ enum class util_file_mode { DEFAULT, EXECUTABLE, OWNER_ONLY };  // umask; +x; 06
 void util_write_file(std::filesystem::path const &path,
                      std::string_view content,
                      util_file_mode mode = util_file_mode::DEFAULT);
+
+// `write()`, tried again for ~30 ms while permission_denied: Windows will not replace a
+// file another envy holds. That one writes the same bytes, so look before writing.
+void util_retry_refused(function_ref<void()> write);
 
 // One embedded resource: bytes [offset, offset + size) of the xz stream `pack`, as emitted
 // by cmake/scripts/embed_resource.py --compress; `sha256` checks a copy without unpacking.
@@ -303,10 +308,22 @@ script_write util_write_script(std::filesystem::path const &path,
                                std::string content,
                                platform_id plat);
 
+// An OS and architecture envy runs on; kEnvyReleaseTargets lists them all.
+struct platform_target {
+  std::string_view os;
+  std::string_view arch;
+
+  bool operator==(platform_target const &) const = default;
+};
+
 // Empty constraints = match all. Checks target_os or "target_os-target_arch" membership.
 bool util_platform_matches(std::vector<std::string> const &constraints,
                            std::string_view target_os,
                            std::string_view target_arch);
+inline bool util_platform_matches(std::vector<std::string> const &constraints,
+                                  platform_target on) {
+  return util_platform_matches(constraints, on.os, on.arch);
+}
 
 // Sentinel platform constraint that matches nothing: what disjoint lists intersect to,
 // since an empty list reads as "all".
@@ -371,19 +388,22 @@ struct parsed_archive_filename {
 // Returns nullopt on invalid format.
 std::optional<parsed_archive_filename> util_parse_archive_filename(std::string_view stem);
 
-// Removes a file or directory tree when destroyed; best effort, errors ignored.
+// Removes a file or directory tree when destroyed; best effort, errors ignored. So does a
+// signal that ends envy, if it is a file or the files in it each have one of these.
 class scoped_path_cleanup : public unmovable {
  public:
   explicit scoped_path_cleanup(std::filesystem::path path);
+  explicit scoped_path_cleanup(function_ref<std::filesystem::path()> create);  // makes it
   ~scoped_path_cleanup();
 
   void reset(std::filesystem::path path = {});
-  void release() { path_.clear(); }  // keep it after all
+  void release();  // keep it after all
   std::filesystem::path const &path() const { return path_; }
 
  private:
   void cleanup();
 
+  struct temp_slot *slot_{ nullptr };  // the signal handler's note of path_, set with it
   std::filesystem::path path_;
 };
 

@@ -24,7 +24,6 @@
 #include "zstd.h"
 
 #include <array>
-#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -46,9 +45,7 @@ namespace {
 
 void print_licenses() {
   std::string const text{ util_unpack_resource(embedded::kLicenses) };
-  if (std::fwrite(text.data(), 1, text.size(), stdout) != text.size()) {
-    tui::error("Failed to write licenses to stdout");
-  }
+  tui::print_stdout("%s", text.c_str());
 }
 
 }  // namespace

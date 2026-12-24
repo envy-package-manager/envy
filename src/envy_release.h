@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sha256.h"
+#include "util.h"
 
 #include <array>
 #include <filesystem>
@@ -56,14 +57,9 @@ inline constexpr std::string_view kEnvyMinDirectiveVersion{ "0.2.0" };
 // against every mirror downstream of it.
 inline constexpr std::string_view kEnvyReleaseSumsFile{ "SHA256SUMS" };
 
-struct envy_release_target {
-  std::string_view os;
-  std::string_view arch;
-};
-
 // Every artifact published per envy release; see .github/workflows/release.yml. Ordered
 // for deterministic output when mirroring the whole set.
-inline constexpr std::array<envy_release_target, 6> kEnvyReleaseTargets{ {
+inline constexpr std::array<platform_target, 6> kEnvyReleaseTargets{ {
     { "darwin", "arm64" },
     { "darwin", "x86_64" },
     { "linux", "arm64" },
@@ -120,6 +116,12 @@ std::optional<std::string> envy_release_sums_lookup(std::string_view sums_text,
 std::string envy_release_load_sums(std::filesystem::path const &sums_file,
                                    std::optional<std::string> const &pinned_hex,
                                    std::string_view op);
+
+// The sha256 of the release's SHA256SUMS, as `@envy sha256sums` carries it. Throws
+// std::runtime_error, prefixed `op`, if the download fails or lists no envy archive.
+std::string envy_release_fetch_sums_hex(std::string_view mirror_base,
+                                        std::string_view version,
+                                        std::string const &op);
 
 // Verify one downloaded artifact against already-loaded sums text. Throws
 // std::runtime_error prefixed with op, naming the artifact and both hashes, if the entry

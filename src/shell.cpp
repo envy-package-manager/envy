@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "blake3_util.h"
 #include "platform.h"
+#include "sol_util.h"
 #include "util.h"
 
 #include "sol/sol.hpp"
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -18,7 +20,8 @@ namespace envy {
 std::optional<std::filesystem::path> shell_find_executable(
     std::string_view name,
     std::string_view path_list,
-    std::filesystem::path const *skip_dir) {
+    std::filesystem::path const &base,
+    function_ref<bool(std::filesystem::path const &)> skip) {
 #ifdef _WIN32
   constexpr char kSep{ ';' };
   std::vector<std::string> const names{ [&] {
@@ -76,12 +79,11 @@ std::optional<std::filesystem::path> shell_find_executable(
     }
 #endif
     if (entry.empty()) { continue; }  // the cwd: a hijack nobody opted into
-    std::filesystem::path const dir{ dir_of(entry) };
-    if (std::error_code ec; skip_dir && std::filesystem::equivalent(dir, *skip_dir, ec)) {
-      continue;
-    }
+    std::filesystem::path const dir{ base / dir_of(entry) };
     for (auto const &n : names) {
-      if (auto candidate{ dir / n }; runnable(candidate)) { return candidate; }
+      if (auto candidate{ dir / n }; runnable(candidate) && !(skip && skip(candidate))) {
+        return candidate;
+      }
     }
   }
   return std::nullopt;
@@ -183,8 +185,8 @@ std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice 
         shell_append_quoted_pwsh(out, arg);
       }
     } else {
-      if (arg.find_first_of("\"!") != std::string_view::npos) {
-        refuse(arg, "'\"' and '!' survive no cmd quoting");
+      if (arg.find('"') != std::string_view::npos) {
+        refuse(arg, "'\"' survives no cmd quoting");
       }
       if (batch && arg.find_first_of("%^") != std::string_view::npos) {
         refuse(arg, "'call' expands '%' and doubles '^' again");
@@ -200,6 +202,112 @@ std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice 
                  '\\');  // the program's parser reads `\"` as an escaped quote
       out += '"';
     }
+  }
+  return out;
+}
+
+namespace {
+
+std::string_view cmd_past(std::string_view s, std::string_view chars) {
+  return s.substr(std::min(s.find_first_not_of(chars), s.size()));
+}
+
+// Whether `s` starts with the lowercase `word`, whole and in any case.
+bool cmd_leads(std::string_view s, std::string_view word) {
+  return s.size() >= word.size() &&
+         std::ranges::equal(
+             s.substr(0, word.size()),
+             word,
+             {},
+             [](char c) {
+               return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+             }) &&
+         (s.size() == word.size() || !util_ascii_is_alnum(s[word.size()]));
+}
+
+// Whether `command` is an `exit`, or an `if`, `else` or `do` with one: not `cmd /c exit`.
+bool cmd_exits(std::string_view command) {
+  std::string_view before;  // the word before this one
+  for (auto rest{ command }; !rest.empty();) {
+    auto const word{ rest.substr(0, rest.find_first_of(" \t")) };
+    if (cmd_leads(word, "exit") && (word.size() == 4 || word[4] == '/')) {
+      return before.empty() || (before.front() != '/' &&
+                                (cmd_leads(command, "if") || cmd_leads(command, "else") ||
+                                 cmd_leads(command, "do")));
+    }
+    before = word;
+    rest = cmd_past(rest.substr(word.size()), " \t");
+  }
+  return false;
+}
+
+}  // namespace
+
+std::string shell_cmd_script(std::string_view script, bool check) {
+  // A bare `exit /b` ends `cmd /c` with 0, and %errorlevel% on the failing line itself
+  // would be the one before it: a line of its own reads the right one.
+  std::string out{ "@echo off\r\n" };
+  if (check) {
+    out +=
+        "goto :__envy_script\r\n:__envy_failed\r\n@exit /b %errorlevel%\r\n"
+        ":__envy_script\r\n";
+  }
+  bool listing{ false };    // between a `for`'s `in (` and its `)`
+  bool continued{ false };  // the line before ended in `^`
+  for (std::size_t at{ 0 }; at < script.size();) {
+    std::size_t const end{ std::min(script.find_first_of("\r\n", at), script.size()) };
+    std::string_view const line{ script.substr(at, end - at) };
+    at = end + (script.substr(end, 2) == "\r\n" ? 2 : 1);
+
+    auto const text{ cmd_past(line, " \t@") };
+    bool const inert{ !continued &&
+                      (text.empty() || text.front() == ':' || cmd_leads(text, "rem")) };
+
+    bool quoted{ false }, escaped{ false }, opens{ false }, chained{ false };
+    bool exits{ false };      // the line's last command is an exit
+    std::size_t begins{ 0 };  // the command being read
+    auto const command_ends{ [&](std::size_t i) {
+      auto const command{ cmd_past(line.substr(begins, i - begins), " \t@") };
+      begins = i + 1;
+      auto const redirect{ command.find_first_of("<>") };  // `(x) > out`, `(x) 2>nul`
+      if (command.empty() || redirect == 0 ||
+          (redirect == 1 && command[0] >= '0' && command[0] <= '9')) {
+        return;
+      }
+      exits = cmd_exits(command);
+    } };
+    for (std::size_t i{ 0 }; i < line.size() && !inert; ++i) {
+      char const c{ line[i] };
+      if (std::exchange(escaped, !escaped && !quoted && c == '^')) {
+        opens = false;
+        continue;
+      }
+      if (c == '"') { quoted = !quoted; }
+      if (c != ' ' && c != '\t') { opens = !quoted && c == '('; }
+      if (quoted) { continue; }
+      bool const chains{ c == '|' || (c == '&' && (i == 0 || line[i - 1] != '>')) };
+      chained = chained || chains;
+      if (chains || c == '(' || c == ')') { command_ends(i); }
+      if (c == ')') { listing = false; }
+      if (c != '(') { continue; }
+      auto const head{ line.substr(0, i) };  // does a word `in` come before the `(`?
+      auto const last{ head.find_last_not_of(" \t") };
+      listing = listing || (last != std::string_view::npos && last >= 2 &&
+                            cmd_leads(head.substr(last - 1), "in") &&
+                            !util_ascii_is_alnum(head[last - 2]));
+    }
+    if (!inert) { command_ends(line.size()); }
+
+    auto const after{ cmd_past(text, ") \t") };  // `) else x` and `) do x` check their x
+    bool const closing{ text.starts_with(')') && !chained && !cmd_leads(after, "else") &&
+                        !cmd_leads(after, "do") };
+    out += line;
+    if (check && !(inert || closing || listing || opens || quoted || escaped || exits)) {
+      // No space first: `set X=v` would keep it. After an exit, a goto ends with 0.
+      out += "|| goto :__envy_failed";
+    }
+    out += "\r\n";
+    continued = escaped;
   }
   return out;
 }
@@ -255,15 +363,18 @@ std::filesystem::path shell_script_file(std::string_view content,
   auto const digest{ blake3_hash(keyed.data(), keyed.size()) };
   std::filesystem::path const file{ dir / (util_bytes_to_hex(digest.data(), 8) +
                                            std::string{ ext }) };
-  std::error_code ec;
-  if (std::filesystem::exists(file, ec)) { return file; }
+  auto const whole{ [&] {  // read, not trusted by name: a power loss can empty it
+    std::error_code ec;
+    return std::filesystem::exists(file, ec) && util_read_file_or_empty(file) == content;
+  } };
+  if (whole()) { return file; }
   std::filesystem::create_directories(dir);
   try {
     util_write_file(file, content);
   } catch (std::exception const &) {
     // A concurrent run renamed the same bytes in first, and Windows refuses to replace
     // the copy its shell has open.
-    if (!std::filesystem::exists(file, ec)) { throw; }
+    if (!whole()) { throw; }
   }
   return file;
 }
@@ -332,6 +443,26 @@ void shell_validate_custom(custom_shell const &cfg) {
   envy::visit([](auto const &shell_cfg) { validate_shell_config(shell_cfg); }, cfg);
 }
 
+namespace {
+
+// A custom shell's `file` or `inline` list: the interpreter, then its arguments.
+std::vector<std::string> custom_argv(sol::table const &list, std::string const &mode) {
+  std::vector<std::string> argv;
+  for (auto const &elem : sol_util_list(list, "'" + mode + "'")) {
+    if (!elem.is<std::string>()) {
+      throw_runtime_error({ mode, " mode argv must contain only strings" });
+    }
+    argv.push_back(elem.as<std::string>());
+  }
+  if (argv.empty()) {
+    throw_runtime_error(
+        { mode, " mode argv must be non-empty (at least shell executable path)" });
+  }
+  return argv;
+}
+
+}  // namespace
+
 custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
   // Check for 'file' and 'inline' keys
   sol::object file_obj{ tbl["file"] };
@@ -356,19 +487,7 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
     if (file_obj.is<std::string>()) {
       argv.push_back(file_obj.as<std::string>());
     } else if (file_obj.is<sol::table>()) {
-      sol::table arr{ file_obj.as<sol::table>() };
-      size_t const len{ arr.size() };
-      if (len == 0) {
-        throw_runtime_error(
-            { "file mode argv must be non-empty (at least shell executable path)" });
-      }
-      for (size_t i{ 1 }; i <= len; ++i) {
-        sol::object elem{ arr[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error({ "file mode argv must contain only strings" });
-        }
-        argv.push_back(elem.as<std::string>());
-      }
+      argv = custom_argv(file_obj, "file");
     } else {
       throw_runtime_error({ "'file' key must be a string (path) or array of strings" });
     }
@@ -382,28 +501,10 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
 
     return custom_shell_file{ std::move(argv), std::move(ext) };
   } else {
-    // Parse inline mode
-    std::vector<std::string> argv;
-
-    if (inline_obj.is<sol::table>()) {
-      sol::table arr{ inline_obj.as<sol::table>() };
-      size_t const len{ arr.size() };
-      if (len == 0) {
-        throw_runtime_error(
-            { "inline mode argv must be non-empty (at least shell executable path)" });
-      }
-      for (size_t i{ 1 }; i <= len; ++i) {
-        sol::object elem{ arr[i] };
-        if (!elem.is<std::string>()) {
-          throw_runtime_error({ "inline mode argv must contain only strings" });
-        }
-        argv.push_back(elem.as<std::string>());
-      }
-    } else {
+    if (!inline_obj.is<sol::table>()) {
       throw_runtime_error({ "'inline' key must be an array of strings" });
     }
-
-    return custom_shell_inline{ std::move(argv) };
+    return custom_shell_inline{ custom_argv(inline_obj, "inline") };
   }
 }
 

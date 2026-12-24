@@ -435,6 +435,38 @@ TEST_CASE("pkg_cfg::parse errors on non-string source") {
                        std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse errors on an empty sha256") {
+  sol::state lua;
+  CHECK_THROWS_WITH(
+      envy::pkg_cfg::parse(
+          lua_eval("result = { spec = 'a.b@v2', source = './b.lua', sha256 = '' }", lua),
+          fs::path("/fake"),
+          envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("sha256 cannot be empty"));
+}
+
+TEST_CASE("pkg_cfg::parse errors on ref beside a source that is not git") {
+  sol::state lua;
+  CHECK_THROWS_WITH(
+      envy::pkg_cfg::parse(
+          lua_eval("result = { spec = 'a.b@v2', source = 'https://h/r', ref = 'v1' }",
+                   lua),
+          fs::path("/fake"),
+          envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("ref requires a git source, not https://h/r"));
+}
+
+TEST_CASE("pkg_cfg::parse keeps a pinned local file's own name") {
+  sol::state lua;
+  auto const *cfg{ envy::pkg_cfg::parse(
+      lua_eval("result = { spec = 'a.b@v2', source = './100%25.lua', sha256 = 'ab' }",
+               lua),
+      fs::path("/fake/envy.lua"),
+      envy::pkg_entry_shape::MANIFEST_PACKAGE) };
+  auto const &url{ std::get<envy::pkg_cfg::remote_source>(cfg->source).url };
+  CHECK(fs::path{ envy::uri_classify(url).canonical }.filename() == "100%25.lua");
+}
+
 TEST_CASE("pkg_cfg::parse errors on non-string sha256") {
   sol::state lua;
   auto lua_val{ lua_eval(
@@ -512,7 +544,7 @@ TEST_CASE("pkg_cfg::parse errors on function in options") {
   CHECK_THROWS_WITH_AS(envy::pkg_cfg::parse(lua_val,
                                             fs::current_path(),
                                             envy::pkg_entry_shape::MANIFEST_PACKAGE),
-                       "Unsupported Lua type: function",
+                       "Unsupported Lua type in option 'options.func'",
                        std::runtime_error);
 }
 
@@ -535,7 +567,7 @@ TEST_CASE("pkg_cfg::parse errors on function nested in options") {
   CHECK_THROWS_WITH_AS(envy::pkg_cfg::parse(lua_val,
                                             fs::current_path(),
                                             envy::pkg_entry_shape::MANIFEST_PACKAGE),
-                       "Unsupported Lua type: function",
+                       "Unsupported Lua type in option 'options.compiler.callback'",
                        std::runtime_error);
 }
 
@@ -922,14 +954,18 @@ TEST_CASE("source_key tells an include of '!x' from an exclude of 'x'") {
 }
 
 TEST_CASE("source_key holds no checkout location") {
-  // A local path keys project-relative, so two checkouts of one project share it.
+  // A project's archive keys on its place there and its bytes, so checkouts share it.
   envy::pkg_cfg::local_source const a{ .file_path = "/a/proj/vendor/b.tar.gz",
-                                       .declared = "vendor/b.tar.gz" };
-  envy::pkg_cfg::local_source const b{ .file_path = "/b/proj/vendor/b.tar.gz",
-                                       .declared = "vendor/b.tar.gz" };
+                                       .declared = "vendor/b.tar.gz",
+                                       .sha256 = "ab" };
+  envy::pkg_cfg::local_source b{ .file_path = "/b/proj/vendor/b.tar.gz",
+                                 .declared = "vendor/b.tar.gz",
+                                 .sha256 = "ab" };
   CHECK(envy::source_key(a) == envy::source_key(b));
+  b.sha256 = "cd";
+  CHECK(envy::source_key(a) != envy::source_key(b));
   CHECK(envy::source_key(envy::pkg_cfg::local_source{ .file_path = "/x/y" }) ==
-        "local\n/x/y");
+        "local\n/x/y\n");
 
   // A file pinned by sha256 keys on the hash; a URL keeps its URL.
   envy::pkg_cfg::remote_source const pinned_a{ .url = "file:///a/s.lua", .sha256 = "ab" };
@@ -1180,6 +1216,24 @@ TEST_CASE("pkg_cfg::parse rejects setup and platforms on a weak fallback") {
       std::runtime_error);
 }
 
+TEST_CASE("pkg_cfg::parse refuses options that could pick nothing") {
+  auto const parse{ [](char const *entry) {
+    sol::state lua;
+    return envy::pkg_cfg::parse(lua_eval(entry, lua),
+                                fs::path("/fake"),
+                                envy::pkg_entry_shape::DEPENDENCY);
+  } };
+  CHECK_THROWS_WITH(parse("result = { product = 'py', options = { v = '1' } }"),
+                    "Spec 'options' on product 'py' needs 'spec', to name whose options "
+                    "they are");
+  CHECK_THROWS_WITH(
+      parse("result = { spec = 'py', options = { v = '1' },"
+            " weak = { spec = 'corp.py@v1', source = 'py.lua', options = { v = '2' } } }"),
+      "weak fallback's 'options' must match the entry's: corp.py@v1{[\"v\"]=\"2\"} would "
+      "never answer py{[\"v\"]=\"1\"}");
+  CHECK_NOTHROW(parse("result = { product = 'py', options = {} }"));
+}
+
 TEST_CASE("pkg_cfg::parse hands only a weak fallback naming a bundle to the hook") {
   sol::state lua;
   auto const bundled{ lua_eval(
@@ -1346,4 +1400,70 @@ TEST_CASE("pkg_cfg::parse refuses vendor_overwrite, the key the vendor table rep
                                        fs::path("/fake"),
                                        envy::pkg_entry_shape::MANIFEST_PACKAGE),
                   std::runtime_error);
+}
+
+TEST_CASE("options that nest too deep or hold themselves are an error naming the option") {
+  sol::state lua;
+  lua.open_libraries(sol::lib::base);
+  auto const serialized{ [&](char const *script) {
+    return envy::pkg_cfg::parse(lua_eval(script, lua),
+                                fs::current_path(),
+                                envy::pkg_entry_shape::MANIFEST_PACKAGE)
+        ->serialized_options;
+  } };
+
+  CHECK_THROWS_WITH_AS(
+      serialized("local o = {} o.self = o "
+                 "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }"),
+      doctest::Contains("options.self.self"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      serialized("local o = {} for _ = 1, 150 do o = { n = o } end "
+                 "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }"),
+      doctest::Contains("options.n.n"),
+      std::runtime_error);
+
+  auto const deep{ serialized(
+      "local o = { leaf = 7 } for _ = 1, 50 do o = { n = o } end "
+      "result = { spec = 'a.b@v1', source = '/fake/r.lua', options = o }") };
+  lua["back"] = lua.script("return " + deep).get<sol::table>();
+  CHECK(
+      lua.script("local o = back for _ = 1, 50 do o = o.n end return o.leaf").get<int>() ==
+      7);
+}
+
+TEST_CASE("serialize_option_table refuses a number Lua cannot read back") {
+  sol::state lua;
+  for (char const *n : { "1/0", "-1/0", "0/0" }) {
+    CAPTURE(n);
+    sol::object const opts{ lua.script("return { v = " + std::string{ n } + " }") };
+    CHECK_THROWS_WITH_AS(envy::pkg_cfg::serialize_option_table(opts),
+                         "option 'options.v' must be a finite number",
+                         std::runtime_error);
+  }
+}
+
+TEST_CASE("sha256 or ref beside a source that never reads it is an error") {
+  sol::state lua;
+  auto const parse{ [&](char const *script, envy::pkg_entry_shape shape) {
+    return envy::pkg_cfg::parse(lua_eval(script, lua), fs::current_path(), shape);
+  } };
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = 'git://example.com/r.git', "
+            "ref = 'main', sha256 = 'nonsense' }",
+            envy::pkg_entry_shape::MANIFEST_PACKAGE),
+      doctest::Contains("sha256"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = { fetch = function() end }, "
+            "sha256 = 'nonsense' }",
+            envy::pkg_entry_shape::DEPENDENCY),
+      doctest::Contains("sha256"),
+      std::runtime_error);
+  CHECK_THROWS_WITH_AS(
+      parse("result = { spec = 'a.b@v1', source = { fetch = function() end }, "
+            "ref = 'main' }",
+            envy::pkg_entry_shape::DEPENDENCY),
+      doctest::Contains("ref requires a git source"),
+      std::runtime_error);
 }

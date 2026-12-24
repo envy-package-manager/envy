@@ -21,6 +21,7 @@ import stat
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from . import test_config
@@ -213,6 +214,35 @@ class TestDepotArchiveSymlinks(_SymlinkCase):
         self.assertEqual("../real.txt", self.link_text(pkg / "sub" / "link.txt"))
         self.assertEqual("real\n", (pkg / "sub" / "link.txt").read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+    def test_a_dangling_link_survives_a_depot_round_trip(self):
+        """macOS links have modes: one archived with its missing target's cannot be read."""
+        identity = "local.dangling@v1"
+        source = self.work / "dangling.tar"
+        with tarfile.open(source, "w") as tar:
+            link = tarfile.TarInfo("dangling")
+            link.type, link.linkname = tarfile.SYMTYPE, "nowhere"
+            tar.addfile(link)
+            tar.addfile(tarfile.TarInfo("f.txt"), io.BytesIO())
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        spec = self.write_spec(
+            "dangling.lua",
+            f'IDENTITY = "{identity}"\nEXPORTABLE = true\n'
+            f'FETCH = {{ source = "{self.lua_path(source)}", sha256 = "{digest}" }}\n',
+        )
+        manifest = test_config.write_spec_manifest(self.work, [(identity, spec)])
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, exported = parse_export_line(run.stdout.strip().splitlines()[0])
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", exported)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(
+            "nowhere", os.readlink(self.pkg_entries(identity)[0] / "pkg" / "dangling")
+        )
+
 
 class TestStagedArchiveSymlinks(_SymlinkCase):
     IDENTITY = "local.staged_links@v1"
@@ -397,7 +427,56 @@ class TestDirectoryLinks(_SymlinkCase):
 
 
 @unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
+class TestLinksInEveryFormat(_SymlinkCase):
+    """Some formats store a link's target as its data. libarchive has read that already, so
+    the link states no size, yet it hands the bytes out to whoever asks for data."""
+
+    def extracted_link(self, archive: Path) -> str:
+        dest = self.work / "dest"
+        run = self.run_envy("extract", archive, dest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("inner\n", (dest / "top/dir/f.txt").read_text(encoding="utf-8"))
+        return self.link_text(dest / "top" / "link.txt")
+
+    def test_a_7z_link(self):
+        archives = Path(__file__).resolve().parent.parent / "test_data" / "archives"
+        self.assertEqual("dir/f.txt", self.extracted_link(archives / "links.7z"))
+
+    def test_a_deflated_zip_link(self):
+        """7-Zip and libxkbcommon's releases compress a link's target like a file."""
+        archive = self.work / "links.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("top/dir/f.txt", "inner\n")
+            link = zipfile.ZipInfo("top/link.txt")
+            link.create_system, link.external_attr = 3, (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(link, "dir/f.txt", zipfile.ZIP_DEFLATED)
+        self.assertEqual("dir/f.txt", self.extracted_link(archive))
+
+
+@unittest.skipUnless(_CAN_SYMLINK, "this host cannot create symlinks")
 class TestExtractThroughALink(_SymlinkCase):
+    def test_a_loose_file_replaces_an_archives_link(self):
+        """The later name wins at that path; what a link there points at is not its own."""
+        victim = self.make_temp_dir("outside") / "victim.txt"
+        victim.write_text("precious\n", encoding="utf-8")
+        with tarfile.open(self.work / "a.tar", "w") as tar:
+            link = tarfile.TarInfo("notes.txt")
+            link.type, link.linkname = tarfile.SYMTYPE, victim.as_posix()
+            tar.addfile(link)
+        (self.work / "notes.txt").write_text("loose\n", encoding="utf-8")
+        spec = self.write_spec(
+            "loose.lua",
+            'IDENTITY = "local.loose@v1"\n'
+            f'FETCH = {{ "{self.lua_path(self.work / "a.tar")}", '
+            f'"{self.lua_path(self.work / "notes.txt")}" }}\n',
+        )
+        run = self.install(test_config.write_spec_manifest(self.work, [("local.loose@v1", spec)]))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("precious\n", victim.read_text(encoding="utf-8"))
+        notes = self.pkg_entries("local.loose@v1")[0] / "pkg" / "notes.txt"
+        self.assertFalse(notes.is_symlink())
+        self.assertEqual("loose\n", notes.read_text(encoding="utf-8"))
+
     def test_no_directory_is_made_through_the_archives_own_link(self):
         """create_directories follows a link: `d -> <outside>` then `d/sub/f.txt` once
         made <outside>/sub before libarchive refused the entry."""

@@ -177,7 +177,8 @@ class _ProductRunBase(EnvyTestCase):
              cwd: Path | None = None, **kw) -> subprocess.CompletedProcess:
         return test_config.run(
             [str(a) for a in argv], env=env if env is not None else self.env,
-            cwd=cwd or self.tree, capture_output=True, text=True, timeout=90, **kw,
+            cwd=cwd or self.tree, capture_output=True, text=True,
+            timeout=kw.pop("timeout", 90), **kw,
         )
 
     def tool(self, proj: Path, *args, env: dict[str, str] | None = None,
@@ -467,6 +468,30 @@ class TestWrapperAppliesEnv(_ProductRunBase):
         self.assertEqual("REAL", seen["marker"])
         self.assertEqual("um", seen["env"].get("UM_VAR"))
 
+    def host_tool_project(self, name: str, product: str = "tool") -> Path:
+        """A project whose `product` is the host's `tool`."""
+        spec = self.user_spec(f"local.{name}@r1", f'{{ {product} = "tool" }}')
+        return self.project(name, {"um.lua": spec},
+                            [f'{{ spec = "local.{name}@r1", source = "um.lua" }}'])
+
+    def test_two_projects_naming_one_host_tool_reach_it(self) -> None:
+        """Each skips the other's wrapper as its own: past one of them only, they would
+        exec each other forever."""
+        real = self.payload("REAL")
+        a, b = self.host_tool_project("a"), self.host_tool_project("b")
+        path = os.pathsep.join(map(str, (a / "tools", b / "tools", real)))
+        env = dict(self.env, PATH=path + os.pathsep + self.env.get("PATH", ""))
+        for proj in (a, b):
+            with self.subTest(proj=proj.name):
+                self.assertEqual("REAL", self.tool(proj, env=env, timeout=20)["marker"])
+
+    def test_a_product_naming_its_tool_in_another_case_reaches_it(self) -> None:
+        """macOS's file system finds bin/Tool for `tool`."""
+        real = self.payload("REAL")
+        a = self.host_tool_project("a", product="Tool")
+        env = dict(self.env, PATH=str(real) + os.pathsep + self.env.get("PATH", ""))
+        self.assertEqual("REAL", self.tool(a, name="Tool", env=env, timeout=20)["marker"])
+
 
 class TestCallerAlreadyActivated(_ProductRunBase):
     """The caller's environment is an activation: this project's, or someone else's."""
@@ -692,6 +717,19 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
+    def test_the_launcher_hands_envy_the_callers_path(self) -> None:
+        """It drops its own directory for the programs it runs, and only for those."""
+        mine = str(self.a / "tools")
+        for path in (f"/x:{mine}:/usr/bin:/bin", f"{mine}/:/usr/bin::/bin:"):
+            with self.subTest(path=path):
+                r = self.call([self.launcher(self.a), "run", sys.executable, "-c",
+                               "import os; print(os.environ['PATH'])"],
+                              env=dict(self.env, PATH=path))
+                self.assertEqual(0, r.returncode, r.stderr)
+                first, _, rest = r.stdout.strip().partition(":")
+                self.assertSamePath(mine, first)
+                self.assertEqual(path, rest)
+
 
 class TestWrapperReachesEnvy(_ProductRunBase):
     """The launcher hop itself, on both launchers."""
@@ -862,14 +900,13 @@ class TestWrapperExecsOnlyEnvy(_ProductRunBase):
 
     def test_an_unpinned_project_in_the_user_wide_cache(self) -> None:
         # No ENVY_CACHE_ROOT and no pin: the launcher finds the platform's cache dir and
-        # reads `latest`, which names a version other than the launcher's own fallback.
+        # runs what that holds, a version other than the launcher's own fallback.
         env = test_config.sandbox_home_env(self.tree / "home", self.env)
         root = test_config.sandbox_user_wide_root(env)
         env["OSTYPE"] = "linux-gnu" if sys.platform == "darwin" else "darwin"  # misleads bash
         latest = "999.0.0"
         (root / "envy" / latest).mkdir(parents=True)
         os.symlink(self.envy, root / "envy" / latest / BINARY_NAME)
-        (root / "envy" / "latest").write_text(latest + "\n", encoding="utf-8")
         proj = self.simple("unpinned", "unpinned", "nil")
         manifest = proj / "envy.lua"
         pin = f'-- @envy version "{PINNED_VERSION}"\n'

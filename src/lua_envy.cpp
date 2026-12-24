@@ -40,11 +40,14 @@ void lua_envy_install(sol::state &lua, std::filesystem::path const &project_root
   };
 
   auto envy_table{ lua.create_table() };  // envy table with logging functions
-  envy_table["debug"] = [](std::string_view msg) { tui::debug("%s", msg.data()); };
-  envy_table["info"] = [](std::string_view msg) { tui::info("%s", msg.data()); };
-  envy_table["warn"] = [](std::string_view msg) { tui::warn("%s", msg.data()); };
-  envy_table["error"] = [](std::string_view msg) { tui::error("%s", msg.data()); };
-  envy_table["stdout"] = [](std::string_view msg) { tui::print_stdout("%s", msg.data()); };
+  // std::string, not string_view: sol reads a nil as a view of nullptr, no %s argument.
+  envy_table["debug"] = [](std::string const &msg) { tui::debug("%s", msg.c_str()); };
+  envy_table["info"] = [](std::string const &msg) { tui::info("%s", msg.c_str()); };
+  envy_table["warn"] = [](std::string const &msg) { tui::warn("%s", msg.c_str()); };
+  envy_table["error"] = [](std::string const &msg) { tui::error("%s", msg.c_str()); };
+  envy_table["stdout"] = [](std::string const &msg) {
+    tui::print_stdout("%s", msg.c_str());
+  };
 
   // envy.extend (load Lua code)
   sol::protected_function_result extend_result{

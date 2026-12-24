@@ -3,6 +3,7 @@
 #include "glob.h"
 #include "platform.h"
 #include "trace.h"
+#include "tree_hash.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "util.h"
@@ -10,18 +11,25 @@
 #include "archive.h"
 #include "archive_entry.h"
 
+#include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace envy {
@@ -33,6 +41,21 @@ constexpr char kOnlyEntry[]{ "'only' entry" };
 constexpr char kArchivesEntry[]{ "'archives' entry" };
 constexpr char kOnlyUnmatched[]{ ": 'only' entries matched no archive contents:" };
 
+// libarchive can fail without a message, as on a zip cut between two entries.
+std::string error_text(archive *a) {
+  char const *const text{ archive_error_string(a) };
+  return text ? text : "unknown error";
+}
+
+// A writer's message leaves out the system's reason: "Write failed", never that the disk
+// is full. A reader's errno is often libarchive's own stand-in for a damaged archive.
+std::string write_error_text(archive *a) {
+  int const err{ archive_errno(a) };
+  return err <= 0 || err == EINVAL
+             ? error_text(a)
+             : error_text(a) + ": " + std::generic_category().message(err);
+}
+
 struct archive_reader : unmovable {
   // A bare compressed stream reads as raw alone: its suffix already decided, and the
   // format bidders would claim payloads (mtree takes any file of one-word lines). Anything
@@ -42,6 +65,7 @@ struct archive_reader : unmovable {
     archive_read_support_filter_all(handle);
     if (bare_stream) {
       archive_read_support_format_raw(handle);
+      archive_read_support_format_empty(handle);
     } else {
       archive_read_support_format_all(handle);
     }
@@ -181,17 +205,15 @@ struct extract_item {
   std::uint64_t size;
 };
 
-// fetch_dir's regular files bar the completion marker. Throws on an 'archives' include
-// that names none of them.
+// fetch_dir's regular files, by name: a later one overwrites, so a disk's own order would
+// show. Throws on an 'archives' include that names none of them.
 std::vector<extract_item> collect_extract_items(std::filesystem::path const &fetch_dir,
                                                 std::vector<std::string> const &archives) {
   auto const filter{ glob_parse_filter(archives, "extract", kArchivesEntry) };
   glob_match_flags matched(filter.include.size(), 0);
   std::vector<extract_item> items;
   for (auto const &entry : std::filesystem::directory_iterator(fetch_dir)) {
-    if (!entry.is_regular_file() || entry.path().filename() == "envy-complete") {
-      continue;
-    }
+    if (!entry.is_regular_file()) { continue; }
     std::string const name{ entry.path().filename().generic_string() };
     bool const named{ glob_selectors_match(filter.include, name, matched) };
     items.push_back({ .path = entry.path(),
@@ -199,6 +221,9 @@ std::vector<extract_item> collect_extract_items(std::filesystem::path const &fet
                                  !glob_any_match(filter.exclude, name),
                       .size = entry.file_size() });
   }
+  util_sort(items, [](extract_item const &a, extract_item const &b) {
+    return util_path_to_utf8(a.path.filename()) < util_path_to_utf8(b.path.filename());
+  });
   throw_on_unmatched(glob_unmatched_selectors(filter.include, matched),
                      "extract: 'archives' entries matched no fetched file:");
   return items;
@@ -250,29 +275,64 @@ std::optional<extract_totals> stated_totals(std::vector<extract_item> const &ite
 std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::filesystem::path const &source_dir,
                                      std::string const &prefix,
-                                     extract_progress_cb_t const &progress) {
+                                     extract_progress_cb_t const &progress,
+                                     std::optional<std::int64_t> newest_source) {
+  auto const archived{ [&](std::filesystem::path const &p) {
+    return p == source_dir
+               ? prefix
+               : prefix + "/" + p.lexically_relative(source_dir).generic_string();
+  } };
+
   // One walk: its totals ride on every progress call and land in the trailer.
   struct planned {
     std::filesystem::directory_entry entry;
     unsigned type;  // AE_IFLNK, AE_IFDIR or AE_IFREG; a symlink is never followed
     std::uint64_t size;
+    std::string hardlink;  // an earlier file's archived path, when this is that file too
   };
   std::vector<planned> plan;
+  std::unordered_map<std::string, std::string> linked;  // hard_link_key → first name
   extract_totals totals{};
-  for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
+  auto const entries{ [&] {  // sorted: a directory lists them as its file system likes
+    std::vector<std::pair<std::string, std::filesystem::directory_entry>> found;
+    for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
+      found.emplace_back(archived(e.path()), e);
+    }
+    util_sort(found, [](auto const &a, auto const &b) { return a.first < b.first; });
+    return found;
+  }() };
+  for (auto const &[name, e] : entries) {
     if (e.is_symlink()) {
-      plan.push_back({ e, AE_IFLNK, 0 });
+      plan.push_back({ e, AE_IFLNK, 0, {} });
     } else if (e.is_directory()) {
-      plan.push_back({ e, AE_IFDIR, 0 });
+      plan.push_back({ e, AE_IFDIR, 0, {} });
     } else if (e.is_regular_file()) {
-      plan.push_back({ e, AE_IFREG, e.file_size() });
+      auto const size{ e.file_size() };
+      if (auto key{ size > 0 ? platform::hard_link_key(e.path()) : "" }; !key.empty()) {
+        auto const [first, unseen]{ linked.try_emplace(std::move(key), name) };
+        if (!unseen) {  // extract() counts files, not names
+          plan.push_back({ e, AE_IFREG, 0, first->second });
+          continue;
+        }
+      }
+      plan.push_back({ e, AE_IFREG, size, {} });
       ++totals.files;
-      totals.bytes += plan.back().size;
+      totals.bytes += size;
     }
   }
+  if (plan.empty()) {  // still say which tree it is: a FETCH may supply nothing
+    plan.push_back({ std::filesystem::directory_entry{ source_dir }, AE_IFDIR, 0, {} });
+  }
 
-  archive *a{ archive_write_new() };
-  if (!a) { throw_runtime_error({ "archive_write_new failed" }); }
+  std::unique_ptr<archive, int (*)(archive *)> const writer{ archive_write_new(),
+                                                             archive_write_free };
+  std::unique_ptr<archive_entry, void (*)(archive_entry *)> const owned_entry{
+    archive_entry_new(),
+    archive_entry_free
+  };
+  archive *const a{ writer.get() };
+  archive_entry *const entry{ owned_entry.get() };
+  if (!a || !entry) { throw_runtime_error({ "archive_write_new failed" }); }
 
   archive_write_set_format_pax_restricted(a);
   archive_write_add_filter_zstd(a);
@@ -280,12 +340,9 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
   ensure_directory(output_path);
 
   if (archive_write_open_filename(a, output_path.string().c_str()) != ARCHIVE_OK) {
-    std::string msg{ std::string("Failed to open output: ") + archive_error_string(a) };
-    archive_write_free(a);
-    throw_runtime_error({ msg });
+    throw_runtime_error({ "Failed to open output: ", write_error_text(a) });
   }
 
-  archive_entry *entry{ archive_entry_new() };
   std::uint64_t files_archived{ 0 };
   std::uint64_t bytes_processed{ 0 };
   std::vector<char> buffer(1024 * 1024);
@@ -300,72 +357,72 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     }
   } };
 
-  for (auto const &[dir_entry, type, size] : plan) {
-    std::filesystem::path const rel{ dir_entry.path().lexically_relative(source_dir) };
-    std::string const archived_path{ prefix + "/" + rel.generic_string() };
-    bool const is_regular{ type == AE_IFREG };
+  for (auto const &[dir_entry, type, size, hardlink] : plan) {
+    auto const &path{ dir_entry.path() };
+    std::filesystem::path const rel{ path.lexically_relative(source_dir) };
+    bool const has_data{ type == AE_IFREG && hardlink.empty() };
 
     archive_entry_clear(entry);
-    archive_entry_set_pathname(entry, archived_path.c_str());
+    archive_entry_set_pathname(entry, archived(path).c_str());
     archive_entry_set_filetype(entry, type);
     archive_entry_set_size(entry, static_cast<la_int64_t>(size));
+    if (!hardlink.empty()) { archive_entry_set_hardlink(entry, hardlink.c_str()); }
+    if (newest_source) {
+      archive_entry_set_mtime(entry,
+                              type == AE_IFREG
+                                  ? std::min(platform::file_date(path), *newest_source)
+                                  : *newest_source,
+                              0);
+    }
     if (type == AE_IFLNK) {
-      archive_entry_set_symlink(
-          entry,
-          std::filesystem::read_symlink(dir_entry.path()).string().c_str());
+      archive_entry_set_symlink(entry,
+                                std::filesystem::read_symlink(path).string().c_str());
+      archive_entry_set_perm(entry, 0777);  // not its target's: macOS enforces it
+    } else {
+      std::error_code ec;
+      auto const perms{ std::filesystem::status(path, ec).permissions() };
+      // As under umask 022, whatever the builder's.
+      auto const mode{ static_cast<unsigned>(perms) & ~022u };
+      if (!ec) { archive_entry_set_perm(entry, static_cast<__LA_MODE_T>(mode)); }
     }
 
-    // Preserve permissions
-    std::error_code ec;
-    auto const perms{ std::filesystem::status(dir_entry.path(), ec).permissions() };
-    if (!ec) { archive_entry_set_perm(entry, static_cast<__LA_MODE_T>(perms)); }
-
-    if (is_regular) { ++files_archived; }  // begun, as extract() counts
-    report(rel, is_regular);
+    if (has_data) { ++files_archived; }  // begun, as extract() counts
+    report(rel, has_data);
 
     if (archive_write_header(a, entry) != ARCHIVE_OK) {
-      std::string msg{ std::string("Failed to write header: ") + archive_error_string(a) };
-      archive_entry_free(entry);
-      archive_write_close(a);
-      archive_write_free(a);
-      throw_runtime_error({ msg });
+      throw_runtime_error({ "Failed to write header: ", write_error_text(a) });
     }
+    if (!has_data) { continue; }
 
-    if (is_regular) {
-      std::ifstream in{ dir_entry.path(), std::ios::binary };
-      if (!in) {
-        archive_entry_free(entry);
-        archive_write_close(a);
-        archive_write_free(a);
-        throw_runtime_error({ "Failed to open file: ", dir_entry.path() });
-      }
+    std::ifstream in{ path, std::ios::binary };
+    if (!in) { throw_runtime_error({ "Failed to open file: ", path }); }
 
-      while (in) {
-        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        auto const bytes_read{ in.gcount() };
-        if (bytes_read > 0) {
-          if (archive_write_data(a, buffer.data(), static_cast<size_t>(bytes_read)) < 0) {
-            std::string msg{ std::string("Failed to write data: ") +
-                             archive_error_string(a) };
-            archive_entry_free(entry);
-            archive_write_close(a);
-            archive_write_free(a);
-            throw_runtime_error({ msg });
-          }
-          bytes_processed += static_cast<std::uint64_t>(bytes_read);
-          report(rel, true);
-        }
+    std::uint64_t copied{ 0 };
+    while (in) {
+      in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      auto const bytes_read{ in.gcount() };
+      if (bytes_read == 0) { break; }
+      if (archive_write_data(a, buffer.data(), static_cast<size_t>(bytes_read)) < 0) {
+        throw_runtime_error({ "Failed to write data: ", write_error_text(a) });
       }
+      copied += static_cast<std::uint64_t>(bytes_read);
+      bytes_processed += static_cast<std::uint64_t>(bytes_read);
+      report(rel, true);
+    }
+    if (copied != size) {  // libarchive would pad it to the size its header promised
+      throw_runtime_error(
+          { "Read ", copied, " of the ", size, " bytes expected from ", path });
     }
   }
 
-  archive_entry_free(entry);
-  archive_write_close(a);
-  archive_write_free(a);
+  // Closing flushes the last of the data, so a full disk may show only here.
+  if (archive_write_close(a) != ARCHIVE_OK) {
+    throw_runtime_error({ "Failed to finish archive: ", write_error_text(a) });
+  }
 
-  // Header sizes, not bytes read: libarchive wrote exactly what each header promised.
+  // Not `app`, which creates it anew: a signal may have just removed the archive.
   if (auto const trailer{ extract_trailer_encode(totals) };
-      !std::ofstream{ output_path, std::ios::binary | std::ios::app }
+      !std::ofstream{ output_path, std::ios::binary | std::ios::in | std::ios::ate }
            .write(reinterpret_cast<char const *>(trailer.data()), trailer.size())
            .flush()) {
     throw_runtime_error({ "Failed to write archive trailer: ", output_path });
@@ -393,11 +450,25 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
   archive_reader reader{ bare_name.has_value() };
   archive_writer writer;
+  auto const throw_write_error{ [&](std::filesystem::path const &file) {
+    throw_runtime_error({ "Failed to extract ",
+                          archive_path,
+                          " to ",
+                          file,
+                          ": ",
+                          write_error_text(writer.handle) });
+  } };
 
   if (archive_read_open_filename(reader.handle, archive_path.string().c_str(), 10240) !=
       ARCHIVE_OK) {
     throw_runtime_error(
-        { "Failed to open archive: ", archive_error_string(reader.handle) });
+        { "Failed to open archive ", archive_path, ": ", error_text(reader.handle) });
+  }
+
+  // Suffix promised compression, but no decompression filter matched -- the file is
+  // corrupt or has the wrong extension. Don't silently emit raw bytes.
+  if (bare_name && archive_filter_code(reader.handle, 0) == ARCHIVE_FILTER_NONE) {
+    throw_runtime_error({ "extract: not a valid compressed stream: ", archive_path });
   }
 
   archive_entry *entry{ nullptr };
@@ -406,6 +477,9 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
   std::optional<platform::symlink_refusal> refusal;  // asked at the first link
   std::uint64_t processed{ 0 };
   std::uint64_t files_extracted{ 0 };
+  bool wrote_any{ false };  // links and directories too
+  std::int64_t const now{ std::time(nullptr) };
+  std::vector<char> buffer(1024 * 1024);  // once: zeroing it costs more than a small file
   glob_match_flags own_matched;
   glob_match_flags &selector_matched{ options.selector_matched ? *options.selector_matched
                                                                : own_matched };
@@ -430,20 +504,15 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     if (r == ARCHIVE_EOF) { break; }
 
     if (r != ARCHIVE_OK) {
-      throw_runtime_error(
-          { "Failed to read archive header: ", archive_error_string(reader.handle) });
+      throw_runtime_error({ "Failed to read an entry header in ",
+                            archive_path,
+                            ": ",
+                            error_text(reader.handle) });
     }
-
-    bool const is_raw_stream{ archive_format(reader.handle) == ARCHIVE_FORMAT_RAW };
 
     // Raw entries carry an unhelpful pathname ("data"); substitute the derived name
     // (e.g., bar.txt.gz -> bar.txt) and treat the entry as a regular file.
-    if (is_raw_stream && bare_name) {
-      // Suffix promised compression, but no decompression filter matched — the file
-      // is corrupt or has the wrong extension. Don't silently emit raw bytes.
-      if (archive_filter_code(reader.handle, 0) == ARCHIVE_FILTER_NONE) {
-        throw_runtime_error({ "extract: not a valid compressed stream: ", archive_path });
-      }
+    if (bare_name) {
       std::string const raw_pathname{ bare_name->string() };
       archive_entry_copy_pathname(entry, raw_pathname.c_str());
       archive_entry_set_filetype(entry, AE_IFREG);
@@ -467,9 +536,8 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     }
 
     // Kept past the pathname rewrite below so hardlink diagnostics can name the entry.
-    std::string const canonical_entry{ selectors.empty()
-                                           ? std::string{}
-                                           : glob_canonical_path(entry_path) };
+    std::string const canonical_entry{ glob_canonical_path(entry_path) };
+    if (canonical_entry.empty()) { continue; }  // "./": the destination is the caller's
     if (!selectors.empty() && !selectors.selects(canonical_entry, selector_matched)) {
       continue;  // Not selected: leave it compressed, never touch the disk.
     }
@@ -542,43 +610,57 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
     if (int const write_header_result{ archive_write_header(writer.handle, entry) };
         write_header_result != ARCHIVE_OK && write_header_result != ARCHIVE_WARN) {
-      throw_runtime_error(
-          { "Failed to write entry header: ", archive_error_string(writer.handle) });
+      throw_write_error(full_path);
+    }
+    wrote_any = true;
+    if (std::int64_t const date{ archive_entry_mtime(entry) };
+        options.newest && archive_entry_mtime_is_set(entry) && date <= now) {
+      *options.newest = std::max(options.newest->value_or(date), date);
     }
     if (archive_entry_filetype(entry) == AE_IFLNK) { links.push_back(full_path); }
 
-    // Raw-format entries report size as -1 (unknown); read regardless.
-    if (archive_entry_size(entry) > 0 || is_raw_stream) {
-      std::vector<char> buffer(1024 * 1024);
-
-      la_ssize_t bytes_read{ 0 };
-      while ((bytes_read =
-                  archive_read_data(reader.handle, buffer.data(), buffer.size())) > 0) {
-        if (la_ssize_t const bytes_written{
-                archive_write_data(writer.handle,
-                                   buffer.data(),
-                                   static_cast<size_t>(bytes_read)) };
-            bytes_written < 0) {
-          throw_runtime_error(
-              { "Failed to write entry data: ", archive_error_string(writer.handle) });
-        }
-
-        processed += static_cast<std::uint64_t>(bytes_read);
-        report(full_path, is_regular_file);
+    // No stated size (raw, streamed zip) is unknown, not empty; a stated 0 must not be
+    // read: some formats hand out a link's target as data, or fail on a directory.
+    bool const has_data{ !archive_entry_size_is_set(entry) ||
+                         archive_entry_size(entry) > 0 };
+    la_ssize_t bytes_read{ 0 };
+    while (has_data &&
+           (bytes_read = archive_read_data(reader.handle, buffer.data(), buffer.size())) >
+               0) {
+      if (archive_write_data(writer.handle,
+                             buffer.data(),
+                             static_cast<size_t>(bytes_read)) < 0) {
+        throw_write_error(full_path);
       }
 
-      if (bytes_read < 0) {
-        throw_runtime_error(
-            { "Failed to read entry data: ", archive_error_string(reader.handle) });
-      }
+      processed += static_cast<std::uint64_t>(bytes_read);
+      report(full_path, is_regular_file);
+    }
+
+    if (bytes_read < 0) {
+      throw_runtime_error({ "Failed to read entry data from ",
+                            archive_path,
+                            ": ",
+                            error_text(reader.handle) });
     }
 
     if (archive_write_finish_entry(writer.handle) != ARCHIVE_OK) {
-      throw_runtime_error(
-          { "Failed to finish entry: ", archive_error_string(writer.handle) });
+      throw_write_error(full_path);
     }
   }
   platform::retype_symlinks(links);
+
+  // A compressed empty file: no entry to read, yet still a file. A damaged stream fails to
+  // open, so it cannot land here.
+  if (bare_name && archive_format(reader.handle) == ARCHIVE_FORMAT_EMPTY &&
+      (selectors.empty() || selectors.selects(bare_name->string(), selector_matched))) {
+    auto const path{ destination / *bare_name };
+    ensure_directory(path);
+    util_write_file(path, {});
+    wrote_any = true;
+    ++files_extracted;
+    report(path, true);
+  }
 
   if (!options.selector_matched) {
     throw_on_unmatched(glob_unmatched_selectors(selectors.include, selector_matched),
@@ -587,7 +669,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
 
   // A selector list legitimately yields zero files (directories only, or nothing this
   // archive contributes); only a wholesale extraction of nothing is a failure.
-  if (files_extracted == 0 && selectors.empty()) {
+  if (!wrote_any && selectors.empty()) {
     std::string msg{ "Archive extraction failed: 0 files extracted from " +
                      archive_path.filename().string() };
     if (options.strip_components > 0) {
@@ -698,22 +780,21 @@ std::optional<extract_totals> extract_probe_totals(
         archive_entry_filetype(entry) != AE_IFREG) {
       continue;
     }
-    la_int64_t const size{ archive_entry_size(entry) };
+    if (!archive_entry_size_is_set(entry)) { return std::nullopt; }  // a streamed zip
     ++totals.files;
-    totals.bytes += size > 0 ? static_cast<std::uint64_t>(size) : 0;
+    totals.bytes += static_cast<std::uint64_t>(archive_entry_size(entry));
   }
 }
 
-void extract_all_archives(std::filesystem::path const &fetch_dir,
-                          std::filesystem::path const &dest_dir,
-                          extract_options const &options,
-                          std::string const &pkg_identity,
-                          tui::section_handle section) {
-  if (!std::filesystem::exists(fetch_dir)) { return; }
+std::size_t extract_all_archives(std::filesystem::path const &fetch_dir,
+                                 std::filesystem::path const &dest_dir,
+                                 extract_options const &options,
+                                 std::string const &pkg_identity,
+                                 tui::section_handle section) {
+  if (!std::filesystem::exists(fetch_dir)) { return 0; }
 
   std::vector<extract_item> const items{ collect_extract_items(fetch_dir,
                                                                options.archives) };
-  if (items.empty()) { return; }
 
   // 'only' holds for the set, not each item: every archive and loose file flags the same
   // includes. Loose files are copied whole, so selectors match their filename.
@@ -721,7 +802,7 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
   glob_match_flags selector_matched(selectors.include.size(), 0);
 
   std::optional<tui_actions::extract_progress_tracker> tracker;
-  if (section != tui::kInvalidSection) {
+  if (section != tui::kInvalidSection && !items.empty()) {
     std::vector<std::string> names;
     std::uint64_t input_total{ 0 };
     for (auto const &item : items) {
@@ -737,6 +818,20 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
 
   std::uint64_t total_files_extracted{ 0 };
   std::uint64_t total_files_copied{ 0 };
+
+  if (options.directories) {  // before the archives and files, which land over them
+    std::unordered_set<std::string> files;
+    for (auto const &item : items) {
+      files.insert(util_path_to_utf8(item.path.filename()));
+    }
+    auto entries{ tree_list(fetch_dir) };
+    std::erase_if(entries, [&](tree_entry const &e) {
+      std::string const top{ e.relpath.substr(0, e.relpath.find('/')) };
+      return files.contains(top) ||
+             (!selectors.empty() && !selectors.selects(top, selector_matched));
+    });
+    total_files_copied += tree_copy(fetch_dir, dest_dir, entries, "extract");
+  }
 
   for (std::size_t i{ 0 }; i < items.size(); ++i) {
     auto const &[path, archive, size]{ items[i] };
@@ -757,6 +852,7 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
           { .strip_components = options.strip_components,
             .selectors = options.selectors,
             .selector_matched = &selector_matched,
+            .newest = options.newest,
             .progress = tracker ? extract_progress_cb_t{ std::ref(*tracker) }
                                 : extract_progress_cb_t{} }) };
       total_files_extracted += files;
@@ -770,9 +866,8 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
                                     .count());
     } else if (selectors.empty() || selectors.selects(filename, selector_matched)) {
       std::filesystem::path const dest_path{ dest_dir / filename };
-      std::filesystem::copy_file(path,
-                                 dest_path,
-                                 std::filesystem::copy_options::overwrite_existing);
+      std::filesystem::remove(dest_path);  // replaced, never written through a link
+      std::filesystem::copy_file(path, dest_path);
       ++total_files_copied;
       if (tracker) {
         (*tracker)({ .bytes_processed = size,
@@ -799,6 +894,7 @@ void extract_all_archives(std::filesystem::path const &fetch_dir,
   tui::debug("stage: extracted %llu file(s) from archives, copied %llu",
              static_cast<unsigned long long>(total_files_extracted),
              static_cast<unsigned long long>(total_files_copied));
+  return static_cast<std::size_t>(std::ranges::count(items, true, &extract_item::archive));
 }
 
 }  // namespace envy

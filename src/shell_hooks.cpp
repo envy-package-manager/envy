@@ -98,22 +98,24 @@ int ensure(std::filesystem::path const &cache_root) {
   for (auto const &h : kHooks) {
     fs::path const hook_path{ shell_dir / ("hook." + std::string{ h.ext }) };
     try {
-      if (holds(hook_path, h.res)) { continue; }
-      std::string const want{ util_unpack_resource(h.res) };
-      std::string const have{ read_text(hook_path) };
+      util_retry_refused([&] {  // looking again each try: the other envy wrote it too
+        if (holds(hook_path, h.res)) { return; }
+        std::string const want{ util_unpack_resource(h.res) };
+        std::string const have{ read_text(hook_path) };
 
-      // Binaries live in <root>/envy/<version>/, yet every one writes this one file: a
-      // pinned project and a newer envy meet here, and must not trade writes forever.
-      hook_stamp const mine{ stamp_of(want) }, theirs{ stamp_of(have) };
-      if (theirs.writer != mine.writer) {  // our own version's copy we always repair
-        if (theirs.digest == mine.digest) { continue; }  // same hook, another one's label
-        if (version_is_newer(theirs.writer, mine.writer)) { continue; }  // a newer envy's
-      }
+        // Binaries live in <root>/envy/<version>/, yet every one writes this one file: a
+        // pinned project and a newer envy meet here, and must not trade writes forever.
+        hook_stamp const mine{ stamp_of(want) }, theirs{ stamp_of(have) };
+        if (theirs.writer != mine.writer) {  // our own version's copy we always repair
+          if (theirs.digest == mine.digest) { return; }  // same hook, another one's label
+          if (version_is_newer(theirs.writer, mine.writer)) { return; }  // a newer envy's
+        }
 
-      bool const was_update{ fs::exists(hook_path) };
-      util_write_file(hook_path, want);
-      ++written;
-      if (was_update) { refreshed.push_back(h.ext); }
+        bool const was_update{ fs::exists(hook_path) };
+        util_write_file(hook_path, want);
+        ++written;
+        if (was_update) { refreshed.push_back(h.ext); }
+      });
     } catch (std::exception const &e) {
       tui::warn("Failed to write shell hook (%s): %s", h.ext, e.what());
     }

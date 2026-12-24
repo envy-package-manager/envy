@@ -33,18 +33,17 @@ constexpr DWORD kReadBufferSize{ 65536 };
 constexpr DWORD kCommonFlags{ INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE |
                               INTERNET_FLAG_KEEP_CONNECTION };
 
-// WinINet has no low-speed-limit equivalent, so a per-operation deadline is the closest
-// bound on the curl backend's CONNECTTIMEOUT 30 / LOW_SPEED_LIMIT 1 + LOW_SPEED_TIME 60.
-// Without these a mirror that accepts the connection and then stops sending wedges the
-// worker thread forever.
-constexpr DWORD kConnectTimeoutMs{ 30000 };
-constexpr DWORD kTransferTimeoutMs{ 60000 };
-
-// Best-effort: WinINet rejects some options per handle class (connect timeout is not
-// valid on a request handle), and a download that runs unbounded still beats one that
-// refuses to start.
-void set_option_dword(HINTERNET handle, DWORD option, DWORD value) {
-  InternetSetOptionA(handle, option, &value, sizeof(value));
+// Without a deadline per operation, a mirror that stops sending wedges its thread forever.
+// Best effort: which options a handle takes varies by its class.
+void set_timeouts(HINTERNET handle) {
+  auto const set{ [&](DWORD option, std::chrono::milliseconds limit) {
+    DWORD value{ static_cast<DWORD>(limit.count()) };
+    InternetSetOptionA(handle, option, &value, sizeof(value));
+  } };
+  auto const patience{ fetch_current_patience() };
+  set(INTERNET_OPTION_CONNECT_TIMEOUT, patience.connect);
+  set(INTERNET_OPTION_SEND_TIMEOUT, patience.silence);
+  set(INTERNET_OPTION_RECEIVE_TIMEOUT, patience.silence);
 }
 
 std::string win_error_message(DWORD error_code) {
@@ -170,12 +169,6 @@ HINTERNET ensure_session() {
     if (!g_session) {
       throw_wininet_error("InternetOpen failed", fetch_error_kind::LOCAL);
     }
-
-    // Handles derived from the session inherit these, which is the only way to bound
-    // InternetOpenUrl -- it connects and reads before handing back a request handle.
-    set_option_dword(g_session, INTERNET_OPTION_CONNECT_TIMEOUT, kConnectTimeoutMs);
-    set_option_dword(g_session, INTERNET_OPTION_SEND_TIMEOUT, kTransferTimeoutMs);
-    set_option_dword(g_session, INTERNET_OPTION_RECEIVE_TIMEOUT, kTransferTimeoutMs);
   });
   return g_session;
 }
@@ -460,7 +453,7 @@ void download_with_post(std::string_view url,
   if (!connection) {
     throw_wininet_error("InternetConnect failed", fetch_error_kind::CONNECT);
   }
-  set_option_dword(connection.get(), INTERNET_OPTION_CONNECT_TIMEOUT, kConnectTimeoutMs);
+  set_timeouts(connection.get());
 
   internet_handle const request{
     HttpOpenRequestA(connection.get(), "POST", path, nullptr, nullptr, nullptr, flags, 0)
@@ -468,8 +461,7 @@ void download_with_post(std::string_view url,
   if (!request) {
     throw_wininet_error("HttpOpenRequest failed", fetch_error_kind::CONNECT);
   }
-  set_option_dword(request.get(), INTERNET_OPTION_SEND_TIMEOUT, kTransferTimeoutMs);
-  set_option_dword(request.get(), INTERNET_OPTION_RECEIVE_TIMEOUT, kTransferTimeoutMs);
+  set_timeouts(request.get());
 
   // Kick the TUI before the blocking send so the user sees immediate progress.
   if (progress) {
@@ -520,7 +512,7 @@ void download_with_get(std::string_view url,
   if (!request) {
     throw_wininet_error("InternetOpenUrl failed", fetch_error_kind::CONNECT);
   }
-  set_option_dword(request.get(), INTERNET_OPTION_RECEIVE_TIMEOUT, kTransferTimeoutMs);
+  set_timeouts(request.get());
 
   // Check HTTP status for HTTP(S) URLs; FTP doesn't have HTTP status codes
   bool const is_http{ uri_is_http_scheme(url) };
@@ -567,7 +559,10 @@ std::filesystem::path fetch_http_download(std::string_view url,
                           resolved_destination.string());
   }
 
+  // Handles derived from the session inherit its limits, which is the only way to bound
+  // InternetOpenUrl -- it connects and reads before handing back a request handle.
   HINTERNET const session{ ensure_session() };
+  set_timeouts(session);
 
   // One cleanup path for every transport failure: no caller -- retry included -- should
   // ever find a truncated payload sitting at the destination.

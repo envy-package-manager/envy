@@ -59,7 +59,8 @@ SPECS = {{
             spec_lua = f"""IDENTITY = "{spec_id}"
 DEPENDENCIES = {{}}
 
-USER_MANAGED = true
+FETCH = function() end
+INSTALL = function() end
 SETUP = {{
   main = {{
     CHECK = function(pkg_dir, options)
@@ -396,6 +397,75 @@ PACKAGES = {{
         self.assertNotEqual(result.returncode, 0, "Expected non-zero exit code")
         # Should fail because bundle = "some.bundle@v1" without source and without
         # being a known alias/identity
+
+
+class TestReferencesAmongBundles(EnvyTestCase):
+    """A bundle carries specs and has no payload, so a spec answers a reference first."""
+
+    def cached(self, ident: str, body: str = "", extra: str = "") -> str:
+        return (
+            f'IDENTITY = "{ident}"\n{extra}\nFETCH = function() end\n'
+            "INSTALL = function(install_dir)\n"
+            '  local f = io.open(install_dir .. "payload", "w")\n'
+            f"  {body or f'f:write({ident!r})'}\n  f:close()\nend\n"
+        )
+
+    def project(self, bundle: str, member: str, consumer: str) -> Path:
+        self.write_spec(
+            "b/envy-bundle.lua",
+            f'BUNDLE = "{bundle}"\nSPECS = {{ ["{member}"] = "member.lua" }}\n',
+        )
+        self.write_spec("b/member.lua", self.cached(member))
+        self.write_spec("b/helpers.lua", "function hi() return 'hi' end\n")
+        self.write_spec("fallback.lua", self.cached("acme.gcc@v9"))
+        self.write_spec("use.lua", consumer)
+        return self.write_manifest(
+            f'BUNDLES = {{ b = {{ identity = "{bundle}", source = "b" }} }}\n'
+            f'PACKAGES = {{ {{ spec = "{member}", bundle = "b" }},'
+            ' { spec = "local.use@v1", source = "use.lua" } }\n'
+        )
+
+    def payload(self, manifest: Path) -> str:
+        r = self.run_envy("package", "local.use@v1", "--manifest", manifest)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return (Path(r.stdout.strip()) / "payload").read_text(encoding="utf-8")
+
+    WEAK_GCC = (
+        'DEPENDENCIES = { { spec = "acme.gcc", needed_by = "fetch",\n'
+        '  weak = { spec = "acme.gcc@v9", source = "fallback.lua" } } }'
+    )
+    READ_GCC = (
+        'local g = io.open(envy.package("acme.gcc") .. "/payload");'
+        ' f:write(g:read("a")); g:close()'
+    )
+
+    def test_a_spec_wins_over_a_bundle_of_its_name(self):
+        m = self.project(
+            "acme.gcc@bundle",
+            "acme.gcc@v1",
+            self.cached("local.use@v1", self.READ_GCC, self.WEAK_GCC),
+        )
+        self.assertEqual("acme.gcc@v1", self.payload(m))
+
+    def test_a_fallback_wins_over_a_bundle_of_its_name(self):
+        m = self.project(
+            "acme.gcc@bundle",
+            "acme.other@v1",
+            self.cached("local.use@v1", self.READ_GCC, self.WEAK_GCC),
+        )
+        self.assertEqual("acme.gcc@v9", self.payload(m))
+
+    def test_a_reference_only_entry_still_reaches_a_bundle(self):
+        m = self.project(
+            "acme.lib@r1",
+            "acme.other@v1",
+            self.cached(
+                "local.use@v1",
+                'f:write(envy.loadenv_spec("acme.lib@r1", "helpers").hi())',
+                'DEPENDENCIES = { { spec = "acme.lib", needed_by = "fetch" } }',
+            ),
+        )
+        self.assertEqual("hi", self.payload(m))
 
 
 if __name__ == "__main__":

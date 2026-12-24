@@ -17,7 +17,7 @@ INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, opts)
     envy.copy(envy.path.join(stage_dir, "taplo.exe"), bin)
   else
     local arch = (envy.ARCH == "arm64") and "aarch64" or envy.ARCH
-    local gz = envy.path.join(stage_dir, "taplo-" .. envy.PLATFORM .. "-" .. arch .. ".gz")
+    local gz = envy.path.join(fetch_dir, "taplo-" .. envy.PLATFORM .. "-" .. arch .. ".gz")
     envy.run("gzip -dc " .. gz .. " > " .. bin)
     envy.run("chmod +x " .. bin)
   end

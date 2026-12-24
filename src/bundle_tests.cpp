@@ -66,6 +66,16 @@ TEST_CASE("bundle::parse_inline parses remote source with sha256") {
   CHECK(remote->sha256 == "abc123");
 }
 
+TEST_CASE("bundle::parse_inline errors on an empty sha256") {
+  sol::state lua;
+  auto table{ lua_eval_table(
+      "result = { identity = 'acme.toolchain@v1', source = "
+      "'https://example.com/bundle.tar.gz', sha256 = '' }",
+      lua) };
+  CHECK_THROWS_WITH(envy::bundle::parse_inline(table, fs::path("/fake/envy.lua")),
+                    doctest::Contains("sha256 cannot be empty"));
+}
+
 TEST_CASE("bundle::parse_inline parses remote source without sha256") {
   sol::state lua;
   auto table{ lua_eval_table(
@@ -522,4 +532,29 @@ TEST_CASE("bundle::ensure_pkg_cfg forwards custom fetch dependencies") {
   // The bundle's own dependencies must land before its fetch function runs.
   REQUIRE(cfg->source_dependencies.size() == 1);
   CHECK(cfg->source_dependencies[0] == dep);
+}
+
+TEST_CASE("bundle::parse_inline verifies a local source that carries a sha256") {
+  sol::state lua;
+  auto const parse{ [&](char const *script) {
+    return envy::bundle::parse_inline(lua_eval_table(script, lua),
+                                      fs::path("/fake/envy.lua"));
+  } };
+  auto const src{ parse(
+      "result = { identity = 'acme.b@v1', source = 'v/b.tar.gz', sha256 = 'abc' }") };
+  auto const *remote{ std::get_if<envy::pkg_cfg::remote_source>(&src.fetch_source) };
+  REQUIRE(remote);
+  CHECK(remote->sha256 == "abc");
+  CHECK(remote->url.starts_with("file://"));
+  CHECK(remote->url.ends_with("b.tar.gz"));
+
+  for (char const *script : {
+           "result = { identity = 'acme.b@v1', source = { fetch = function() end }, "
+           "sha256 = 'abc' }",
+           "result = { identity = 'acme.b@v1', source = 'git://example.com/r.git', "
+           "ref = 'main', sha256 = 'abc' }",
+       }) {
+    CAPTURE(script);
+    CHECK_THROWS_WITH_AS(parse(script), doctest::Contains("sha256"), std::runtime_error);
+  }
 }

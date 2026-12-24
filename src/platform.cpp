@@ -3,6 +3,8 @@
 
 #include "platform.h"
 
+#include "parallel.h"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -56,12 +58,7 @@ class scan_pool : unmovable {
     unsigned const hw{ std::thread::hardware_concurrency() };
     unsigned const n{ threads ? threads : (hw ? hw : 4u) };
 
-    std::vector<std::thread> workers;
-    workers.reserve(n);
-    for (unsigned i{ 0 }; i < n; ++i) {
-      workers.emplace_back([this] { run(); });
-    }
-    for (auto &w : workers) { w.join(); }
+    parallel_workers(n, [this](unsigned) { run(); });
   }
 
   std::vector<dir_size> results() const {

@@ -74,6 +74,9 @@ class TestFileShellCopies(_CommandsBase):
         self.assertEqual("B z", self.run_command(proj, "b", "z"))
         self.assertEqual(2, len(list(copies.glob("*.py"))))
 
+        first.write_text("", encoding="utf-8")  # as a power loss may leave it
+        self.assertEqual("A x", self.run_command(proj, "a", "x"))
+
 
 if __name__ == "__main__":
     unittest.main()

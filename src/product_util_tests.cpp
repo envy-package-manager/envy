@@ -236,6 +236,8 @@ TEST_CASE("product_util_bin_name_error: one file in the bin dir, on every OS") {
   }
   for (auto const &[name, why] :
        std::initializer_list<std::pair<char const *, char const *>>{
+           { "-x", "starts with '-'" },
+           { "--", "starts with '-'" },
            { "lint:fix", "a character Windows file names forbid" },
            { "c:fix", "a character Windows file names forbid" },
            { "a|b", "a character Windows file names forbid" },
@@ -807,12 +809,7 @@ std::filesystem::path const kProjectRoot{ "/proj" };
 
 TEST_CASE("product_util_find_program: a path is the project root's, or absolute") {
   auto const find{ [](std::string const &program) {
-    return product_util_find_program(program,
-                                     { "tool" },
-                                     kProjectRoot,
-                                     "",
-                                     "elsewhere",
-                                     nullptr);
+    return product_util_find_program(program, { "tool" }, kProjectRoot, "", "elsewhere");
   } };
 #ifdef _WIN32
   CHECK(find("C:/x/tool.exe") == "C:/x/tool.exe");
@@ -832,12 +829,14 @@ TEST_CASE("product_util_find_program: a path is the project root's, or absolute"
   CHECK_FALSE(find("tool"));  // bare, on an empty PATH: nowhere
 }
 
-TEST_CASE("product_util_find_program: a bare name skips its owners' bin dir") {
+TEST_CASE("product_util_find_program: a bare name skips its owners' bin-dir scripts") {
   std::filesystem::path const fixture{ find_program_fixture() };
   std::filesystem::path const bin{ fixture / "bin" };
+  std::filesystem::path const bin2{ fixture / "bin2" };  // another project's
   std::filesystem::path const real{ fixture / "real" };
   REQUIRE(std::filesystem::is_directory(bin));
   std::string const both{ util_path_to_utf8(bin) + kPathSep + util_path_to_utf8(real) };
+  std::string const three{ util_path_to_utf8(bin2) + kPathSep + both };
   // Which directory a hit came from; empty for none.
   auto const dir_of{ [](std::optional<std::string> const &found) {
     return found ? util_path_from_utf8(*found).parent_path().filename().string()
@@ -846,32 +845,31 @@ TEST_CASE("product_util_find_program: a bare name skips its owners' bin dir") {
   auto const find{ [&](std::string const &program,
                        std::initializer_list<std::string_view> owners,
                        std::string const &path_list,
-                       std::filesystem::path const &base,
-                       std::filesystem::path const *bin_dir) {
-    return dir_of(product_util_find_program(program,
-                                            owners,
-                                            kProjectRoot,
-                                            path_list,
-                                            base,
-                                            bin_dir));
+                       std::filesystem::path const &base) {
+    return dir_of(
+        product_util_find_program(program, owners, kProjectRoot, path_list, base));
   } };
 
-  CHECK(find("tool", { "tool" }, both, "x", &bin) == "real");      // its own entry: next
-  CHECK(find("tool", { "", "tool" }, both, "x", &bin) == "real");  // any owner counts
-  CHECK(find("tool", { "other" }, both, "x", &bin) == "bin");      // another name's: found
-  CHECK(find("tool", { "tool" }, both, "x", nullptr) == "bin");    // no bin dir to skip
-  CHECK(find("tool", { "tool" }, util_path_to_utf8(bin), "x", &bin) == "");
+  CHECK(find("tool", { "tool" }, both, "x") == "real");      // its own entry: next
+  CHECK(find("tool", { "", "tool" }, both, "x") == "real");  // any owner counts
+  CHECK(find("tool", { "other" }, both, "x") == "bin");      // another name's: found
+  // Another project's script of that name would run `tool` too, and so on forever.
+  CHECK(find("tool", { "tool" }, three, "x") == "real");
+  CHECK(find("tool", { "other" }, three, "x") == "bin2");
+  CHECK(find("tool", { "Tool" }, both, "x") == "real");  // APFS finds bin/Tool, too
+  CHECK(find("tool", { "tool" }, util_path_to_utf8(bin), "x") == "");
   // Relative entries are the base's, where the tool runs; empty ones, never the cwd's.
   std::string const relative{ std::string{ kPathSep } + "bin" + kPathSep + kPathSep +
                               "real" + kPathSep };
-  CHECK(find("tool", { "tool" }, relative, fixture, &bin) == "real");
-  CHECK(find("tool", { "other" }, relative, fixture, &bin) == "bin");
-  CHECK(find("tool", { "tool" }, relative, fixture.parent_path(), &bin) == "");
+  CHECK(find("tool", { "tool" }, relative, fixture) == "real");
+  CHECK(find("tool", { "other" }, relative, fixture) == "bin");
+  CHECK(find("tool", { "tool" }, relative, fixture.parent_path()) == "");
 #ifdef _WIN32
   // The shim answers to any case, and to its .exe name.
-  CHECK(find("TOOL", { "tool" }, both, "x", &bin) == "real");
-  CHECK(find("tool", { "Tool" }, both, "x", &bin) == "real");
-  CHECK(find("tool.bat", { "tool" }, both, "x", &bin) == "bin");  // not the shim's name
+  CHECK(find("TOOL", { "tool" }, both, "x") == "real");
+  CHECK(find("tool.bat", { "tool" }, both, "x") == "bin");  // not the shim's name
+  // cmd takes a quoted entry, as `"C:\Program Files\x"` often is.
+  CHECK(find("tool", { "other" }, "\"" + util_path_to_utf8(real) + "\"", "x") == "real");
 #endif
 }
 
@@ -910,12 +908,12 @@ TEST_CASE("product_util_check_payload: each file pkg/ lacks, for host products o
       doctest::Contains("product 'dir' names real, which INSTALL did not produce"),
       std::runtime_error);
 
-  CHECK(path("x").on_host({}));
-  CHECK_FALSE(p->products["off"].on_host({}));
+  CHECK(path("x").admits(platform::host(), {}));
+  CHECK_FALSE(p->products["off"].admits(platform::host(), {}));
   CHECK_FALSE(product_entry{ .value = std::string{ "x" },
                              .script = false,
                              .platforms = { "linux" } }
-                  .on_host({ "windows" }));
+                  .admits(platform::host(), { "windows" }));
 }
 
 }  // namespace envy

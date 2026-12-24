@@ -450,6 +450,20 @@ class TestActivateBash(_ActivateBase):
         self.assertEqual(1, sum(l.startswith("warning:") for l in lines), lines)
         self.assertRegex(lines[-1], r"^envy: entering orphan ")
 
+    def test_a_cache_mode_switch_refreshes_open_shells(self) -> None:
+        # The packages move to another tree; a shell still in the project names the old one.
+        self.env = test_config.sandbox_home_env(self.root / "home", self.env)
+        self.shell([str(self.envy), "cache"], "--self-deploy")  # for the launcher to find
+        self.install(self.rust)
+        launcher = self.rust / "tools" / "envy"
+        probe = self.bash(f'cd "{self.rust}"; eval "$("{launcher}" activate bash)"\n'
+                          'echo "GEN=$ENVY_ACTIVATE_GEN"\n'
+                          f'"{launcher}" cache --local >/dev/null\n'
+                          'echo "NOW=$(cat "$ENVY_ACTIVATE_GENFILE")"\n')
+        self.assertEqual(0, probe.returncode, probe.stderr)
+        seen = dict(l.split("=", 1) for l in probe.stdout.splitlines() if "=" in l)
+        self.assertNotEqual(seen["GEN"], seen["NOW"], probe.stdout)
+
     def test_install_during_activation_still_refreshes(self) -> None:
         # The ENV function plays an install finishing mid-activation: it bumps the
         # generation file. The recorded generation must predate that, so the next prompt

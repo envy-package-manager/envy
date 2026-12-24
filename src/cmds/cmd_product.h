@@ -26,6 +26,8 @@ class cmd_product : public cmd {
   void execute() override;
 
  private:
+  void run(std::string &out);  // `out` is what stdout gets
+
   cfg cfg_;
   std::optional<std::filesystem::path> cli_cache_root_;
 };

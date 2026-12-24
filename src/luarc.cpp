@@ -161,14 +161,17 @@ void update_luarc_types_path(fs::path const &project_dir, envy_meta const &meta)
 
   auto const canonical{ compute_canonical_luarc_paths(meta) };
 
-  auto const bytes{ util_load_file(luarc_path) };
-  std::string const content{ bytes.begin(), bytes.end() };
+  // Two manifests in one directory share this file but not an install lock.
+  util_retry_refused([&] {
+    auto const bytes{ util_load_file(luarc_path) };
+    std::string const content{ bytes.begin(), bytes.end() };
 
-  auto result{ rewrite_luarc_types_path(content, canonical) };
-  if (!result) { return; }
+    auto const result{ rewrite_luarc_types_path(content, canonical) };
+    if (!result) { return; }
 
-  util_write_file(luarc_path, *result);
-  tui::info("Updated .luarc.json types paths");
+    util_write_file(util_canonical_path(luarc_path), *result);  // through a link
+    tui::info("Updated .luarc.json types paths");
+  });
 }
 
 void write_luarc(fs::path const &project_dir, envy_meta const &meta) {

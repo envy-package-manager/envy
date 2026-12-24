@@ -64,6 +64,18 @@ def _path_entries(raw: str) -> list[str]:
     return [_real(e) for e in raw.strip().split(os.pathsep) if e]
 
 
+def _init_project(project: Path, cache: Path) -> dict[str, str]:
+    """`envy init` at `project`; the env its launcher finds this envy in `cache` with."""
+    env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(cache)}
+    result = test_config.run(
+        [str(test_config.get_envy_executable()), "init", str(project),
+         str(project / "tools"), "--platform", test_config.HOST_PLATFORMS],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return {k: v for k, v in env.items() if not k.startswith(("ENVY_SHELL_", "ENVY_ACTIVATE_"))}
+
+
 def _write_deep_project(parent_dir: Path, name: str) -> tuple[Path, Path]:
     """A project whose bin dir sits four levels under its manifest."""
     project = parent_dir / name
@@ -661,6 +673,66 @@ class TestBashHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         self.assertIn("envy: entering", result.stderr)
         self.assertNotIn("\U0001f99d", result.stdout)
+
+    # --- the user's own shell setup ---
+
+    def test_a_prompt_command_sees_the_last_commands_status(self) -> None:
+        """The hook runs ahead of the user's PROMPT_COMMAND, whose `$?` is the command's."""
+        project = self._make_envy_project("proj-status")
+        rc = self._temp_dir / "rc"
+        rc.write_text(
+            "unset HISTFILE\nPS1=\n"
+            '__prompt() { local ec=$?; echo "ec=$ec"; }\nPROMPT_COMMAND=__prompt\n'
+            f'source "{self._hook_path}"\n'
+        )
+        result = test_config.run(
+            ["bash", "--rcfile", str(rc), "-i"],
+            input=f'false\n(exit 42)\ncd "{project}"; (exit 43)\n(exit 44)\nexit 0\n',
+            capture_output=True, text=True, timeout=10, env=self._hook_test_env(),
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(["ec=0", "ec=1", "ec=42", "ec=43", "ec=44"],
+                         [ln for ln in result.stdout.splitlines() if ln.startswith("ec=")])
+        self.assertIn("envy: entering proj-status", result.stderr)
+
+    def test_the_hook_is_no_new_failure_of_the_last_command(self) -> None:
+        """Handing on `$?` neither ends a `set -e` shell nor fires the ERR trap again."""
+        rc = self._temp_dir / "rc"
+        for setup, typed, want in (
+            ("set -e", "[[ -f /nope ]] && echo yes\necho alive\n", ["alive"]),
+            ("trap 'echo ERR $?' ERR", "false\n\n \n[[ -f /nope ]] && echo yes\nsh -c 'exit 3'\n",
+             ["ERR 1", "ERR 3"]),
+        ):
+            for theirs in ("", "PROMPT_COMMAND=:\n"):
+                with self.subTest(setup=setup, theirs=theirs):
+                    rc.write_text(f'unset HISTFILE\nPS1=\n{theirs}source "{self._hook_path}"\n'
+                                  f"{setup}\n")
+                    result = test_config.run(
+                        ["bash", "--rcfile", str(rc), "-i"], input=f"{typed}exit 0\n",
+                        capture_output=True, text=True, timeout=10, env=self._hook_test_env(),
+                    )
+                    self.assertEqual(want, result.stdout.splitlines(), result.stderr)
+                    self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_cd_that_prints_does_not_reach_path(self) -> None:
+        """`cd() { builtin cd "$@" && ls; }` is a common .bashrc line."""
+        project = self._temp_dir / "proj-cd"
+        env = _init_project(project, self._cache_dir)
+        script = (
+            'cd() { builtin cd "$@" && ls; }\n'
+            f'source "{self._hook_path}"\n'
+            f'cd "{project}" > /dev/null\n'
+            "_envy_hook\n"
+            'echo "key=${ENVY_ACTIVATE_KEY:-}"\n'
+            'echo "path=$PATH"'
+        )
+        result = test_config.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                 timeout=30, env=env)
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        key, path = result.stdout.split("\npath=")
+        self.assertEqual(f"key={project}", key)
+        self.assertEqual(_real(project / "tools"), _path_entries(path)[0])
+        self.assertNotIn("\n", path.rstrip("\n"))
 
 
 @unittest.skipUnless(shutil.which("zsh"), "zsh not installed")
@@ -1426,6 +1498,55 @@ class TestFishHook(EnvyTestCase):
         self.assertIn("envy: entering", result.stderr)
         self.assertNotIn("\U0001f99d", result.stdout)
 
+    # --- the user's own prompt ---
+
+    def test_the_prompt_sees_the_last_commands_status(self) -> None:
+        project = self._make_envy_project("fish-status")
+        result = self._run_fish_hook_test(
+            "function fish_prompt; echo st=$status pipe=(string join , $pipestatus); end\n"
+            f'cd /tmp\nsource "{self._hook_path}"\nfish_prompt\n'
+            f'cd "{project}"\nfalse\nfish_prompt\nfalse | true\nfish_prompt\n'
+            "cd /tmp\nfalse\nfish_prompt\n"
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(
+            ["st=0 pipe=0", "\U0001f99d st=1 pipe=1", "\U0001f99d st=0 pipe=1,0", "st=1 pipe=1"],
+            result.stdout.splitlines(),
+        )
+
+    def test_a_prompt_defined_after_the_hook_survives_leaving(self) -> None:
+        """A terminal opens in a project, then config.fish loads starship: its prompt stays,
+        and has the icon once a later entry finds it there."""
+        project = self._make_envy_project("fish-later")
+        result = self._run_fish_hook_test(
+            f'cd "{project}"\nsource "{self._hook_path}"\n'
+            "function fish_prompt; echo NEW; end\n"
+            f'cd /tmp\nfish_prompt\ncd "{project}"\nfish_prompt\ncd /tmp\nfish_prompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(["NEW", "\U0001f99d NEW", "NEW"], result.stdout.splitlines())
+
+    def test_a_prompt_wrapping_the_hooks_neither_recurses_nor_doubles_the_icon(self) -> None:
+        """virtualenv's activate.fish copies fish_prompt, calls the copy from its own, and
+        puts the copy back on deactivate."""
+        project = self._make_envy_project("fish-venv")
+        (project / "sub").mkdir()
+        result = self._run_fish_hook_test(
+            "function fish_prompt; echo BASE; end\n"
+            f'source "{self._hook_path}"\ncd "{project}"\n'
+            "functions -c fish_prompt _old_fish_prompt\n"
+            "function fish_prompt; printf '(venv) '; _old_fish_prompt; end\n"
+            "cd sub\nfish_prompt\n"
+            "functions -e fish_prompt\nfunctions -c _old_fish_prompt fish_prompt\n"
+            "functions -e _old_fish_prompt\n"
+            f'fish_prompt\ncd "{project}"\nfish_prompt\ncd /tmp\nfish_prompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        lines = result.stdout.splitlines()
+        self.assertEqual("(venv) BASE", lines[0].replace("\U0001f99d ", ""))
+        self.assertEqual(1, lines[0].count("\U0001f99d"))
+        self.assertEqual(["\U0001f99d BASE", "\U0001f99d BASE", "BASE"], lines[1:])
+
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh not installed")
 class TestPowerShellHook(EnvyTestCase):
@@ -1980,6 +2101,131 @@ class TestPowerShellHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
         combined = result.stdout + result.stderr
         self.assertNotIn("raccoon icon hidden", combined)
+
+    # --- the user's own prompt, and paths ---
+
+    def test_the_prompt_sees_the_last_commands_status(self) -> None:
+        """Entering a project runs its launcher, whose exit code is not the user's."""
+        project = _write_pinned_projects(self._temp_dir, "ps-status")["0.0.0"]
+        result = self._run_pwsh_hook_test(
+            'function global:prompt { $ok = $?; "ok=$ok code=$LASTEXITCODE" }\n'
+            f'. "{self._hook_path}"\n'
+            f'Set-Location "{project}"\n'
+            "$global:LASTEXITCODE = 7\n"
+            "Write-Error 'x' -ErrorAction Ignore\n"
+            "prompt\n"
+            "$global:LASTEXITCODE = 0\n"
+            "prompt\n"
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertTrue((project / "tools" / "ran").exists(), "the launcher never ran")
+        self.assertEqual(["ok=False code=7", "ok=True code=0"],
+                         [ln[ln.index("ok="):] for ln in result.stdout.splitlines()])
+
+    def test_the_first_prompt_under_strict_mode_prints_no_error(self) -> None:
+        """Strict, reading $LASTEXITCODE is an error until some program has run."""
+        result = self._run_pwsh_hook_test(
+            "Set-StrictMode -Version Latest\nfunction global:prompt { 'P> ' }\n"
+            f'Set-Location "{self._temp_dir}"\n. "{self._hook_path}"\nprompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("P> ", result.stdout.rstrip("\r\n"))
+        self.assertEqual("", result.stderr)
+
+    def test_the_walk_ends_at_the_filesystem_root(self) -> None:
+        """Split-Path may give a root as its own parent."""
+        result = self._run_pwsh_hook_test(
+            f'. "{self._hook_path}"\n'
+            "Set-Location ([IO.Path]::GetPathRoot((Get-Location).Path))\n"
+            '_envy_hook\nWrite-Output "key=$env:ENVY_ACTIVATE_KEY"\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("key=", result.stdout.strip())
+
+    def test_the_icon_is_a_raccoon(self) -> None:
+        project = self._make_envy_project("ps-icon")
+        result = self._run_pwsh_hook_test(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
+            f'. "{self._hook_path}"\nSet-Location "{project}"\nprompt\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertIn("\U0001f99d ", result.stdout)
+        self.assertIn("envy: entering ps-icon \u2014 tools added to PATH", result.stderr)
+
+    def test_brackets_in_a_path_are_no_wildcard(self) -> None:
+        """Enter, re-activate after an install, leave: with `[ ]` in the project's path and
+        in the cache's."""
+        project = self._temp_dir / "a[b]c"
+        env = _init_project(project, self._temp_dir / "cache[x]y")
+        script = (
+            f'. "{self._hook_path}"\n'
+            "$before = $env:PATH\n"
+            f"Set-Location -LiteralPath '{project}'\n_envy_hook\n"
+            "Write-Output $env:PATH $env:ENVY_ACTIVATE_KEY\n"
+            "$gen = [IO.FileInfo]::new($env:ENVY_ACTIVATE_GENFILE); $gen.Directory.Create()\n"
+            "[IO.File]::WriteAllText($gen.FullName, '999')\n_envy_hook\n"
+            "Write-Output $env:ENVY_ACTIVATE_GEN\n"
+            f"Set-Location '{self._temp_dir}'\n_envy_hook\n"
+            'Write-Output "restored=$($env:PATH -eq $before) key=$env:ENVY_ACTIVATE_KEY"\n'
+        )
+        result = test_config.run_pwsh(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=30, env=env,
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        path, key, gen, left = result.stdout.splitlines()
+        self.assertEqual(_real(project / "tools"), _path_entries(path)[0], result.stderr)
+        self.assertEqual(str(project), key)
+        self.assertEqual("999", gen)
+        self.assertEqual("restored=True key=", left)
+        self.assertNotIn("cannot restore", result.stderr)
+
+
+class TestWindowsPowerShellHook(EnvyTestCase):
+    """5.1 comes with Windows, and reads the same hook.ps1."""
+
+    def test_no_escape_only_powershell_6_knows(self) -> None:
+        """5.1 prints "`u{2014}" as u{2014}; it reads raw non-ASCII bytes in the ANSI code
+        page, so those stay in comments."""
+        hook = self.project_root / "src" / "resources" / "shell_hook.ps1"
+        code = [ln for ln in hook.read_text(encoding="utf-8").splitlines()
+                if not ln.lstrip().startswith("#")]
+        self.assertEqual([], [ln for ln in code if "`u{" in ln or not ln.isascii()])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
+    def test_the_icon_and_dash_print(self) -> None:
+        project = self.work.resolve() / "ps5"
+        env = _init_project(project, self.cache_root)
+        result = test_config.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command",
+             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
+             f". '{self.cache_root / 'shell' / 'hook.ps1'}'\n"
+             f"Set-Location -LiteralPath '{project}'\nprompt\n"],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("\U0001f99d ", result.stdout)
+        self.assertNotIn("u{", result.stdout + result.stderr)
+
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
+    def test_strict_mode_activates(self) -> None:
+        """5.1 has no $IsWindows, and strict, reading a variable nobody set is an error."""
+        project = self.work.resolve() / "ps5strict"
+        env = _init_project(project, self.cache_root)
+        result = test_config.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command",
+             "Set-StrictMode -Version Latest\n"
+             f". '{self.cache_root / 'shell' / 'hook.ps1'}'\n"
+             f"Set-Location -LiteralPath '{project}'\nprompt | Out-Null\n"
+             "Write-Output $env:ENVY_ACTIVATE_KEY\n"],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(project), result.stdout.strip(), result.stderr)
+        self.assertNotIn("IsWindows", result.stderr)
 
 
 class TestHookUpdateAnnouncement(EnvyTestCase):

@@ -236,17 +236,48 @@ TEST_CASE("extract_filename handles percent encoding") {
   CHECK(envy::uri_extract_filename("http://example.com/file%2Bname.txt") ==
         "file+name.txt");
   CHECK(envy::uri_extract_filename("https://example.com/100%25.tar.gz") == "100%.tar.gz");
-  CHECK(envy::uri_extract_filename("http://example.com/path%2Ffile.txt") ==
-        "path/file.txt");
+}
+
+TEST_CASE("extract_filename is always a plain filename") {
+  CHECK(envy::uri_extract_filename("http://example.com/path%2Ffile.txt") == "file.txt");
+  CHECK(envy::uri_extract_filename("https://example.com/file%2ftest.txt") == "test.txt");
+  CHECK(envy::uri_extract_filename("https://h/o/a%2Fb.tgz?alt=media") == "b.tgz");
+  CHECK(envy::uri_extract_filename("https://h/o/a%5Cb.tgz") == "b.tgz");
+  CHECK(envy::uri_extract_filename("https://h/..%2F..%2Fx.txt") == "x.txt");
+  CHECK(envy::uri_extract_filename("https://h/%2E%2E") == "");
+  CHECK(envy::uri_extract_filename("https://h/a%2F") == "");
+  CHECK(envy::uri_extract_filename("/tmp/..") == "");
+  CHECK(envy::uri_extract_filename(".") == "");
+}
+
+TEST_CASE("a local path is not a url: '#', '?' and '%' are the file's own") {
+  CHECK(envy::uri_extract_filename("/d/c#-sdk.tar.gz") == "c#-sdk.tar.gz");
+  CHECK(envy::uri_extract_filename("d/what?.txt") == "what?.txt");
+  CHECK(envy::uri_extract_filename("/d/100%25.txt") == "100%25.txt");
+  CHECK(envy::uri_classify("/d/r.git#1").scheme != envy::uri_scheme::GIT);
+}
+
+TEST_CASE("file:// urls are percent-decoded, and hold no query") {
+  CHECK(envy::uri_extract_filename("file:///d/my%20dir/c%23%20sdk.tgz") == "c# sdk.tgz");
+  CHECK(envy::uri_extract_filename("file:///d/c#-sdk.tgz") == "c#-sdk.tgz");
+  auto const spaced{ envy::uri_classify("file:///d/my%20dir/f.txt").canonical };
+  CHECK(std::filesystem::path{ spaced }.generic_string() == "/d/my dir/f.txt");
+}
+
+TEST_CASE("uri_from_path reads back as the same path") {
+  for (std::string const path : { "/d/100%25.lua", "/d/a b#c.lua", "/d/%zz%" }) {
+    auto const info{ envy::uri_classify(envy::uri_from_path(path)) };
+    CHECK(std::filesystem::path{ info.canonical }.generic_string() == path);
+  }
 }
 
 TEST_CASE("extract_filename handles mixed case percent encoding") {
   CHECK(envy::uri_extract_filename("https://example.com/file%20name.txt") ==
         "file name.txt");
-  CHECK(envy::uri_extract_filename("https://example.com/file%2ftest.txt") ==
-        "file/test.txt");
-  CHECK(envy::uri_extract_filename("https://example.com/file%2Ftest.txt") ==
-        "file/test.txt");
+  CHECK(envy::uri_extract_filename("https://example.com/file%2btest.txt") ==
+        "file+test.txt");
+  CHECK(envy::uri_extract_filename("https://example.com/file%2Btest.txt") ==
+        "file+test.txt");
 }
 
 TEST_CASE("extract_filename handles invalid percent encoding") {
@@ -375,10 +406,8 @@ TEST_CASE("extract_filename handles empty and edge cases") {
   CHECK(envy::uri_extract_filename("/") == "");
   CHECK(envy::uri_extract_filename("//") == "");
   CHECK(envy::uri_extract_filename("///") == "");
-  CHECK(envy::uri_extract_filename("?query") == "");
-  CHECK(envy::uri_extract_filename("#fragment") == "");
-  CHECK(envy::uri_extract_filename("?") == "");
-  CHECK(envy::uri_extract_filename("#") == "");
+  CHECK(envy::uri_extract_filename("https://example.com/?query") == "");
+  CHECK(envy::uri_extract_filename("https://example.com/#fragment") == "");
 }
 
 TEST_CASE("extract_filename from URLs with dots in path") {

@@ -13,7 +13,6 @@
 
 #include <filesystem>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -37,14 +36,14 @@ std::pair<std::vector<fetch_entry>, bool> parse_fetch_args(sol::object const &ar
 
   std::vector<fetch_entry> items;
   if (first_elem.is<std::string>()) {
-    for (auto const &[key, value] : tbl) {
+    for (auto const &[_, value] : sol_util_indexed(tbl, "envy.fetch: sources")) {
       if (!value.is<std::string>()) {
         throw_runtime_error({ "envy.fetch: array elements must be strings" });
       }
       items.push_back({ .source = value.as<std::string>() });
     }
   } else if (first_elem.is<sol::table>()) {
-    for (auto const &[key, value] : tbl) {
+    for (auto const &[_, value] : sol_util_indexed(tbl, "envy.fetch: sources")) {
       if (!value.is<sol::table>()) {
         throw_runtime_error({ "envy.fetch: array elements must be tables" });
       }
@@ -76,13 +75,11 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
       std::string filename{
         sol_util_get_required<std::string>(tbl, "filename", "envy.commit_fetch")
       };
-      auto sha256{
-        sol_util_get_optional<std::string>(tbl, "sha256", "envy.commit_fetch")
-      };
+      auto sha256{ sol_util_get_sha256(tbl, "envy.commit_fetch") };
       entries.push_back({ filename, sha256.value_or("") });
     } else if (first_elem.is<std::string>()) {
       // Array of strings: {"file1", "file2"}
-      for (auto const &[key, value] : tbl) {
+      for (auto const &[_, value] : sol_util_indexed(tbl, "envy.commit_fetch: files")) {
         if (!value.is<std::string>()) {
           throw_runtime_error({ "envy.commit_fetch: array elements must be strings" });
         }
@@ -90,7 +87,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
       }
     } else if (first_elem.is<sol::table>()) {
       // Array of tables: {{filename="...", sha256="..."}, {...}}
-      for (auto const &[key, value] : tbl) {
+      for (auto const &[_, value] : sol_util_indexed(tbl, "envy.commit_fetch: files")) {
         if (!value.is<sol::table>()) {
           throw_runtime_error({ "envy.commit_fetch: array elements must be tables" });
         }
@@ -99,9 +96,7 @@ std::vector<commit_entry> parse_commit_fetch_args(sol::object const &arg) {
             item_tbl,
             "filename",
             "envy.commit_fetch array element") };
-        auto sha256{
-          sol_util_get_optional<std::string>(item_tbl, "sha256", "envy.commit_fetch")
-        };
+        auto sha256{ sol_util_get_sha256(item_tbl, "envy.commit_fetch") };
         entries.push_back({ filename, sha256.value_or("") });
       }
     } else {
@@ -122,8 +117,14 @@ void commit_files(std::vector<commit_entry> const &entries,
   std::string const identity{ p ? p->cfg->identity : std::string{} };
 
   for (auto const &entry : entries) {
-    std::filesystem::path const src{ tmp_dir / entry.filename };
-    std::filesystem::path const dest{ fetch_dir / entry.filename };
+    auto const name{ std::filesystem::path{ entry.filename }.lexically_normal() };
+    if (name.empty() || name == "." || name.has_root_path() || *name.begin() == "..") {
+      errors.push_back("'" + entry.filename + "' must name a file inside tmp_dir");
+      continue;
+    }
+
+    std::filesystem::path const src{ tmp_dir / name };
+    std::filesystem::path const dest{ fetch_dir / name };
 
     if (!std::filesystem::exists(src)) {
       errors.push_back(entry.filename + ": file not found in tmp directory");
@@ -151,6 +152,7 @@ void commit_files(std::vector<commit_entry> const &entries,
     }
 
     try {
+      std::filesystem::create_directories(dest.parent_path());
       std::filesystem::rename(src, dest);
       tui::debug("envy.commit_fetch: moved %s to fetch_dir", entry.filename.c_str());
     } catch (std::exception const &e) {
@@ -159,12 +161,7 @@ void commit_files(std::vector<commit_entry> const &entries,
   }
 
   if (!errors.empty()) {
-    // Kept to one line because the Lua error report shows only a message's first line.
-    std::string message{ "envy.commit_fetch failed: " };
-    for (std::size_t i{ 0 }; i < errors.size(); ++i) {
-      message += (i ? "; " : "") + errors[i];
-    }
-    throw_runtime_error({ message });
+    throw_runtime_error({ "envy.commit_fetch failed:\n  ", util_join(errors, "\n  ") });
   }
 }
 
@@ -178,14 +175,17 @@ void lua_envy_fetch_install(sol::table &envy_table) {
 
     // dest is required
     std::string dest_str{ sol_util_get_required<std::string>(opts, "dest", "envy.fetch") };
-    std::filesystem::path const dest_dir{ dest_str };
+    std::filesystem::path const dest_dir{
+      lua_phase_context_resolve(L, dest_str, "envy.fetch: dest")
+    };
+    std::filesystem::path const source_root{ lua_phase_context_dir(L) };
 
     auto [items, is_array] = parse_fetch_args(arg);
 
     std::vector<std::string> sources, basenames;
     std::vector<fetch_request> requests;
 
-    // Track used basenames for deduplication
+    // Track used basenames for deduplication, lowercased: some filesystems fold case
     std::unordered_set<std::string> used_basenames;
 
     phase_context const *ctx{ lua_phase_context_get(L) };
@@ -216,7 +216,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
       // Deduplicate basenames
       std::string final_basename{ basename };
       int suffix{ 2 };
-      while (used_basenames.contains(final_basename)) {
+      while (used_basenames.contains(util_lower_ascii(final_basename))) {
         size_t const dot_pos{ basename.find_last_of('.') };
         if (dot_pos != std::string::npos) {
           final_basename = basename.substr(0, dot_pos) + "-" + std::to_string(suffix) +
@@ -226,12 +226,12 @@ void lua_envy_fetch_install(sol::table &envy_table) {
         }
         ++suffix;
       }
-      used_basenames.insert(final_basename);
+      used_basenames.insert(util_lower_ascii(final_basename));
       basenames.push_back(final_basename);
       sources.push_back(item.source);
 
       std::filesystem::path const file_dest{ dest_dir / final_basename };
-      requests.push_back(url_to_fetch_request(item, file_dest, "envy.fetch"));
+      requests.push_back(url_to_fetch_request(item, file_dest, "envy.fetch", source_root));
     }
 
     tui::debug("envy.fetch: downloading %zu file(s) to %s",
@@ -249,7 +249,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
       }
     }
 
-    auto const results{ fetch(requests, p->cfg->identity) };
+    auto const results{ fetch(requests, p ? p->cfg->identity : std::string{}) };
 
     if (tracker) { tracker->finish(results); }
 
@@ -270,10 +270,7 @@ void lua_envy_fetch_install(sol::table &envy_table) {
     }
 
     if (!errors.empty()) {
-      std::ostringstream oss;
-      oss << "envy.fetch failed:\n";
-      for (auto const &err : errors) { oss << "  " << err << "\n"; }
-      throw_runtime_error({ oss.str() });
+      throw_runtime_error({ "envy.fetch failed:\n  ", util_join(errors, "\n  ") });
     }
 
     // Return basename(s) to Lua
@@ -301,9 +298,12 @@ void lua_envy_fetch_install(sol::table &envy_table) {
   };
 
   // envy.verify_hash(file_path, expected_sha256) - Verify file hash
-  envy_table["verify_hash"] = [](std::string const &file_path_str,
-                                 std::string const &expected_sha256) -> bool {
-    std::filesystem::path const file_path{ file_path_str };
+  envy_table["verify_hash"] = [](std::string_view file_path_str,
+                                 std::string const &expected_sha256,
+                                 sol::this_state L) -> bool {
+    std::filesystem::path const file_path{
+      lua_phase_context_resolve(L, file_path_str, "envy.verify_hash")
+    };
 
     if (!std::filesystem::exists(file_path)) {
       throw_runtime_error({ "envy.verify_hash: file not found: ", file_path });

@@ -38,9 +38,8 @@ void tag_declarations(sol::table const &env, std::string const &base) {
 
   if (sol::object const pkgs{ env.raw_get<sol::object>("PACKAGES") };
       pkgs.is<sol::table>()) {
-    sol::table const t{ pkgs.as<sol::table>() };
-    for (size_t i{ 1 }, n{ t.size() }; i <= n; ++i) {
-      sol::object const e{ t[i] };
+    // pairs, not `#`, which may stop at a nil hole and leave what follows untagged.
+    for (auto const &[_, e] : pkgs.as<sol::table>()) {
       if (!e.is<sol::table>()) { continue; }  // shorthand string carries no paths
       sol::table entry{ e.as<sol::table>() };
       if (!has_field(entry, kEnvyBaseKey)) { entry[kEnvyBaseKey] = base; }
@@ -131,7 +130,7 @@ void lua_envy_subproject_install(sol::state &lua,
                                     std::string const &arg) -> sol::table {
         sol::state_view lua_view{ L };
         // Canonical: the cycle test compares resolved paths, not spellings.
-        fs::path const parent{ lua_module_caller_file(L, kFn, caller_path::CANONICAL_) };
+        fs::path const parent{ util_canonical_path(lua_module_caller_of(L, kFn).file) };
 
         // A project is a directory holding envy.lua, as discovery has it; never a file.
         fs::path const resolved{ [&] {

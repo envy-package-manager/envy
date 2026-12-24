@@ -4,12 +4,16 @@ Tests declarative fetch syntax: FETCH = "url", FETCH = {url, sha256},
 FETCH = [{...}, ...], and basic error handling (collision, bad SHA256).
 """
 
+import io
 import os
+import shutil
+import tarfile
 from pathlib import Path
 import unittest
 
 from . import test_config
 from .env import EnvyTestCase
+from .git_server import GitServer
 
 # Inline test files for declarative fetch tests
 TEST_FILES = {
@@ -21,9 +25,6 @@ TEST_FILES = {
 
 class TestEngineDeclarativeFetch(EnvyTestCase):
     """Tests for declarative fetch phase (package fetching)."""
-
-    # Some cases clone real github repos; relax the watchdog for network latency.
-    envy_watchdog_timeout = 60
 
     def setUp(self):
         super().setUp()
@@ -309,6 +310,84 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
+    def install_spec(self, name: str, body: str):
+        """Install local.<name>@v1, a spec of `body`; returns (run, payload files)."""
+        identity = f"local.{name}@v1"
+        spec = self.write_spec(f"{name}.lua", f'IDENTITY = "{identity}"\n{body}\n')
+        run = self.install(test_config.write_spec_manifest(self.work, [(identity, spec)]))
+        payload = {
+            p.relative_to(e / "pkg").as_posix()
+            for e in self.pkg_entries(identity)
+            for p in (e / "pkg").rglob("*")
+            if p.is_file()
+        }
+        return run, payload
+
+    def test_names_that_differ_only_in_case_collide_everywhere(self):
+        """Where the filesystem folds case, one download silently replaced the other."""
+        upper = self.write_spec("a/Lib.bin", "A" * 3000)
+        lower = self.write_spec("b/lib.bin", "B" * 2000)
+        sources = f'{{ "{upper.as_posix()}", "{lower.as_posix()}" }}'
+
+        run, _ = self.install_spec("folded", f"FETCH = {sources}")
+        self.assertNotEqual(0, run.returncode, run.stderr)
+        self.assertIn("collision: lib.bin", run.stderr)
+
+        run, payload = self.install_spec(
+            "folded_fetch",
+            f"FETCH = function(tmp)\n  local names = envy.fetch({sources}, {{ dest = tmp }})\n"
+            "  envy.commit_fetch(names)\nend",
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"Lib.bin", "lib-2.bin"}, payload)
+
+    def test_an_encoded_slash_in_a_url_names_no_directory(self):
+        """Object stores spell a key's slashes %2F: only the last part names the file."""
+        served = self.make_temp_dir("served")
+        (served / "o" / "a").mkdir(parents=True)
+        with tarfile.open(served / "o" / "a" / "tool.tar.gz", "w:gz") as tar:
+            info = tarfile.TarInfo("tool.txt")
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"tool"))
+        url = self.serve_directory(served)
+        for name, tail in (("encoded", "a%2Ftool.tar.gz"), ("dots", "..%2Fo%2Fa%2Ftool.tar.gz")):
+            with self.subTest(tail):
+                run, payload = self.install_spec(name, f'FETCH = "{url}/o/{tail}?alt=media"')
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual({"tool.txt"}, payload)
+
+    def test_a_local_archive_keeps_its_own_name(self):
+        """'#' starts a URL's fragment, not a file name's."""
+        archive = self.work / "c#-sdk.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo("sdk.txt")
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"sdk"))
+        run, payload = self.install_spec("hash_sign", f'FETCH = "{archive.as_posix()}"')
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"sdk.txt"}, payload)
+
+    def test_a_pin_beside_a_list_of_sources_is_an_error(self):
+        """The author believes the download is verified; it was not."""
+        source = self.lua_path("simple.lua")
+        pin = f'sha256 = "{"0" * 64}"'
+        for name, fetch in (
+            ("pin_string", f'{{ "{source}", {pin} }}'),
+            ("pin_table", f'{{ {{ source = "{source}" }}, {pin} }}'),
+            (
+                "pin_envy_fetch",
+                f'function(tmp) envy.fetch({{ "{source}", {pin} }}, {{ dest = tmp }}) end',
+            ),
+            (
+                "pin_commit_fetch",
+                f'function(tmp) envy.commit_fetch({{ "simple.lua", {pin} }}) end',
+            ),
+        ):
+            with self.subTest(fetch):
+                run, _ = self.install_spec(name, f"FETCH = {fetch}")
+                self.assertNotEqual(0, run.returncode, run.stderr)
+                self.assertIn("has the key 'sha256'", run.stderr)
+
     def test_declarative_fetch_destination_resolves_collision(self):
         """dest field can resolve what would otherwise be a filename collision."""
         subdir1 = self.test_files_dir / "a"
@@ -402,13 +481,23 @@ FETCH = {{
             "3", result.stderr, f"Expected 3 files mentioned: {result.stderr}"
         )
 
+    def serve_ninja(self) -> str:
+        """The git:// url of a local ninja.git holding a README.md at tag v1.13.2."""
+        if shutil.which("git") is None:
+            self.skipTest("git binary not available")
+        repo = self.make_git_repo({"README.md": "# ninja\n"}, "ninja")
+        self.git("tag", "v1.13.2", cwd=repo)
+        server = GitServer(repo.parent)
+        self.addCleanup(server.close)
+        return f"git://127.0.0.1:{server.port}/{repo.name}"
+
     def test_declarative_fetch_git(self):
         """Spec with git fetch downloads repository."""
         spec_content = """-- Test declarative fetch with git repository
 IDENTITY = "local.fetch_git_test@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -430,7 +519,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
     g:close()
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "fetch_git_test.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
@@ -446,7 +535,7 @@ end
 IDENTITY = "local.git_location_test@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -468,7 +557,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
 
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "git_location_test.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
@@ -476,14 +565,13 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-    def test_declarative_git_no_fetch_complete_marker(self):
-        """Git fetches should NOT create fetch completion marker (not cacheable)."""
-        # This is a cache-managed package (no check verb) that verifies fetch marker behavior
-        spec_content = """-- Test git fetch completion marker
+    def test_declarative_git_keeps_no_fetch(self):
+        """The clone is in work/stage/, so a finished entry's fetch/ could rebuild nothing."""
+        spec_content = """-- Test what a git fetch leaves in a finished entry
 IDENTITY = "local.git_no_cache@v1"
 
 FETCH = {
-    source = "https://github.com/ninja-build/ninja.git",
+    source = "%s",
     ref = "v1.13.2"
 }
 
@@ -495,7 +583,7 @@ function INSTALL(install_dir, stage_dir, fetch_dir, tmp_dir, options)
     end
     f:close()
 end
-"""
+""" % self.serve_ninja()
         spec_path = self.cache_root / "git_no_cache.lua"
         spec_path.write_text(spec_content, encoding="utf-8")
 
@@ -505,17 +593,8 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        # Verify trace log shows skipping fetch completion
-        self.assertIn("skipping fetch completion marker", result.stderr.lower())
-
-        # Verify fetch completion marker does NOT exist
-        pkg_dir = self.cache_root / "packages" / "local.git_no_cache@v1"
-        fetch_complete_files = list(pkg_dir.rglob("fetch/envy-complete"))
-        self.assertEqual(
-            len(fetch_complete_files),
-            0,
-            f"fetch/envy-complete should not exist for git repos, found: {fetch_complete_files}",
-        )
+        entry, = (self.cache_root / "packages" / "local.git_no_cache@v1").iterdir()
+        self.assertEqual(["envy-complete", "pkg"], sorted(p.name for p in entry.iterdir()))
 
 
 if __name__ == "__main__":

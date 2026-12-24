@@ -422,6 +422,7 @@ set(ENVY_BASE_SOURCES
     src/phases/phase_spec_fetch.cpp
     src/phases/phase_stage.cpp
     src/phases/phase_vendor.cpp
+    src/phases/phase_verb.cpp
     src/luarc.cpp
     src/extract.cpp
     src/glob.cpp
@@ -448,14 +449,14 @@ set(ENVY_BASE_SOURCES
     src/pkg_state.cpp
     src/bundle.cpp
     src/spec_util.cpp
-    $<$<PLATFORM_ID:Windows>:src/sha256_win.cpp>
-    $<$<NOT:$<PLATFORM_ID:Windows>>:src/sha256_mbedtls.cpp>
+    src/sha256.cpp
     $<$<PLATFORM_ID:Darwin>:src/ssl_certs_macos.mm>
     src/fetch.cpp
     src/fetch_error.cpp
     src/fetch_git.cpp
     $<$<PLATFORM_ID:Windows>:src/fetch_http_win32.cpp>
     $<$<NOT:$<PLATFORM_ID:Windows>>:src/fetch_http_curl.cpp>
+    src/parallel.cpp
     src/platform.cpp
     $<$<PLATFORM_ID:Windows>:src/platform_win.cpp>
     $<$<NOT:$<PLATFORM_ID:Windows>>:src/platform_posix.cpp>
@@ -638,6 +639,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/spec_util_tests.cpp
     src/file_read_tests.cpp
     src/glob_tests.cpp
+    src/parallel_tests.cpp
     src/tree_hash_tests.cpp
     src/vendor_tests.cpp
     src/extract_tests.cpp

@@ -9,6 +9,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -16,6 +18,16 @@
 #include <vector>
 
 namespace envy {
+
+// What a wait on a failed task throws: its message and, in `origin`, the key of the task
+// that raised it; empty if the awaited task was cancelled, which cancels whoever waited.
+class task_failed_error : public std::runtime_error {
+ public:
+  task_failed_error(std::string const &message, std::string origin_key)
+      : std::runtime_error{ message }, origin{ std::move(origin_key) } {}
+
+  std::string const origin;
+};
 
 // Generic threaded task executor. A task is an interned, keyed, linear sequence
 // of steps run on a dedicated worker thread. Tasks advance toward a ratcheting
@@ -69,9 +81,12 @@ class task_engine : unmovable {
     // that step 0 must observe). Throw to fail the task. Null = none.
     std::function<void()> on_start;
 
-    // Invoked on the worker thread after the task fails for any reason
-    // (on_start, an edge wait, a step threw, or fail_all cancelled it), before
-    // waiters wake. Must not throw. Null = none.
+    // Rewords an error this task raised itself, on its way into storage; an
+    // inherited one is stored verbatim. Must not throw. Null = as thrown.
+    std::function<std::string(std::string const &error)> describe_error;
+
+    // Invoked once after the task fails or is cancelled, on the worker thread, or on
+    // start_task's caller when none could be created. Must not throw. Null = none.
     std::function<void()> on_failed;
   };
 
@@ -99,13 +114,20 @@ class task_engine : unmovable {
   bool ensure_task(task_config cfg);
   bool contains(std::string const &key) const;
 
+  // A failed task: `error` is empty for one fail_all merely cancelled, `origin` is
+  // empty unless the failure was inherited from that task.
+  struct failure {
+    std::string key;
+    std::string error;
+    std::string origin;
+  };
+
   // Start the task's worker (idempotent) and ratchet its target to at least
-  // `target` (to done if extend_all_to_done already ran). `before_spawn` runs
-  // exactly once, only on the call that creates the thread, before the thread
-  // exists (for state the worker must observe); a concurrent caller returns only
-  // after it, so must not be called from it. If before_spawn or the thread
-  // creation throws, the task is failed (waiters see the error; the worker-side
-  // on_failed hook does NOT fire) and the exception rethrows.
+  // `target`. `before_spawn` runs exactly once, only on the call that creates the
+  // thread, before the thread exists (for state the worker must observe); a concurrent
+  // caller returns only after it, so must not be called from it. If before_spawn or
+  // the thread creation throws, the task is failed (waiters see the error, on_failed
+  // fires on this thread) and the exception rethrows.
   // Returns true if this call created the thread.
   bool start_task(std::string const &key,
                   int target,
@@ -115,15 +137,16 @@ class task_engine : unmovable {
   // Targets clamp to step_count — beyond-done is unsatisfiable.
   void extend_target(std::string const &key, int target);
   void extend_to_done(std::string const &key);
-  // Also latches until join_all returns: a task started during that teardown
-  // window runs to done too, so one interned there cannot park forever.
-  void extend_all_to_done();
 
   // Block until `key` has completed at least `watermark` steps (clamped to
   // step_count, so an oversized watermark waits for done rather than hanging).
-  // Throws std::runtime_error with the task's stored message if it failed short
-  // of the watermark, or with the watchdog's report if the graph deadlocked.
+  // Throws task_failed_error if it failed short of the watermark, or
+  // std::runtime_error with the watchdog's report if the graph deadlocked.
   void wait_at(std::string const &key, int watermark);
+
+  // Block until every started task is at its target or failed: only a new extension or
+  // start could make anything run. Throws like wait_at if the watchdog fires.
+  void wait_idle();
 
   int completed(std::string const &key) const;
   int target(std::string const &key) const;
@@ -139,9 +162,9 @@ class task_engine : unmovable {
   // pass finds nothing new — terminates because only live workers create tasks).
   void join_all();
 
-  // (key, message) for every failed task; message may be empty. Call after
-  // join_all for a stable view.
-  std::vector<std::pair<std::string, std::string>> collect_failures() const;
+  // Every failed task, in map order. Call after join_all for a stable view.
+  std::vector<failure> collect_failures() const;
+  failure failure_of(std::string const &key) const;  // empty error: none, or cancelled
 
   // Shared global condition for domain-level rendezvous (e.g. counters
   // decremented from step callbacks). Every step completion, task failure, and
@@ -173,6 +196,8 @@ class task_engine : unmovable {
     bool spawn_settled{ false };  // start_task finished: worker assigned or
                                   // spawn aborted (guarded by mutex)
     std::string error;            // valid when failed (guarded by mutex)
+    std::string origin;           // whose error it is, empty: ours (guarded by mutex)
+    std::optional<task_failed_error> waited;  // its worker's own: the last failed wait
   };
 
   // One blocked thread, so the watchdog can name who is stuck on what and tell
@@ -196,8 +221,7 @@ class task_engine : unmovable {
 
   task *find(std::string const &key) const;  // throws on unknown key
   void ratchet_target(task &t, int target, bool notify_observer = true);
-  static std::string current_exception_message();  // call from a catch block
-  void fail_task(task *t, std::string error_msg);
+  void fail_task_with_current_exception(task *t);  // call from a catch block
   void fail_all_locked(std::string const &blocked_error);
   void run_worker(task *t);
   void wait_on(task *t, int watermark, std::string const &key, task *waiter, int step);
@@ -212,7 +236,6 @@ class task_engine : unmovable {
   std::vector<wait_record const *> waits_;    // guarded by mutex_; size = waiter count
   std::atomic<int> running_{ 0 };             // workers inside on_start/step
   std::atomic<std::uint64_t> progress_{ 0 };  // bumped by anything that can unwedge
-  std::atomic_bool all_to_done_{ false };
   std::atomic_bool failed_all_{ false };
   std::atomic<int> watchdog_ms_{ 1000 };
   mutable std::mutex mutex_;

@@ -24,6 +24,26 @@ bool has_value(sol::object const &o) {
   return o.valid() && o.get_type() != sol::type::lua_nil;
 }
 
+// What `fn` calls globals: its _ENV upvalue, which only a function using some has.
+sol::table globals_of(sol::function const &fn) {
+  lua_State *const L{ fn.lua_state() };
+  fn.push();
+  int const at{ lua_gettop(L) };
+  for (int i{ 1 };; ++i) {
+    char const *const name{ lua_getupvalue(L, at, i) };
+    if (!name) {
+      lua_settop(L, at - 1);
+      return sol::state_view{ L }.globals();
+    }
+    if (std::string_view{ name } == "_ENV" && lua_istable(L, -1)) {
+      sol::table env{ L, -1 };
+      lua_settop(L, at - 1);
+      return env;
+    }
+    lua_pop(L, 1);
+  }
+}
+
 // What a module's sandbox falls through to: the caller's globals, and `ENVY_BUNDLE` on a
 // layer of its own so a module that returns nothing hands back only what it assigned.
 // `ENVY_BUNDLE` is always the bundle this load resolved -- never the one the caller came
@@ -99,10 +119,6 @@ fs::path lua_module_path_under(fs::path const &root,
   return full;
 }
 
-sol::table lua_module_caller_scope(sol::this_environment const &te, sol::state_view lua) {
-  return te.env ? sol::table{ *te.env } : sol::table{ lua.globals() };
-}
-
 sol::table lua_module_load(sol::state_view lua,
                            fs::path const &full_path,
                            std::string_view fn,
@@ -116,7 +132,7 @@ sol::table lua_module_load(sol::state_view lua,
   auto const bytes{ util_load_file(full_path) };
   std::string const content{ reinterpret_cast<char const *>(bytes.data()), bytes.size() };
 
-  sol::load_result chunk{ lua.load(content, full_path.string()) };
+  sol::load_result chunk{ lua.load(content, "@" + full_path.string()) };
   if (!chunk.valid()) {
     sol::error const err = chunk;
     throw_runtime_error({ prefix(fn), "load error: ", err.what() });
@@ -147,24 +163,24 @@ sol::table lua_module_load(sol::state_view lua,
   return ret.as<sol::table>();
 }
 
-fs::path lua_module_caller_file(lua_State *L, std::string_view fn, caller_path how) {
-  sol::state_view lua{ L };
-  // Copy-init, not braces: MSVC reads a braced sol proxy as an initializer list.
-  sol::table const info = lua["debug"]["getinfo"](2, "S");  // 2 = caller of this C fn
-  sol::optional<std::string> const source = info["source"];
-  if (!source) {
-    throw_runtime_error({ prefix(fn), "cannot determine caller's source file" });
-  }
+lua_module_caller lua_module_caller_of(lua_State *L, std::string_view fn) {
+  lua_Debug ar{};
+  for (int level{ 1 }; lua_getstack(L, level, &ar); ++level) {  // 0 is the envy function
+    lua_getinfo(L, "S", &ar);
+    if (std::string_view{ ar.what } == "C") { continue; }
 
-  std::string_view s{ *source };
-  if (!s.empty() && s.front() == '@') { s.remove_prefix(1); }  // file-source prefix
-  fs::path const p{ s };
-  return how == caller_path::CANONICAL_ ? util_canonical_path(p) : fs::absolute(p);
+    std::string_view source{ ar.source, ar.srclen };
+    if (source.starts_with('@')) { source.remove_prefix(1); }  // file-source prefix
+
+    lua_getinfo(L, "f", &ar);
+    sol::function const caller{ sol::stack::pop<sol::function>(L) };
+    return { .file = fs::absolute(fs::path{ source }), .scope = globals_of(caller) };
+  }
+  throw_runtime_error({ prefix(fn), "cannot determine caller's source file" });
 }
 
 void lua_envy_loadenv_install(sol::table &envy_table) {
   envy_table["loadenv"] = [](std::string const &module_path,
-                             sol::this_environment te,
                              sol::this_state L) -> sol::table {
     constexpr std::string_view kFn{ "envy.loadenv" };
     if (module_path.empty()) {
@@ -176,18 +192,13 @@ void lua_envy_loadenv_install(sol::table &envy_table) {
     std::string subpath{ module_path };
     std::replace(subpath.begin(), subpath.end(), '.', '/');
 
-    fs::path const dir{ lua_module_caller_file(L, kFn).parent_path() };
-    fs::path const full_path{ lua_module_path_under(dir,
+    auto const caller{ lua_module_caller_of(L, kFn) };
+    fs::path const full_path{ lua_module_path_under(caller.file.parent_path(),
                                                     subpath,
                                                     kFn,
                                                     module_path,
                                                     "the calling file's directory") };
-    sol::state_view lua{ L };
-    return lua_module_load(lua,
-                           full_path,
-                           kFn,
-                           module_path,
-                           lua_module_caller_scope(te, lua));
+    return lua_module_load(L, full_path, kFn, module_path, caller.scope);
   };
 }
 

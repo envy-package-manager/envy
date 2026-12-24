@@ -609,3 +609,16 @@ TEST_CASE("find_fetch_function: a bundle declared without a fetch function is no
 
   CHECK_FALSE(find_bundle(lua, "corp.remote@r1").has_value());
 }
+
+TEST_CASE("parse_fetch_dependency: a fetch function nothing could call is refused") {
+  // The entry's consumer is blocked on it, so the Lua state holding the closure is not
+  // loaded yet and no lookup reaches it.
+  auto lua_state{ envy::sol_util_make_lua_state() };
+  sol::state &lua{ *lua_state };
+  sol::object const entry{ lua.safe_script(
+      R"(return { spec = "local.f@v1", source = { fetch = function() end } })") };
+  CHECK_THROWS_WITH_AS(
+      envy::pkg_cfg::parse_fetch_dependency(entry, fs::path("/fake/spec.lua")),
+      doctest::Contains("cannot be a { fetch"),
+      std::runtime_error);
+}

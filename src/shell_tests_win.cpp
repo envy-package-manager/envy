@@ -217,6 +217,54 @@ TEST_CASE("shell_run cmd fails on nonexistent command") {
   for (auto const &line : lines) { CHECK(line != "after"); }
 }
 
+TEST_CASE("shell_run cmd runs blocks, lists and continuations as a batch file does") {
+  std::vector<std::string> lines;
+  envy::shell_run_cfg const inv{
+    .on_output_line = [&](std::string_view line) { lines.emplace_back(line); },
+    .env = envy::shell_getenv(),
+    .shell = envy::shell_choice::cmd
+  };
+  auto const run{ [&](char const *script) {
+    lines.clear();
+    return envy::shell_run(script, inv).exit_code;
+  } };
+  auto const expect{ [&](std::vector<std::string> const &expected) {
+    CHECK(lines == expected);
+  } };
+
+  CHECK(run("set X=a\necho [%X%]\necho Hi! x!X!y\necho pad ") == 0);
+  expect({ "[a]", "Hi! x!X!y", "pad " });
+  CHECK(run("if 1==1 (\n  echo yes\n  echo more\n) else (\n  echo no\n)\necho end") == 0);
+  expect({ "yes", "more", "end" });
+  CHECK(run("for %%i in (\n  1\n  2\n) do (\n  echo %%i\n)\necho a ^\n  b\n") == 0);
+  expect({ "1", "2", "a   b" });
+  CHECK(run("for /f %%i in ('ver ^| find \"no such text\"') do (\n  echo %%i\n)\necho "
+            "end") == 0);
+  expect({ "end" });
+
+  // An exit's own code, and never 0 for a failure: `goto` after an exit would make it so.
+  CHECK(run("exit /b 3\necho never") == 3);
+  CHECK(run("exit 4\necho never") == 4);
+  CHECK(run("if 1==1 exit /b 5\necho never") == 5);
+  CHECK(run("cmd /c exit 6 || (echo bad & exit /b 7)\necho never") == 7);
+  expect({ "bad " });
+  CHECK(run("if 1==1 (exit /b 8) else echo no\necho never") != 0);
+  CHECK(run("cmd /c exit 6 || echo handled\ncmd /c exit 6 && exit /b 0\necho end") == 0);
+  expect({ "handled", "end" });
+
+  // The failing line's own errorlevel, wherever it is.
+  CHECK(run("echo a\ncmd /c exit 7\necho never") == 7);
+  expect({ "a" });
+  CHECK(run("if 1==1 (\n  cmd /c exit 8\n  echo never\n)\necho never") == 8);
+  expect({});
+  CHECK(run("call :sub\necho never\nexit /b\n:sub\ncmd /c exit 9\necho never") == 9);
+  expect({});
+  CHECK(run("for %%i in (1 2) do (\n  echo %%i\n  cmd /c exit 10\n)\necho never") == 10);
+  expect({ "1" });
+  CHECK(run("call :sub\necho end\nexit /b\n:sub\necho sub") == 0);
+  expect({ "sub", "end" });
+}
+
 // shell_run must return when the direct child exits, not when the pipes reach EOF: `start
 // /b` hands our inherited stdout/stderr handles to a process that outlives the child, and
 // waiting for EOF would pin us for that descendant's entire lifetime.
@@ -247,6 +295,38 @@ TEST_CASE("shell_run returns when child exits with descendant holding pipes") {
   CHECK(elapsed < kExitLatencyBudgetSec);
   REQUIRE(lines.size() == 1);
   CHECK(lines[0] == "hi");
+}
+
+TEST_CASE("shell_run returns when child exits with descendant still writing") {
+  envy::shell_run_cfg const inv{
+    .on_output_line = [](std::string_view) { ::Sleep(1); },  // slower than the writer
+    .env = envy::shell_getenv(),
+    .shell = envy::shell_choice::cmd,
+  };
+  auto const start{ std::chrono::steady_clock::now() };
+  auto const result{ envy::shell_run(
+      "start /b cmd /c \"for /L %%i in (1,1,200000) do @echo " + std::string(400, 'x') +
+          "\"\necho hi",
+      inv) };
+  std::chrono::duration<double> const elapsed{ std::chrono::steady_clock::now() - start };
+  CHECK(result.exit_code == 0);
+  CHECK(elapsed.count() < kExitLatencyBudgetSec);
+}
+
+TEST_CASE("shell_run: a detached script that fails takes what it started with it") {
+  std::string const marker{ "envy-test-" + std::to_string(::GetCurrentProcessId()) };
+  auto const event{ ::CreateEventA(nullptr, TRUE, FALSE, marker.c_str()) };
+  REQUIRE(event != nullptr);
+  envy::shell_run_cfg const inv{ .env = envy::shell_getenv(),
+                                 .shell = envy::shell_choice::powershell };
+  auto const result{ envy::shell_run(
+      "Start-Process powershell -NoNewWindow -ArgumentList '-NoProfile','-Command',"
+      "'Start-Sleep 1; [Threading.EventWaitHandle]::OpenExisting(''" +
+          marker + "'').Set()'\nexit 3",
+      inv) };
+  CHECK(result.exit_code == 3);
+  CHECK(::WaitForSingleObject(event, 2500) == WAIT_TIMEOUT);  // set if it lived on
+  ::CloseHandle(event);
 }
 
 TEST_CASE("shell_run delivers all pre-exit output despite lingering descendant") {

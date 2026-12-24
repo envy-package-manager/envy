@@ -7,8 +7,10 @@ without matching prose.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import unittest
@@ -19,6 +21,7 @@ from .env import EnvyTestCase
 
 
 POSIX_ONLY = unittest.skipIf(sys.platform == "win32", "POSIX file modes")
+RUNNING_AS_ROOT = sys.platform != "win32" and os.geteuid() == 0
 
 # A cache-managed package whose INSTALL copies a payload tree the test built. FETCH is
 # required of every cache-managed spec, so it takes the cheapest local file there is.
@@ -281,6 +284,38 @@ class TestVendorCollisions(VendorTestCase):
         self.assertIn("outside the project", run.stderr)
         self.assertTrue((outside / "keepme.txt").exists())
 
+    def test_a_destination_that_would_erase_envys_own_files_is_refused(self):
+        """The bin dir, its parent, the manifest and `.git` are wiped by nobody; a
+        destination inside the bin dir harms nothing."""
+        spec = self.spec("local.one@r1")
+        (self.project / ".git").mkdir()
+        (self.project / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+
+        def write(bin_dir: str, vendor: str) -> Path:
+            manifest = self.manifest(self.entry("local.one@r1", spec, vendor=f'"{vendor}"'))
+            text = manifest.read_text(encoding="utf-8")
+            manifest.write_text(text.replace('@envy bin "envy-bin"', f'@envy bin "{bin_dir}"'),
+                                encoding="utf-8")
+            return manifest
+
+        launcher = "envy.bat" if sys.platform == "win32" else "envy"
+        for bin_dir, vendor in (("tools", "tools"), ("tools/bin", "tools"),
+                                ("tools", "Tools"), ("tools", "envy.lua"), ("tools", ".git"),
+                                (".", "envy.lua")):
+            with self.subTest(bin=bin_dir, vendor=vendor):
+                manifest = write(bin_dir, vendor)
+                before = manifest.read_text(encoding="utf-8")
+                self.assertRefused(manifest, "local.one@r1", "would erase")
+                self.assertEqual(before, manifest.read_text(encoding="utf-8"))
+                self.assertTrue((self.project / ".git" / "HEAD").is_file())
+                self.assertFalse((self.project / "tools" / "LICENSE").exists())
+
+        for bin_dir, vendor in (("tools", "tools/one"), (".", "deps/one")):
+            with self.subTest(bin=bin_dir, vendor=vendor):
+                run = self.install(write(bin_dir, vendor))
+                self.assertVendored(run, "local.one@r1", "copied", "absent")
+                self.assertTrue((self.project / bin_dir / launcher).is_file())
+
     def test_derived_name_needs_a_vendor_root(self):
         manifest = self.manifest(
             self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3")),
@@ -389,6 +424,54 @@ class TestVendorRefresh(VendorTestCase):
         after = {p: p.stat().st_mtime_ns for p in sorted(dest.rglob("*")) if p.is_file()}
         self.assertEqual(before, after, "an up-to-date vendor copy was rewritten")
 
+    def test_what_a_killed_copy_left_goes_though_nothing_needs_copying(self):
+        """Restored from git, the destination matches; the half-built copy beside it stayed
+        for a `git add` to commit. A dry run still writes nothing."""
+        dest = self.install_once()
+        leftover = dest.with_name(f".envy-tmp-{dest.name}")
+        for args, stays in ((["vendor", "--all", "--dry-run"], True),
+                            (["vendor", "--all"], False), (["install"], False)):
+            with self.subTest(args=args):
+                (leftover / "src").mkdir(parents=True, exist_ok=True)
+                (leftover / "src" / "half.c").write_text("half")
+                run = self.run_envy(*args, "--manifest", self.manifest_path)
+                self.assertVendored(run, "local.nanocobs@r3", "up_to_date", "current",
+                                    dry_run=stays)
+                self.assertEqual(stays, leftover.exists())
+
+    def test_a_rebuilt_payload_is_not_judged_by_the_digest_of_the_one_it_replaced(self):
+        """A kill before envy-complete left the digest of the payload it threw away, and
+        every later install compared the vendored copy with that."""
+        dest = self.install_once()
+        entry = self.pkg_entries("local.nanocobs@r3")[0]
+        (entry / "envy-complete").unlink()  # as a kill during the final cleanup leaves it
+        self.write_payload("LICENSE", "a build that is not byte-reproducible\n")
+
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "redeployed", "mismatch"
+        )
+        self.assertEqual(
+            "a build that is not byte-reproducible\n",
+            self.tree_of(dest)["LICENSE"],
+        )
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "up_to_date", "current"
+        )
+
+    def test_a_payload_its_tool_wrote_into_still_settles(self):
+        """A tool that writes beside itself (Python's __pycache__) changes pkg/. A digest
+        kept from before then called every new copy dirty, on every install."""
+        dest = self.install_once()
+        [entry] = self.pkg_entries("local.nanocobs@r3")
+        (entry / "pkg" / "src" / "cache.bin").write_text("made by a run\n", encoding="utf-8")
+        shutil.rmtree(dest)
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "copied", "absent"
+        )
+        self.assertVendored(
+            self.install(self.manifest_path), "local.nanocobs@r3", "up_to_date", "current"
+        )
+
     def test_edited_file_is_restored(self):
         dest = self.install_once()
         (dest / "src" / "lib.c").write_text("tampered\n", encoding="utf-8")
@@ -435,6 +518,23 @@ class TestVendorRefresh(VendorTestCase):
         run = self.install(manifest)
         self.assertVendored(run, "local.nanocobs@r4", "redeployed", "mismatch")
         self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
+
+    def test_vendored_files_are_dated_when_they_were_copied(self):
+        """A build compares dates: a new version bearing upstream's old ones would look
+        older than the objects compiled from the version it replaced."""
+        for file in self.payload.rglob("*"):
+            os.utime(file, (1_500_000_000, 1_500_000_000))
+        dated = 'envy.run("touch -t 201707140240 " .. install_dir .. "/LICENSE")'
+        manifest = self.manifest(
+            self.entry(
+                "local.nanocobs@r3",
+                self.spec("local.nanocobs@r3", install_extra="" if sys.platform == "win32" else dated),
+            )
+        )
+        before = int(time.time())
+        self.assertVendored(self.install(manifest), "local.nanocobs@r3", "copied", "absent")
+        for file in (self.project / "vendor" / "nanocobs").rglob("*"):
+            self.assertGreaterEqual(int(file.stat().st_mtime), before, file)
 
     @POSIX_ONLY
     def test_an_executable_payload_file_stays_executable(self):
@@ -486,9 +586,8 @@ class TestVendorRefresh(VendorTestCase):
 class TestVendorRedeployMatrix(VendorTestCase):
     """The rest of the redeploy decision, case by case.
 
-    The phase compares three things: whether the destination exists, its whole-tree
-    digest against the project stamp, and that stamp against the cache's pristine
-    digest. Every branch and every way to reach it belongs here.
+    The phase asks whether the destination exists, and if so whether its whole-tree digest
+    is what the selectors take out of the package. Every way to reach a branch belongs here.
     """
 
     def install_once(self, vendor_list: str = "", install_extra: str = "") -> Path:
@@ -520,8 +619,7 @@ class TestVendorRedeployMatrix(VendorTestCase):
     # -- stale: the source moved --------------------------------------------
 
     def test_changed_vendor_list_redeploys(self):
-        """Editing a spec's VENDOR list changes nothing about the package's cache key,
-        which is exactly why the pristine stamp is named for the selector set."""
+        """Editing a spec's VENDOR list changes nothing about the package's cache key."""
         dest = self.install_once('VENDOR = { "include/**" }\n')
         self.assertEqual(
             {"include/lib.h", "include/internal/secret.h"}, set(self.tree_of(dest))
@@ -570,8 +668,7 @@ class TestVendorRedeployMatrix(VendorTestCase):
         self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
 
     def test_wiped_cache_alone_does_not_force_a_redeploy(self):
-        """The pristine digest is recomputed from the rebuilt payload. Same bytes, same
-        digest, so an evicted cache costs a hash and not a recopy."""
+        """Same bytes, same digest: an evicted cache costs a hash and not a recopy."""
         dest = self.install_once()
         before = {p: p.stat().st_mtime_ns for p in sorted(dest.rglob("*")) if p.is_file()}
 
@@ -662,8 +759,6 @@ class TestVendorRedeployMatrix(VendorTestCase):
 
     @POSIX_ONLY
     def test_repointed_symlink_is_a_mismatch(self):
-        # envy.copy follows symlinks, so the payload cannot carry one into the cache --
-        # INSTALL makes it there, which is also how a real spec would.
         self.write_payload("real.txt", "target\n")
         dest = self.install_once(
             install_extra='envy.run("ln -s real.txt " .. install_dir .. "/link.txt")'
@@ -775,6 +870,99 @@ class TestVendorAutoSyncExemption(VendorTestCase):
             self.install(self.manifest_path), "local.nanocobs@r3", "kept", "mismatch"
         )
         self.assertTrue((dest / "notes.md").exists())
+
+    def test_a_file_at_the_destination_is_kept(self):
+        """Not a directory is not absent: with auto_sync off, a file there is the user's."""
+        notes = self.project / "NOTES"
+        notes.write_text("precious\n", encoding="utf-8")
+        manifest = self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"),
+                       vendor='{ path = "NOTES", auto_sync = false }'))
+
+        run = self.install(manifest)
+        self.assertVendored(run, "local.nanocobs@r3", "kept", "mismatch")
+        self.assertEqual("precious\n", notes.read_text(encoding="utf-8"))
+        self.assertIn("NOTES no longer matches", run.stderr)
+
+        # --force is the way to say the file may go.
+        run = self.run_envy("vendor", "--all", "--force", "--manifest", manifest)
+        self.assertVendored(run, "local.nanocobs@r3", "redeployed", "mismatch")
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(notes))
+
+    @POSIX_ONLY
+    def test_a_dangling_link_at_the_destination_is_kept(self):
+        (self.project / "link").symlink_to("not-there-yet")
+        run = self.install(self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3"),
+                       vendor='{ path = "link", auto_sync = false }')))
+        self.assertVendored(run, "local.nanocobs@r3", "kept", "mismatch")
+        self.assertEqual("not-there-yet", os.readlink(self.project / "link"))
+
+    # -- half a copy is never mistaken for an edit ----------------------------
+
+    def unreadable_payload_file(self) -> Path:
+        """One cached payload file nothing can read, so a copy fails partway through."""
+        [entry] = self.pkg_entries("local.nanocobs@r3")
+        victim = entry / "pkg" / "src" / "lib.c"
+        victim.chmod(0)
+        self.addCleanup(victim.chmod, 0o644)
+        return victim
+
+    @POSIX_ONLY
+    @unittest.skipIf(RUNNING_AS_ROOT, "root reads any file")
+    def test_a_copy_that_fails_partway_is_finished_by_the_next_run(self):
+        dest = self.exempt_install()
+        rmtree_retry(dest)
+        victim = self.unreadable_payload_file()
+        self.assertNotEqual(0, self.install(self.manifest_path).returncode)
+        victim.chmod(0o644)
+
+        run = self.install(self.manifest_path)
+        self.assertVendored(run, "local.nanocobs@r3", "copied", "absent")
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
+
+    @POSIX_ONLY
+    @unittest.skipIf(RUNNING_AS_ROOT, "root reads any file")
+    def test_a_forced_repair_from_an_unreadable_package_keeps_the_edits(self):
+        dest = self.exempt_install()
+        (dest / "LICENSE").write_text("mine\n", encoding="utf-8")
+        victim = self.unreadable_payload_file()
+        force = ("vendor", "--all", "--force", "--manifest", self.manifest_path)
+        self.assertNotEqual(0, self.run_envy(*force).returncode)
+        self.assertEqual("mine\n", (dest / "LICENSE").read_text(encoding="utf-8"))
+        victim.chmod(0o644)
+
+        self.assertVendored(
+            self.run_envy(*force), "local.nanocobs@r3", "redeployed", "mismatch"
+        )
+        self.assertEqual(self.tree_of(self.payload), self.tree_of(dest))
+
+    def test_a_killed_copy_is_finished_by_the_next_run(self):
+        """SIGKILL once the copy has begun: whatever is left, the next run leaves the whole
+        payload at the destination and nothing beside it."""
+        for i in range(1500):
+            self.write_payload(f"many/{i % 40}/f{i}.txt", f"{i}\n")
+        manifest = self.exempt_install().parents[1] / "envy.lua"
+        dest = self.project / "vendor" / "nanocobs"
+        rmtree_retry(dest)
+
+        proc = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), "install", "--manifest",
+             str(manifest)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            while not any((self.project / "vendor").iterdir()) and proc.poll() is None:
+                pass
+        finally:
+            proc.kill()
+            proc.wait()
+
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        want, got = self.tree_of(self.payload), self.tree_of(dest)
+        self.assertTrue(want == got, f"{len(got)} of {len(want)} files")
+        self.assertEqual(["nanocobs"], os.listdir(self.project / "vendor"))
+
+    test_a_killed_copy_is_finished_by_the_next_run.envy_watchdog_timeout = 60
 
     def test_deleted_file_is_not_restored(self):
         dest = self.exempt_install()
@@ -1100,6 +1288,96 @@ INSTALL = function(install_dir) end
         run = self.install(manifest)
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertIn("vendor", run.stderr)
+
+
+class TestVendorTakesTheInstallLock(VendorTestCase):
+    """`envy vendor` wipes and copies the trees an install does, so one of them runs at a
+    time: it waits for an install of its manifest, and an install waits for it."""
+
+    envy_watchdog_timeout = 60
+
+    def host_spec(self, install_body: str) -> Path:
+        """A user-managed package whose pair always runs `install_body`."""
+        return self.write_spec(
+            "host.lua",
+            'IDENTITY = "local.host@r1"\nUSER_MANAGED = true\nSETUP = { main = {\n'
+            "  CHECK = function() return false end,\n"
+            f"  INSTALL = function() {install_body} end }} }}\n",
+            directory=self.project)
+
+    def start(self, *args) -> tuple[subprocess.Popen, Path]:
+        """envy running `args`, its stderr going to a file to poll."""
+        err_path = self.work / f"{args[0]}.err"
+        with open(err_path, "w", encoding="utf-8") as err:
+            proc = test_config.popen(
+                [str(self.envy), "--cache-root", str(self.cache_root), *map(str, args)],
+                stdout=subprocess.DEVNULL, stderr=err)
+        return proc, err_path
+
+    def test_it_waits_for_an_install_under_way(self):
+        started, release = self.work / "started", self.work / "release"
+        wait = self.wait_for_file_cmd(release)
+        host = self.host_spec(
+            f'io.open("{self.lua_path(started)}", "w"):close() '
+            f"envy.run([[{wait}]], {{ quiet = true }})")
+        manifest = self.manifest(
+            self.entry("local.nanocobs@r3", self.spec("local.nanocobs@r3")) + "\n"
+            + self.entry("local.host@r1", host, vendor=None, setup='{ "main" }'))
+
+        install, _ = self.start("install", "--manifest", manifest)
+        vendor = None
+        try:
+            self.await_condition(started.exists, "the install park", install)
+            vendor, err = self.start("vendor", "--all", "--manifest", manifest)
+            said = lambda: err.read_text(encoding="utf-8", errors="replace")
+            self.await_condition(
+                lambda: "waiting for another envy installing" in said(),
+                "vendor wait for the install", vendor)
+        finally:
+            release.write_text("go", encoding="utf-8")
+            install.wait(timeout=60)
+            if vendor:
+                vendor.wait(timeout=60)
+        self.assertEqual(0, install.returncode)
+        self.assertEqual(0, vendor.returncode, said())
+
+    def test_a_command_its_setup_pair_runs_does_not_wait_on_it(self):
+        """The pair's `install = true` command is a child of the vendor run holding the lock
+        and the pair: an install pass there would wait on its own ancestor for good."""
+        out = self.work / "hello.json"
+        run_hello = [self.envy, "--cache-root", self.cache_root, "bin", "--manifest",
+                     self.project / "envy.lua", "hello"]
+        record = self.write_spec("record.py", (
+            "import json, subprocess, sys\n"
+            "try:\n"
+            "    r = subprocess.run(sys.argv[2:], capture_output=True, text=True, timeout=20)\n"
+            "    rec = [r.returncode, r.stdout.strip(), r.stderr]\n"
+            "except subprocess.TimeoutExpired:\n"
+            "    rec = [None, '', 'timed out']\n"
+            "json.dump(rec, open(sys.argv[1], 'w'))\n"))
+        argv = " ".join(f'"{self.lua_path(Path(a)) if isinstance(a, Path) else a}"'
+                        for a in (Path(sys.executable), record, out, *run_hello))
+        call = "& " if sys.platform == "win32" else ""
+        host = self.host_spec(f"envy.run([[{call}{argv}]], {{ quiet = true }})")
+        consumer = self.write_spec(
+            "consumer.lua",
+            f'''IDENTITY = "local.consumer@r1"
+FETCH = {{ source = "file://{self.lua_path(self.seed)}" }}
+DEPENDENCIES = {{
+  {{ spec = "local.host@r1", source = "{self.lua_path(host)}", setup = {{ "main" }} }},
+}}
+INSTALL = function(install_dir) envy.copy("{self.lua_path(self.payload)}", install_dir) end
+''',
+            directory=self.project)
+        manifest = self.manifest(self.entry("local.consumer@r1", consumer))
+        with open(manifest, "a", encoding="utf-8") as f:
+            f.write(f'COMMANDS = {{ hello = {{ install = true, run = {{ '
+                    f'"{self.lua_path(Path(sys.executable))}", "-c", "print(42)" }} }} }}\n')
+
+        run = self.run_envy("vendor", "--all", "--manifest", manifest, timeout=50)
+        self.assertVendored(run, "local.consumer@r1", "copied", "absent")
+        self.assertEqual([0, "42"], json.loads(out.read_text(encoding="utf-8"))[:2],
+                         out.read_text(encoding="utf-8"))
 
 
 class TestVendorCommand(VendorTestCase):

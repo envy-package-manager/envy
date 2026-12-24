@@ -7,10 +7,12 @@ error, and that install --sync-only (resolve_graph only) still sees all packages
 
 import hashlib
 import io
+import json
 import platform as py_platform
 import sys
 import tarfile
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import List, Optional
 
@@ -857,3 +859,411 @@ PACKAGES = {{
             (bin_dir / "allplat").exists(),
             "allplat posix should not exist (package constrained to windows)",
         )
+
+
+# =========================================================================
+# Entries that differ by platform: each platform resolves its own graph
+# =========================================================================
+
+HOST = _host_platform()
+FOREIGN = _non_host_platform()
+
+
+class TestPerPlatformEntries(PlatformFilterBase):
+    """One package, product or SETUP pair declared differently per platform."""
+
+    def spec(self, name: str, body: str) -> None:
+        (self.test_dir / f"{name}.lua").write_text(
+            f'IDENTITY = "local.{name}@v1"\n{body}', encoding="utf-8"
+        )
+
+    def cached(self, name: str, extra: str = "", body: str = 'f:write("x")') -> None:
+        """A cache-managed local.<name>@v1 whose INSTALL writes pkg/payload."""
+        self.spec(
+            name,
+            f"{extra}\nFETCH = function() end\n"
+            "INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)\n"
+            '  local f = io.open(install_dir .. "payload", "w")\n'
+            f"  {body}\n  f:close()\nend\n",
+        )
+
+    @staticmethod
+    def pairs(*names: str) -> str:
+        """SETUP pairs that each drop <name>.done in the project."""
+        return (
+            "SETUP = {\n"
+            + "".join(
+                f"  {n} = {{ CHECK = function() return false end,\n"
+                "    INSTALL = function()\n"
+                f'      io.open(envy.PROJECT_ROOT .. "/{n}.done", "w"):close() end }},\n'
+                for n in names
+            )
+            + "}\n"
+        )
+
+    @staticmethod
+    def entry(name: str, more: str = "", platforms: str = "") -> str:
+        where = f', platforms = {{ "{platforms}" }}' if platforms else ""
+        more = f", {more}" if more else ""
+        return f'{{ spec = "local.{name}@v1", source = "{name}.lua"{more}{where} }}'
+
+    def manifest(self, *entries: str, before: str = "", platforms: str = "all") -> Path:
+        m = self.create_manifest(
+            f"{before}\nPACKAGES = {{\n  " + ",\n  ".join(entries) + "\n}\n"
+        )
+        test_config.set_manifest_platforms(m, platforms)
+        return m
+
+    def ok(self, manifest: Path, *cmd: str):
+        r = self.run_cmd(cmd[0], manifest, list(cmd[1:]))
+        self.assertEqual(0, r.returncode, f"{cmd}: {r.stderr}")
+        return r
+
+    def done(self) -> list[str]:
+        return sorted(p.stem for p in self.test_dir.glob("*.done"))
+
+    def scripts(self) -> list[str]:
+        names = {p.name for p in (self.test_dir / "envy-bin").iterdir()}
+        return sorted(names - {"envy", "envy.bat"})
+
+    def payload(self, r) -> str:
+        return (Path(r.stdout.strip()) / "payload").read_text(encoding="utf-8")
+
+    # -- envy package -------------------------------------------------------
+
+    def test_package_prints_the_path_install_built(self):
+        """Another OS's provider satisfies none of this host's weak references."""
+        python = 'PRODUCTS = { python = { value = "payload", script = false } }'
+        self.cached("fb", python, 'f:write("fb")')
+        self.cached("other", python, 'f:write("other")')
+        self.cached(
+            "app",
+            'DEPENDENCIES = { { product = "python", needed_by = "fetch",\n'
+            '  weak = { spec = "local.fb@v1", source = "fb.lua" } } }',
+            'local g = io.open(envy.product("python")); f:write(g:read("a")); g:close()',
+        )
+        m = self.manifest(self.entry("app"), self.entry("other", platforms=FOREIGN))
+        self.ok(m, "install", "local.app")
+        self.assertEqual("fb", self.payload(self.ok(m, "package", "local.app")))
+        self.assertFalse((self.cache_root / "packages" / "local.other@v1").exists())
+
+    def test_package_runs_no_setup_pair_another_platform_selects(self):
+        self.cached("x", self.pairs("there"))
+        self.spec(
+            "w",
+            'DEPENDENCIES = { { spec = "local.x@v1", source = "x.lua",'
+            ' setup = { "there" } } }\nUSER_MANAGED = true\n' + self.pairs("m"),
+        )
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "package", "local.x")
+        self.assertEqual([], self.done())
+
+    # -- SETUP --------------------------------------------------------------
+
+    def test_per_platform_setup_selection_installs(self):
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here", "there"))
+        m = self.manifest(
+            self.entry("x", 'setup = { "here" }', HOST),
+            self.entry("x", 'setup = { "there" }', FOREIGN),
+        )
+        self.ok(m, "install")
+        self.assertEqual(["here"], self.done())
+        self.ok(m, "install", "--sync-only")
+
+    def test_a_foreign_packages_dependency_may_select_a_pair(self):
+        self.cached("x", self.pairs("there"))
+        self.spec(
+            "w",
+            'DEPENDENCIES = { { spec = "local.x@v1", source = "x.lua",'
+            ' setup = { "there" } } }\nUSER_MANAGED = true\n' + self.pairs("m"),
+        )
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "install")
+        self.assertEqual([], self.done())
+
+    # -- references across the platform line --------------------------------
+
+    def test_a_foreign_package_may_reference_an_unconstrained_one(self):
+        self.cached("x")
+        self.cached("w", 'DEPENDENCIES = { { spec = "local.x" } }')
+        m = self.manifest(self.entry("x"), self.entry("w", platforms=FOREIGN))
+        self.ok(m, "install")
+
+    def test_a_host_branch_may_reference_a_host_only_package(self):
+        """Specs load as this host even for another platform's graph, whose roots lack
+        what this host's branch names."""
+        self.cached("brew")
+        self.cached(
+            "x",
+            f'if envy.PLATFORM == "{HOST}" then\n'
+            '  DEPENDENCIES = { { spec = "local.brew" } }\nend\n'
+            'PRODUCTS = { xt = "payload" }',
+        )
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        m = self.manifest(
+            self.entry("brew", platforms=HOST),
+            self.entry("x"),
+            self.entry("w", platforms=FOREIGN),
+        )
+        self.ok(m, "install")
+        self.assertLessEqual({"xt", "xt.exe"}, set(self.scripts()))
+
+    def installs_here(self, m: Path, *scripts: str) -> None:
+        """What goes wrong in another platform's graph, a guess, fails no command here."""
+        for cmd in (["install"], ["install", "--sync-only"], ["product"]):
+            self.ok(m, *cmd)
+            self.assertLessEqual(set(scripts), set(self.scripts()), cmd)
+
+    def branch(self, here: str, there: str) -> str:
+        """A DEPENDENCIES entry picked by the platform the spec loads on."""
+        return f'DEPENDENCIES = {{ envy.PLATFORM == "{HOST}" and {here} or {there} }}'
+
+    def test_a_host_branch_may_be_ambiguous_elsewhere(self):
+        for name in ("here", "there", "elsewhere"):
+            (self.test_dir / f"{name}.lua").write_text(
+                f'IDENTITY = "{name}.py@v1"\nFETCH = function() end\n'
+                "INSTALL = function() end\n"
+            )
+        py = lambda ns, on: (
+            f'{{ spec = "{ns}.py@v1", source = "{ns}.lua", platforms = {{ "{on}" }} }}'
+        )
+        self.cached("app", self.branch('{ spec = "py" }', '{ spec = "there.py" }')
+                    + '\nPRODUCTS = { at = "payload" }')
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        m = self.manifest(
+            self.entry("app"), py("here", HOST), py("there", FOREIGN),
+            py("elsewhere", FOREIGN), self.entry("w", platforms=FOREIGN),
+        )
+        self.installs_here(m, "at", "wt.exe" if FOREIGN == "windows" else "wt")
+        stale = self.test_dir / "envy-bin" / "at"
+        (self.test_dir / "envy-bin" / "gone").write_bytes(stale.read_bytes())
+        self.ok(m, "install")
+        self.assertNotIn("gone", self.scripts())  # nothing was lost, so it still prunes
+
+    def test_a_host_branch_may_select_what_only_this_hosts_package_has(self):
+        self.cached("here", self.pairs("brew") + 'PRODUCTS = { python = "payload" }')
+        self.cached("there", 'PRODUCTS = { python = "payload" }')
+        entries = (
+            self.entry("app"),
+            self.entry("here", platforms=HOST),
+            self.entry("there", platforms=FOREIGN),
+        )
+        for here in (
+            '{ product = "python", setup = { "brew" } }',
+            '{ spec = "local.here@v1", product = "python" }',
+        ):
+            with self.subTest(here=here):
+                self.cached("app", self.branch(here, '{ product = "python" }'))
+                self.installs_here(self.manifest(*entries), "python", "python.exe")
+
+    def test_another_platforms_broken_spec_fails_no_command_here(self):
+        """Its provider is this host's alone, so the other graph asks for the fallback; and
+        a spec may refuse to load anywhere but home."""
+        self.cached("lib")
+        self.cached("app", 'DEPENDENCIES = { { spec = "local.lib@v1", weak ='
+                           ' { spec = "local.lib@v1", source = "missing.lua" } } }')
+        self.cached("w", 'PRODUCTS = { wt = "payload" }')
+        w = self.entry("w", platforms=FOREIGN)
+        self.ok(self.manifest(self.entry("app"), self.entry("lib"), w), "install")
+        want = self.scripts()
+        m = self.manifest(self.entry("app"), self.entry("lib", platforms=HOST), w)
+        self.installs_here(m, *want)
+
+        self.cached("w", f'assert(envy.PLATFORM == "{FOREIGN}", "not here")')
+        r = self.ok(self.manifest(self.entry("lib"), w), "install")
+        self.assertIn(FOREIGN, r.stderr)  # what could not be stamped is said
+        self.assertLessEqual({n for n in want if n.startswith("wt")}, set(self.scripts()))
+
+    def test_another_platforms_server_is_asked_once(self):
+        """This host's zz is local. The other platforms' fallback comes from a server that,
+        while it is down, may not keep commands here waiting."""
+        self.cached("zz")
+        spec = (self.test_dir / "zz.lua").read_bytes() + b'\nPRODUCTS = { zt = "payload" }\n'
+        asked, status = [], 503
+
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 -- http.server's name
+                asked.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(spec)))
+                self.end_headers()
+                self.wfile.write(spec)
+
+            def log_message(self, *_args):
+                return
+
+        url = self.serve_handler(Server) + "/zz.lua"
+        self.cached("app", 'DEPENDENCIES = { { spec = "local.zz@v1", weak = {'
+                           f' spec = "local.zz@v1", source = "{url}" }} }} }}')
+        self.cached("w")
+        m = self.manifest(self.entry("app"), self.entry("zz", platforms=HOST),
+                          self.entry("w", platforms=FOREIGN))  # two graphs without a zz
+        env = {**test_config.get_test_env(),
+               "ENVY_FETCH_ATTEMPTS": "3", "ENVY_FETCH_RETRY_BASE_MS": "1"}
+        for cmd in (["install"], ["install", "--sync-only"], ["product"]):
+            asked.clear()
+            run = self.run_envy(*cmd, "--manifest", m, env=env)
+            self.assertEqual(0, run.returncode, run.stderr)
+            self.assertIn("may be incomplete here", run.stderr)
+            self.assertEqual(["/zz.lua"], asked, cmd)
+        status = 200
+        self.assertEqual(0, self.run_envy("install", "--manifest", m, env=env).returncode)
+        self.assertIn("zt", self.scripts())
+
+    def test_another_platforms_graph_leaves_out_this_hosts_bootstrap(self):
+        """DEFAULT_SHELL and PACKAGE_DEPOTS are evaluated here, for this host's tools."""
+        for ns, on in (("here", HOST), ("there", FOREIGN)):
+            (self.test_dir / f"{ns}.lua").write_text(
+                f'IDENTITY = "{ns}.sh@v1"\nFETCH = function() end\n'
+                "INSTALL = function() end\n"
+            )
+        sh = lambda ns, on: (
+            f'{{ spec = "{ns}.sh@v1", source = "{ns}.lua", platforms = {{ "{on}" }} }}'
+        )
+        self.cached("app", 'DEPENDENCIES = { { spec = "sh" } }\n'
+                           'PRODUCTS = { at = "payload" }')
+        pick = f'envy.PLATFORM == "{HOST}" and {{ "here.sh" }} or {{ "there.sh" }}'
+        for before in (
+            f"DEFAULT_SHELL = {{ DEPENDS = {pick}, SHELL = function()"
+            " return envy.PLATFORM == 'windows' and ENVY_SHELL.POWERSHELL"
+            " or ENVY_SHELL.BASH end }",
+            f"PACKAGE_DEPOTS = {{ {{ DEPENDS = {pick}, FETCH = function() return '' end }} }}",
+        ):
+            with self.subTest(before=before.split()[0]):
+                m = self.manifest(self.entry("app"), sh("here", HOST), sh("there", FOREIGN),
+                                  before=before)
+                self.installs_here(m, "at")
+
+    # -- products -----------------------------------------------------------
+
+    def test_a_command_is_checked_against_its_own_platforms_products(self):
+        """`python` is a path here and a command there, where `lint` never runs."""
+        self.cached("here", 'PRODUCTS = { python = "payload" }')
+        self.cached("there", 'PRODUCTS = { python = { command = { "py", "-3" } } }')
+        lint = '{ run = { "echo", "x={{python}}" }%s }'
+        entries = (
+            self.entry("here", platforms=HOST), self.entry("there", platforms=FOREIGN)
+        )
+        only_here = lint % f', platforms = {{ "{HOST}" }}'
+        self.ok(self.manifest(*entries, before=f"COMMANDS = {{ lint = {only_here} }}"),
+                "install")
+        r = self.run_cmd(
+            "install", self.manifest(*entries, before=f"COMMANDS = {{ lint = {lint % ''} }}"))
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("embeds command product 'python'", r.stderr)
+
+    def test_disjoint_entries_may_provide_one_product(self):
+        for name in ("here", "there"):
+            self.cached(name, 'PRODUCTS = { python = "payload" }', f'f:write("{name}")')
+        m = self.manifest(
+            self.entry("here", platforms=HOST), self.entry("there", platforms=FOREIGN)
+        )
+        want = ["python", "python.exe"]
+        for cmd in (["install"], ["install", "--sync-only"], ["install"]):
+            self.ok(m, *cmd)
+            self.assertEqual(want, self.scripts(), cmd)
+        self.assertIn("local.here@v1", self.ok(m, "product").stderr)
+        listed = json.loads(self.ok(m, "product", "--json").stdout)
+        self.assertIn("local.here@v1", listed["python"])
+        self.assertEqual("here", self.payload(self.ok(m, "package", "local.here")))
+
+    def test_disjoint_product_platforms_may_share_a_name(self):
+        """The platforms sit on the products, not the entries: both packages install."""
+        for name, on in (("here", HOST), ("there", FOREIGN)):
+            self.cached(
+                name,
+                f'PRODUCTS = {{ python = {{ value = "payload", platforms = {{ "{on}" }} }} }}',
+            )
+        m = self.manifest(self.entry("here"), self.entry("there"))
+        self.ok(m, "install")
+        self.assertEqual(["python", "python.exe"], self.scripts())
+        listed = json.loads(self.ok(m, "product", "--json").stdout)
+        self.assertIn("local.here@v1", listed["python"])
+        self.assertIn("local.here@v1", self.ok(m, "product", "python").stdout)
+
+    def test_two_providers_on_one_platform_still_collide(self):
+        for name in ("a", "b"):
+            self.cached(name, 'PRODUCTS = { python = "payload" }')
+        m = self.manifest(self.entry("a"), self.entry("b", platforms=HOST))
+        r = self.run_cmd("install", m)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("Product 'python' provided by multiple specs", r.stderr)
+
+    def test_a_split_entry_stamps_what_one_entry_does(self):
+        self.cached("t", 'PRODUCTS = { tt = "payload" }')
+        here = self.entry("t", platforms=HOST)
+        there = self.entry("t", platforms=FOREIGN)
+        self.ok(self.manifest(self.entry("t")), "install")
+        want = self.scripts()
+        self.assertEqual(["tt", "tt.exe"], want)
+        for entries in ((here, there), (there, here)):
+            m = self.manifest(*entries)
+            for cmd in (["install"], ["install", "--sync-only"]):
+                self.ok(m, *cmd)
+                self.assertEqual(want, self.scripts(), (entries, cmd))
+
+    # -- queries ------------------------------------------------------------
+
+    def test_queries_name_the_host_entry(self):
+        self.cached("x", "EXPORTABLE = true", "f:write(tostring(options.v))")
+        out = self.test_dir / "out"
+        for opts in (("", ""), ('options = { v = "h" }', 'options = { v = "f" }')):
+            here = self.entry("x", ", ".join(filter(None, [opts[0], "vendor = true"])), HOST)
+            there = self.entry(
+                "x", ", ".join(filter(None, [opts[1], "vendor = true"])), FOREIGN
+            )
+            for entries in ((here, there), (there, here)):
+                m = self.manifest(*entries, before='VENDOR_ROOT = "vend"')
+                with self.subTest(entries=entries):
+                    self.ok(m, "install", "local.x")
+                    self.ok(m, "vendor", "local.x")
+                    self.ok(m, "export", "local.x", "-o", str(out))
+                    got = self.payload(self.ok(m, "package", "local.x"))
+                    self.assertEqual("h" if opts[0] else "nil", got)
+
+    def test_shell_depends_names_the_host_entry(self):
+        self.cached("x")
+        self.cached("y")
+        m = self.manifest(
+            self.entry("x", platforms=FOREIGN),
+            self.entry("x", platforms=HOST),
+            self.entry("y"),
+            before='DEFAULT_SHELL = { DEPENDS = { "local.x@v1" },\n'
+            "  SHELL = function() return envy.PLATFORM == 'windows' and"
+            " ENVY_SHELL.POWERSHELL or ENVY_SHELL.BASH end }",
+        )
+        self.ok(m, "install")
+
+    def test_a_command_installs_the_host_entry(self):
+        """Listed after another platform's entry, the host's was skipped without a word."""
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here"))
+        m = self.manifest(
+            self.entry("x", platforms=FOREIGN),
+            self.entry("x", 'setup = { "here" }', HOST),
+            before='COMMANDS = { go = { run = { "git", "--version" },'
+            ' install = { "local.x" } } }',
+        )
+        self.run_cmd("bin", m, ["go"])
+        self.assertEqual(["here"], self.done())
+
+    def test_a_command_may_install_per_platform_options(self):
+        self.spec("x", "USER_MANAGED = true\n" + self.pairs("here"))
+        m = self.manifest(
+            self.entry("x", 'options = { v = "f" }', FOREIGN),
+            self.entry("x", 'options = { v = "h" }, setup = { "here" }', HOST),
+            before='COMMANDS = { go = { run = { "git", "--version" },'
+            ' install = { "local.x" } } }',
+        )
+        r = self.run_cmd("bin", m, ["go"])
+        self.assertEqual(["here"], self.done(), r.stderr)
+
+    def test_export_refuses_an_ambiguous_query(self):
+        self.cached("x", "EXPORTABLE = true")
+        m = self.manifest(
+            self.entry("x", 'options = { v = "1" }'), self.entry("x", 'options = { v = "2" }')
+        )
+        out = self.test_dir / "out"
+        r = self.run_cmd("export", m, ["local.x", "-o", str(out)])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("is ambiguous", r.stderr)
+        self.assertEqual([], list(out.glob("*")) if out.exists() else [])

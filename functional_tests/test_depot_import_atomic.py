@@ -145,8 +145,8 @@ class _FetchOnlyImport(EnvyTestCase):
         return test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
 
     def fetch_kept_and_archive(self) -> tuple[Path, Path]:
-        """fetch/ as a failed build keeps it -- a.txt, b.txt and envy-complete, for the next
-        attempt -- and a fetch-only archive of a.txt and b.txt under the exported name."""
+        """A fetch-only archive of a.txt and b.txt under the exported name, and fetch/ once it
+        is imported over what a failed build kept: both files, and beside it the marker."""
         manifest = self.write_fetch_spec(build_fails=False)
         run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
@@ -159,7 +159,7 @@ class _FetchOnlyImport(EnvyTestCase):
         run = self.install(self.write_fetch_spec(build_fails=True))
         self.assertNotEqual(0, run.returncode, run.stderr)
         fetch = self.pkg_entries(self.IDENTITY)[0] / "fetch"
-        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assertEqual(["a.txt", "b.txt"], self.listing(fetch))
 
         archive = self.make_temp_dir("depot") / exported.name
         buf = io.BytesIO()
@@ -167,7 +167,15 @@ class _FetchOnlyImport(EnvyTestCase):
             for name in ("a.txt", "b.txt"):
                 _tar_add(tar, f"fetch/{name}", f"{name}\n".encode())
         archive.write_bytes(buf.getvalue())  # plain tar: extraction sniffs the format
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(["a.txt", "b.txt"], self.listing(fetch))
+        self.assertTrue(self.marker(fetch).exists())
         return fetch, archive
+
+    @staticmethod
+    def marker(fetch: Path) -> Path:
+        return fetch.parent / "envy-fetch-imported"
 
     @staticmethod
     def listing(directory: Path) -> list[str]:
@@ -189,35 +197,36 @@ class TestFetchOnlyImport(_FetchOnlyImport):
         run = self.run_envy("import", archive)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertIn("fetch-only import", run.stdout)
-        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assertEqual(["a.txt", "b.txt"], self.listing(fetch))
         self.assertFalse((fetch.parent / "work").exists())
         self.assert_builds_from(["a.txt", "b.txt"])
 
 
 @unittest.skipUnless(os.name == "nt", "a file held against deletion needs Windows share modes")
 class TestFetchOnlyImportOverAHeldFetch(_FetchOnlyImport):
-    def test_a_clear_that_fails_partway_never_leaves_fetch_marked_complete(self):
+    def test_a_clear_that_fails_partway_never_leaves_fetch_marked_imported(self):
         """A delete stops at the first held file, so fetch/ loses what sorts before it; its
-        envy-complete must go first, or the next install builds from what is left."""
+        marker must go first, or the next install builds from what is left."""
         fetch, archive = self.fetch_kept_and_archive()
 
         with open(fetch / "b.txt", "rb"):  # Python's open shares read and write, not delete
             run = self.run_envy("import", archive)
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn("cannot clear", run.stderr)
-        self.assertFalse((fetch / "envy-complete").exists(), list(fetch.iterdir()))
+        self.assertFalse(self.marker(fetch).exists(), list(fetch.iterdir()))
         self.assert_builds_from(["a.txt", "b.txt"])
 
     def test_a_held_marker_stops_the_import_before_fetch_is_touched(self):
-        """An envy-complete that will not go leaves fetch/ as it was, marker and all: still
-        whole, so still complete."""
+        """A marker that will not go leaves fetch/ as it was, marker and all: still whole, so
+        still an import."""
         fetch, archive = self.fetch_kept_and_archive()
 
-        with open(fetch / "envy-complete", "rb"):
+        with open(self.marker(fetch), "rb"):
             run = self.run_envy("import", archive)
         self.assertNotEqual(0, run.returncode, run.stderr)
-        self.assertIn("import: cannot invalidate", run.stderr)
-        self.assertEqual(["a.txt", "b.txt", "envy-complete"], self.listing(fetch))
+        self.assertIn("cannot invalidate", run.stderr)
+        self.assertEqual(["a.txt", "b.txt"], self.listing(fetch))
+        self.assertTrue(self.marker(fetch).exists())
         self.assert_builds_from(["a.txt", "b.txt"])
 
 
@@ -251,8 +260,8 @@ class TestInstallTrustsOnlyItsOwnPkg(EnvyTestCase):
         )
 
     def test_a_stage_function_writes_work_stage_so_a_filled_pkg_is_not_its_own(self):
-        """With no BUILD or INSTALL, a nil, table or string STAGE writes pkg/ in place, but a
-        function stages into work/stage/. A pkg/ FETCH filled must give way to that tree."""
+        """STAGE stages into work/stage/, never pkg/. With no BUILD or INSTALL, a pkg/ FETCH
+        filled must give way to that tree."""
         payload = self.work / "payload.txt"
         payload.write_text("fetched\n", encoding="utf-8")
         digest = hashlib.sha256(payload.read_bytes()).hexdigest()

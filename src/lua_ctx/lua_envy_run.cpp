@@ -22,39 +22,11 @@
 namespace envy {
 namespace {
 
-std::string format_run_error(std::string_view script,
-                             int exit_code,
-                             std::optional<int> signal,
-                             std::string const &stdout_str,
-                             std::string const &stderr_str) {
-  std::ostringstream oss;
-
-  if (signal) {
-    oss << "envy.run: shell script terminated by signal " << *signal;
-  } else {
-    oss << "envy.run: command failed with exit code " << exit_code;
-  }
-
-  oss << "\nCommand: " << script << '\n';
-
-  if (!stdout_str.empty()) {
-    oss << "\n--- stdout ---\n" << stdout_str;
-    if (!stdout_str.ends_with('\n')) { oss << '\n'; }
-  }
-
-  if (!stderr_str.empty()) {
-    oss << "\n--- stderr ---\n" << stderr_str;
-    if (!stderr_str.ends_with('\n')) { oss << '\n'; }
-  }
-
-  return oss.str();
-}
-
 // Join array of strings into single script with newlines
 std::string join_script_array(sol::table const &tbl) {
   std::ostringstream oss;
   bool first{ true };
-  for (auto const &[key, value] : tbl) {
+  for (auto const &[_, value] : sol_util_indexed(tbl, "envy.run: script")) {
     if (!value.is<std::string>()) {
       throw_runtime_error({ "envy.run: script array elements must be strings" });
     }
@@ -164,14 +136,20 @@ void lua_envy_run_install(sol::table &envy_table) {
     std::ostringstream stdout_stream;
     std::ostringstream stderr_stream;
 
-    shell_run_cfg cfg{
-      .on_stdout_line = [&](std::string_view line) { stdout_stream << line << '\n'; },
-      .on_stderr_line = [&](std::string_view line) { stderr_stream << line << '\n'; },
-      .cwd = cwd,
-      .env = std::move(env),
-      .shell = shell,
-      .check = check
-    };
+    // A package's own phases run unattended; a SETUP pair's scripts change the host, where
+    // `sudo` may prompt.
+    bool const unattended{ p && p->current_phase.load() != pkg_phase::pkg_setup };
+    shell_run_cfg cfg{ .cwd = cwd,
+                       .env = std::move(env),
+                       .shell = shell,
+                       .check = check,
+                       .terminal = interactive  ? shell_terminal::INTERACTIVE
+                                   : unattended ? shell_terminal::DETACHED
+                                                : shell_terminal::SHARED };
+    if (!interactive || quiet || capture) {  // else the user sees it raw, prompts included
+      cfg.on_stdout_line = [&](std::string_view line) { stdout_stream << line << '\n'; };
+      cfg.on_stderr_line = [&](std::string_view line) { stderr_stream << line << '\n'; };
+    }
 
     std::optional<tui::interactive_mode_guard> guard;
     if (interactive) {
@@ -181,7 +159,7 @@ void lua_envy_run_install(sol::table &envy_table) {
         std::fprintf(stderr, "[%s] %s\n", p->cfg->identity.c_str(), flat.c_str());
         std::fflush(stderr);
       }
-      if (!quiet) {
+      if (!quiet && capture) {
         cfg.on_output_line = [&](std::string_view line) {
           std::fprintf(stderr, "%.*s\n", static_cast<int>(line.size()), line.data());
           std::fflush(stderr);
@@ -203,24 +181,12 @@ void lua_envy_run_install(sol::table &envy_table) {
     std::string const stdout_str{ stdout_stream.str() };
     std::string const stderr_str{ stderr_stream.str() };
 
-    if (result.signal) {
-      auto const err{ format_run_error(script_view,
-                                       result.exit_code,
-                                       result.signal,
-                                       stdout_str,
-                                       stderr_str) };
-      tui::error("%s", err.c_str());
-      throw_runtime_error({ err });
-    }
-
-    if (check && result.exit_code != 0) {
-      auto const err{ format_run_error(script_view,
-                                       result.exit_code,
-                                       std::nullopt,
-                                       stdout_str,
-                                       stderr_str) };
-      tui::error("%s", err.c_str());
-      throw_runtime_error({ err });
+    if (result.signal || (check && result.exit_code != 0)) {
+      throw_runtime_error({ tui_actions::shell_failure_report("envy.run: command failed",
+                                                              script_view,
+                                                              result,
+                                                              stdout_str,
+                                                              stderr_str) });
     }
 
     sol::state_view lua_view{ L };

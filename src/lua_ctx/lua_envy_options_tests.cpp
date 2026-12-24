@@ -644,7 +644,7 @@ TEST_CASE("OPTIONS: schema type not a string throws") {
 
   sol::object opts{ f.make_opts("{ name = \"hello\" }") };
   CHECK_THROWS_WITH(validate_options_schema(f.schema, opts, "test@v1"),
-                    doctest::Contains("schema 'type' must be a string"));
+                    doctest::Contains("type must be a string"));
 }
 
 TEST_CASE("OPTIONS: schema choices not a table throws") {
@@ -655,7 +655,43 @@ TEST_CASE("OPTIONS: schema choices not a table throws") {
 
   sol::object opts{ f.make_opts("{ mode = \"x\" }") };
   CHECK_THROWS_WITH(validate_options_schema(f.schema, opts, "test@v1"),
-                    doctest::Contains("schema 'choices' must be a table"));
+                    doctest::Contains("choices must be a table"));
+}
+
+TEST_CASE("OPTIONS: a schema that would silently validate nothing throws") {
+  lua_fixture f;
+  auto const check{ [&](char const *schema) {
+    f.lua.safe_script(std::string{ "schema = " } + schema);
+    validate_options_schema(f.lua["schema"], f.make_opts("{}"), "test@v1");
+  } };
+  // The option itself is absent: a typo must not wait for someone to set it.
+  CHECK_THROWS_WITH(check("{ version = { requird = true } }"),
+                    doctest::Contains("unknown key 'requird'"));
+  CHECK_THROWS_WITH(check("{ version = { range = { 1, 2 } } }"),
+                    doctest::Contains("range must be a string"));
+  CHECK_THROWS_WITH(check("{ version = { required = 'yes' } }"),
+                    doctest::Contains("required must be a boolean"));
+  CHECK_THROWS_WITH(check("{ version = { validate = 'x' } }"),
+                    doctest::Contains("validate must be a function"));
+  CHECK_THROWS_WITH(check("{ 'version' }"), doctest::Contains("must be option names"));
+}
+
+TEST_CASE("OPTIONS: positional and unknown options are named, choices sorted") {
+  lua_fixture f;
+  f.lua.safe_script("schema = { zeta = {}, alpha = {}, mid = {}, beta = {} }");
+  sol::table const schema{ f.lua["schema"].get<sol::table>() };
+  CHECK_THROWS_WITH(validate_options_schema(schema, f.make_opts("{ 'debug' }"), "t@v1"),
+                    "unknown option '1' for t@v1; valid options: alpha beta mid zeta");
+  CHECK_THROWS_WITH(validate_options_schema(schema, f.make_opts("{ typo = 1 }"), "t@v1"),
+                    "unknown option 'typo' for t@v1; valid options: alpha beta mid zeta");
+}
+
+TEST_CASE("OPTIONS: an empty string is not a number") {
+  lua_fixture f;
+  f.lua.safe_script("schema = { r = { range = '>=0' } }");
+  CHECK_THROWS_WITH(
+      validate_options_schema(f.lua["schema"], f.make_opts("{ r = '' }"), "test@v1"),
+      doctest::Contains("is not numeric"));
 }
 
 // -- Function form: return values (tested via run_options in phase_spec_fetch) --

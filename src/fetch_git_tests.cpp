@@ -180,6 +180,8 @@ TEST_CASE("git_error_kind: a server's refusal is final, a dropped link is not") 
         envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "invalid packet line") ==
         envy::fetch_error_kind::PROTOCOL);
+  CHECK(envy::git_error_kind(GIT_ERROR_NET, "unsupported URL protocol") ==
+        envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_HTTP,
                              "remote authentication required but no callback set") ==
         envy::fetch_error_kind::PROTOCOL);
@@ -329,14 +331,23 @@ TEST_CASE("git_progress: a checkout reports files written of files to write") {
   CHECK(last.checkout_total == 1800);
 }
 
-TEST_CASE("git_error_kind: a socket timeout is a timeout, a connect one a connect") {
+TEST_CASE("git_error_kind: a socket timeout is a timeout, never connecting a connect") {
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "could not read from socket: timed out") ==
+        envy::fetch_error_kind::TIMEOUT);
+  CHECK(envy::git_error_kind(GIT_ERROR_SSH,
+                             "failed to start SSH session: Timed out waiting on socket") ==
         envy::fetch_error_kind::TIMEOUT);
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "could not write to socket: timed out") ==
         envy::fetch_error_kind::TIMEOUT);
   CHECK(
       envy::git_error_kind(GIT_ERROR_NET, "failed to connect to h: Operation timed out") ==
       envy::fetch_error_kind::CONNECT);
+  // Neither reached a server, so both get the short connect budget http's do.
+  CHECK(envy::git_error_kind(GIT_ERROR_NET,
+                             "failed to resolve address for h: nodename nor servname "
+                             "provided, or not known") == envy::fetch_error_kind::CONNECT);
+  CHECK(envy::git_error_kind(GIT_ERROR_OS, "failed to connect to h: Connection refused") ==
+        envy::fetch_error_kind::CONNECT);
   // WinHTTP's: an OS error, its text kept locale-free by libgit2_https_transport_patch.
   CHECK(envy::git_error_kind(GIT_ERROR_OS,
                              "failed to send request: The operation timed out") ==

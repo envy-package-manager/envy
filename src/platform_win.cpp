@@ -15,6 +15,23 @@
 #include <restartmanager.h>
 
 namespace envy::platform {
+namespace {
+
+// Antivirus and the indexer hold fresh files for a moment, so what they block is tried
+// again: after 50, 100, ... 1000 ms, ~3.5 s in all. Returns the last try's error.
+DWORD retry_while_held(function_ref<DWORD()> attempt) {
+  constexpr int kMaxTries{ 8 };
+  for (int tries{ 1 };; ++tries) {
+    DWORD const err{ attempt() };
+    bool const held{ err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION ||
+                     err == ERROR_ACCESS_DENIED };
+    if (!held || tries == kMaxTries) { return err; }
+    DWORD const delay_ms{ DWORD{ 25 } << tries };
+    ::Sleep(delay_ms < 1000 ? delay_ms : 1000);
+  }
+}
+
+}  // namespace
 
 struct file_lock::impl {
   HANDLE handle;
@@ -113,13 +130,25 @@ file_lock file_lock::try_acquire(std::filesystem::path const &path) {
 std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const &path,
                                                     bool wait,
                                                     contended_cb_t const &on_contended) {
-  HANDLE const h{ ::CreateFileW(path.c_str(),
-                                GENERIC_READ | GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                nullptr,
-                                OPEN_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL,
-                                nullptr) };
+  // A holder deletes the file just after closing it, and an open landing on that deletion
+  // is refused. Over in a moment, so ask again for a second before calling it a failure.
+  HANDLE const h{ [&] {
+    for (int tries{ 100 };; ::Sleep(10)) {
+      HANDLE const opened{ ::CreateFileW(path.c_str(),
+                                         GENERIC_READ | GENERIC_WRITE,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr,
+                                         OPEN_ALWAYS,
+                                         FILE_ATTRIBUTE_NORMAL,
+                                         nullptr) };
+      if (opened != INVALID_HANDLE_VALUE || --tries == 0) { return opened; }
+      if (DWORD const err{ ::GetLastError() }; err != ERROR_SHARING_VIOLATION &&
+                                               err != ERROR_ACCESS_DENIED &&
+                                               err != ERROR_DELETE_PENDING) {
+        return opened;
+      }
+    }
+  }() };
   if (h == INVALID_HANDLE_VALUE) {
     throw_system_error(::GetLastError(),
                        std::system_category(),
@@ -141,10 +170,26 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
       ::CloseHandle(h);
       return nullptr;
     }
-    if (held && on_contended) { on_contended(); }
+    bool taken{ false };
+    try {
+      while (held && !taken && on_contended && on_contended()) {
+        ::Sleep(100);
+        OVERLAPPED again{};
+        taken = ::LockFileEx(h,
+                             LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                             0,
+                             MAXDWORD,
+                             MAXDWORD,
+                             &again);
+      }
+    } catch (...) {
+      ::CloseHandle(h);
+      throw;
+    }
 
     OVERLAPPED ovlp{};
-    if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ovlp)) {
+    if (!taken &&
+        !::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ovlp)) {
       DWORD const err{ ::GetLastError() };
       ::CloseHandle(h);
       throw_system_error(err,
@@ -157,10 +202,14 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
 }
 
 void atomic_rename(std::filesystem::path const &from, std::filesystem::path const &to) {
-  if (!::MoveFileExW(from.c_str(),
-                     to.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    throw_system_error(::GetLastError(),
+  if (DWORD const err{ retry_while_held([&]() -> DWORD {
+        return ::MoveFileExW(from.c_str(),
+                             to.c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                   ? DWORD{ ERROR_SUCCESS }
+                   : ::GetLastError();
+      }) }) {
+    throw_system_error(err,
                        std::system_category(),
                        { "Failed to rename ", from, " to ", to });
   }
@@ -200,6 +249,27 @@ std::string volume_key(std::filesystem::path const &dir) {
              : dir.string();
 }
 
+std::string hard_link_key(std::filesystem::path const &path) {
+  HANDLE const h{ ::CreateFileW(path.c_str(),
+                                FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL,
+                                nullptr) };
+  if (h == INVALID_HANDLE_VALUE) { return {}; }
+  FILE_STANDARD_INFO links{};
+  FILE_ID_INFO id{};  // 128 bits: ReFS repeats the 64-bit file index
+  bool const linked{
+    ::GetFileInformationByHandleEx(h, FileStandardInfo, &links, sizeof(links)) &&
+    links.NumberOfLinks > 1 &&
+    ::GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof(id))
+  };
+  ::CloseHandle(h);
+  return linked ? std::string{ reinterpret_cast<char const *>(&id), sizeof(id) }
+                : std::string{};
+}
+
 symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   // A dangling link needs the same right as any other and no target; a private directory
   // means no name of anyone else's is touched. The flag is the one libarchive and libgit2
@@ -209,7 +279,7 @@ symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   DWORD const err{ ::CreateSymbolicLinkW(link.c_str(),
                                          L"target",
                                          SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
-                       ? ERROR_SUCCESS
+                       ? DWORD{ ERROR_SUCCESS }
                        : ::GetLastError() };
   if (err == ERROR_SUCCESS) { ::DeleteFileW(link.c_str()); }
   ::RemoveDirectoryW(dir_scan_root(std::filesystem::absolute(probe)).c_str());
@@ -282,7 +352,7 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
   throw_runtime_error({ "Failed to create a unique temp directory under ", parent });
 }
 
-void touch_file(std::filesystem::path const &path) {
+void touch_file(std::filesystem::path const &path, std::string_view content) {
   HANDLE const h{ ::CreateFileW(path.c_str(),
                                 GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -300,9 +370,18 @@ void touch_file(std::filesystem::path const &path) {
   // Flush file buffers to ensure file metadata is committed to disk
   // before other processes try to read it. Critical for multi-process
   // cache synchronization on Windows.
-  if (!::FlushFileBuffers(h)) {
+  if (DWORD written{ 0 };
+      (!content.empty() && !::WriteFile(h,
+                                        content.data(),
+                                        static_cast<DWORD>(content.size()),
+                                        &written,
+                                        nullptr)) ||
+      !::FlushFileBuffers(h)) {
+    DWORD const err{ ::GetLastError() };
     ::CloseHandle(h);
-    throw_system_error(::GetLastError(),
+    ::DeleteFileW(
+        path.c_str());  // the caller fails, and a marker is believed if it exists
+    throw_system_error(err,
                        std::system_category(),
                        { "Failed to flush file buffers: ", path });
   }
@@ -312,6 +391,18 @@ void touch_file(std::filesystem::path const &path) {
   // Flush parent directory to ensure file is immediately visible to other processes
   std::filesystem::path const parent{ path.parent_path() };
   if (!parent.empty()) { flush_directory(parent); }
+}
+
+std::int64_t file_date(std::filesystem::path const &path) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "Failed to stat: ", path });
+  }
+  auto const ticks{ static_cast<std::int64_t>(data.ftLastWriteTime.dwHighDateTime) << 32 |
+                    data.ftLastWriteTime.dwLowDateTime };
+  return ticks / 10'000'000 - 11'644'473'600;  // from 100 ns ticks since 1601
 }
 
 void flush_directory(std::filesystem::path const &dir) {
@@ -459,33 +550,11 @@ std::string_view arch_name() {
 }
 
 std::error_code remove_all_with_retry(std::filesystem::path const &target) {
-  // Windows antivirus (Defender) and Search indexer often hold file handles
-  // briefly after files are created/downloaded. Retry with exponential backoff.
-  constexpr int kMaxRetries{ 8 };
-  constexpr int kInitialDelayMs{ 50 };
-  constexpr int kMaxDelayMs{ 1000 };
-
   std::error_code ec;
-  for (int attempt{ 0 }; attempt < kMaxRetries; ++attempt) {
+  retry_while_held([&]() -> DWORD {
     std::filesystem::remove_all(target, ec);
-    if (!ec) { return ec; }
-
-    // ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33) are the
-    // typical errors when another process has the file/directory open.
-    // Also handle ERROR_ACCESS_DENIED (5) which can occur during AV scans.
-    DWORD const win_err{ static_cast<DWORD>(ec.value()) };
-    bool const retryable{ win_err == ERROR_SHARING_VIOLATION ||
-                          win_err == ERROR_LOCK_VIOLATION ||
-                          win_err == ERROR_ACCESS_DENIED };
-    if (!retryable) { break; }
-
-    if (attempt + 1 < kMaxRetries) {
-      // Exponential backoff: 50, 100, 200, 400, 800, 1000, 1000ms (~3.5s total)
-      int delay_ms{ kInitialDelayMs << attempt };
-      if (delay_ms > kMaxDelayMs) { delay_ms = kMaxDelayMs; }
-      ::Sleep(static_cast<DWORD>(delay_ms));
-    }
-  }
+    return static_cast<DWORD>(ec.value());
+  });
 
   // remove_all is progressive — each retry removes more entries.  The last
   // call may error on the directory itself (Defender holding a dir handle)
@@ -608,11 +677,6 @@ bool remove_empty_dir(std::filesystem::path const &path) {
   return ::RemoveDirectoryW(path.c_str()) != 0;
 }
 
-bool make_dir(std::filesystem::path const &path) {
-  return ::CreateDirectoryW(path.c_str(), nullptr) ||
-         ::GetLastError() == ERROR_ALREADY_EXISTS;
-}
-
 bool clone_file(std::filesystem::path const &, std::filesystem::path const &) {
   // NTFS has no reflink. ReFS does (FSCTL_DUPLICATE_EXTENTS_TO_FILE), but it is not what
   // a developer machine formats with, and the caller's fallback is the ordinary copy.
@@ -620,6 +684,9 @@ bool clone_file(std::filesystem::path const &, std::filesystem::path const &) {
 }
 
 int get_process_id() { return static_cast<int>(GetCurrentProcessId()); }
+
+void raise_open_file_limit() {}  // handles have no such limit
+void restore_open_file_limit() noexcept {}
 
 std::vector<std::string> get_environment() {
   std::vector<std::string> result;

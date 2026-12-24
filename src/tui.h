@@ -46,6 +46,9 @@ void error(char const *fmt, ...) ENVY_TUI_PRINTF(1, 2);
 
 void print_stdout(char const *fmt, ...) ENVY_TUI_PRINTF(1, 2);
 
+// errno of the first stdout write that failed, 0 if none did. Settled once shut down.
+int stdout_error();
+
 bool is_tty();
 
 struct scope {  // raii helper
@@ -141,6 +144,11 @@ void sections_clear();
 // Write every queued line now, on the caller's thread: an exec next would drop them.
 void flush();
 
+// For a signal handler about to end or stop envy: let the frame in flight finish, paint no
+// more until resumed, and give the terminal back its cursor if a live region hid it.
+void pause_from_signal() noexcept;
+void resume_from_signal() noexcept;
+
 // Interactive mode API
 void acquire_interactive_mode();
 void release_interactive_mode();
@@ -154,6 +162,7 @@ class interactive_mode_guard {
 #ifdef ENVY_UNIT_TEST
 namespace test {
 extern int g_terminal_width;
+extern int g_terminal_height;
 extern bool g_isatty;
 extern std::chrono::steady_clock::time_point g_now;
 
@@ -166,7 +175,9 @@ std::string render_section_frame(section_frame const &frame,
 
 // One ANSI paint of the live region over `frames`, after a region `last_line_count`
 // lines tall; bytes go to the output handler. Returns the new region's height.
-int paint_live_region(std::vector<section_frame> const &frames, int last_line_count);
+int paint_live_region(std::vector<section_frame> const &frames,
+                      int last_line_count,
+                      bool final_paint = false);
 
 // Helper functions for testing ANSI-aware line padding and truncation
 int calculate_visible_length(std::string_view str);

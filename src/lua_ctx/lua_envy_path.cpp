@@ -73,7 +73,7 @@ void lua_envy_path_install(sol::table &envy_table) {
   // envy.abspath(path) - Resolve relative path against calling script's directory
   envy_table.set_function("abspath", [](sol::this_state L, std::string const &path_str) {
     std::filesystem::path const anchor{
-      lua_module_caller_file(L, "envy.abspath").parent_path()
+      lua_module_caller_of(L, "envy.abspath").file.parent_path()
     };
     return util_normalized_path(util_absolute_path(path_str, anchor));
   });

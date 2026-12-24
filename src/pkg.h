@@ -27,6 +27,7 @@
 namespace envy {
 
 class engine;
+class package_depot_index;
 enum class pkg_type;
 
 // Bootstrap closures. Two consequences for every member, whichever closure it is in:
@@ -72,18 +73,17 @@ struct product_entry {
   std::vector<std::string> platforms;  // empty = inherit from package
 
   bool is_command() const;
-  // Whether its platforms and its package's both admit this host.
-  bool on_host(std::vector<std::string> const &pkg_platforms) const;
+  // Whether its platforms and its package's both admit `on`.
+  bool admits(platform_target on, std::vector<std::string> const &pkg_platforms) const;
 };
 
 inline bool product_entry::is_command() const {
   return !std::holds_alternative<std::string>(value);
 }
 
-inline bool product_entry::on_host(std::vector<std::string> const &pkg_platforms) const {
-  return util_platform_matches(util_platform_intersect(platforms, pkg_platforms),
-                               platform::os_name(),
-                               platform::arch_name());
+inline bool product_entry::admits(platform_target on,
+                                  std::vector<std::string> const &pkg_platforms) const {
+  return util_platform_matches(platforms, on) && util_platform_matches(pkg_platforms, on);
 }
 
 struct pkg {
@@ -107,7 +107,9 @@ struct pkg {
     pkg *resolved{ nullptr };
     bool is_product{ false };
     std::string constraint_identity;
+    std::string options{ "{}" };  // which variant, serialized; "{}" takes any
     std::vector<std::string> setup;
+    bool deferred{ false };  // unanswered by a pass that had just started its spec
   };
 
   // Immutable after construction. eng is null only in unit tests, which then get
@@ -138,6 +140,7 @@ struct pkg {
   bool imported{ false };
   bool was_cache_hit{ false };   // set by check when the payload was already cached
   bool bundle_in_situ{ false };  // BUNDLE_ONLY: local bundle used from its source dir
+  package_depot_index const *depot{ nullptr };  // check's, on a miss, for import
 
   // Work a cache hit can still have done, and which of the two it was -- the vendor copy
   // has an outcome worth printing where a pair draws its own row. setup_ran is atomic
@@ -152,10 +155,6 @@ struct pkg {
   std::string canonical_identity_hash;
   std::string display;
 
-  // This run's STAGE wrote straight into pkg/. With BUILD and INSTALL absent it is the
-  // only writer install trusts for a pkg/ it finds populated.
-  bool staged_in_place{ false };
-
   // The spec's VENDOR list, parsed and validated during spec_fetch so a malformed glob
   // fails before any fetch or build work. Empty selects the whole install directory.
   tree_filter vendor_filter;
@@ -166,6 +165,7 @@ struct pkg {
   std::string result_hash;
   pkg_type type;
   int schema{ 0 };
+  bool runs_scripts{ false };  // its payload may be DEFAULT_SHELL's work; as has_env
   bool has_env{ false };  // spec declares ENV; written by spec_fetch, read once satisfied
 
   // SETUP pairs declared by the spec. Sorted map gives deterministic node

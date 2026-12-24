@@ -100,6 +100,99 @@ class FetchCommandFunctionalTest(unittest.TestCase):
                 "nested content", (destination / "subdir" / "nested.txt").read_text()
             )
 
+    def _fetch(self, source: object, destination: Path) -> subprocess.CompletedProcess[str]:
+        return test_config.run(
+            [str(self._envy_binary), "fetch", str(source), str(destination)],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_a_directory_is_not_copied_into_itself(self) -> None:
+        """The copy found its own output and nested until the path was too long."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "src"
+            source.mkdir()
+            (source / "f.txt").write_text("f")
+            for destination in (source / "out", source / "a" / "b", source):
+                with self.subTest(destination):
+                    result = self._fetch(source, destination)
+                    self.assertNotEqual(0, result.returncode, result.stderr)
+                    self.assertIn("inside its source", result.stderr)
+                    self.assertEqual(["f.txt"], [p.name for p in source.iterdir()])
+
+    def test_a_directorys_links_land_as_links(self) -> None:
+        """As an archive's do: followed, a dangling one failed the whole directory."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source, destination = Path(temp_dir) / "src", Path(temp_dir) / "dest"
+            source.mkdir()
+            (source / "f.txt").write_text("f")
+            links = {"to_file": "f.txt", "dangling": "nowhere", "loop": "."}
+            try:
+                for name, target in links.items():
+                    (source / name).symlink_to(target, target_is_directory=target == ".")
+            except OSError as e:
+                self.skipTest(f"this account cannot create symlinks: {e}")
+
+            result = self._fetch(source, destination)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(
+                links,
+                {n: os.readlink(destination / n) for n in links},
+            )
+
+    def test_a_directory_named_through_a_link_is_copied(self) -> None:
+        """`sdk-current -> sdk-1.2` names the sdk; only the links inside it stay links."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            real = root / "sdk-1.2"
+            real.mkdir()
+            (real / "a.txt").write_text("a")
+            try:
+                (real / "inner").symlink_to("a.txt")
+                (root / "relative").symlink_to("sdk-1.2", target_is_directory=True)
+                (root / "absolute").symlink_to(real, target_is_directory=True)
+            except OSError as e:
+                self.skipTest(f"this account cannot create symlinks: {e}")
+
+            for link in ("relative", "absolute"):
+                for existing in (False, True):
+                    with self.subTest(link=link, existing=existing):
+                        destination = root / f"out-{link}-{existing}"
+                        if existing:
+                            destination.mkdir()
+                        result = self._fetch(root / link, destination)
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertFalse(destination.is_symlink())
+                        self.assertEqual("a", (destination / "a.txt").read_text())
+                        self.assertEqual("a.txt", os.readlink(destination / "inner"))
+
+    def test_a_failed_download_keeps_the_file_it_would_replace(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            served, mine = Path(temp_dir) / "served", Path(temp_dir) / "mine"
+            served.mkdir()
+            mine.mkdir()
+            keep = mine / "keep.txt"
+            keep.write_text("precious")
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), partial(_QuietHandler, directory=str(served))
+            )
+            test_config.serve_in_thread(server)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_address[1]}/new.txt"
+
+            result = self._fetch(url, keep)
+            self.assertNotEqual(0, result.returncode, result.stderr)
+            self.assertIn("404", result.stderr)
+            self.assertEqual("precious", keep.read_text())
+            self.assertEqual(["keep.txt"], [p.name for p in mine.iterdir()])
+
+            (served / "new.txt").write_text("fresh")
+            result = self._fetch(url, keep)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("fresh", keep.read_text())
+            self.assertEqual(["keep.txt"], [p.name for p in mine.iterdir()])
+
     def test_fetch_local_file_nonexistent(self) -> None:
         """Test fetch fails gracefully when source doesn't exist."""
         self.assertTrue(

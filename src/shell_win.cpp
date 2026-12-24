@@ -177,28 +177,6 @@ std::string wstring_to_utf8(std::wstring_view input) {
   return result;
 }
 
-// Split script into lines, preserving line content but normalizing line endings.
-std::vector<std::wstring> split_script_lines(std::wstring_view script) {
-  std::vector<std::wstring> lines;
-  std::wstring current_line;
-
-  for (size_t i{ 0 }; i < script.size(); ++i) {
-    wchar_t const ch{ script[i] };
-    if (ch == L'\r') {
-      lines.push_back(std::move(current_line));
-      current_line.clear();
-      if (i + 1 < script.size() && script[i + 1] == L'\n') { ++i; }
-    } else if (ch == L'\n') {
-      lines.push_back(std::move(current_line));
-      current_line.clear();
-    } else {
-      current_line.push_back(ch);
-    }
-  }
-  if (!current_line.empty()) { lines.push_back(std::move(current_line)); }
-  return lines;
-}
-
 std::string base64(std::string_view bytes) {
   constexpr char kDigits[]{
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -272,68 +250,6 @@ std::string build_powershell_script_contents(std::string_view script,
   return out + "exit 0\r\n";
 }
 
-// Build script contents for cmd.exe with optional fail-fast behavior.
-// When check=true, appends "|| exit /b !errorlevel!" after each command line.
-std::string build_cmd_script_contents(std::string_view script, bool check) {
-  std::wstring wide_script{ utf8_to_wstring(script) };
-  auto lines{ split_script_lines(wide_script) };
-
-  std::string result;
-  result.reserve(script.size() * 2 + 64);
-
-  // Disable command echo for cleaner output
-  result.append("@echo off\r\n");
-
-  if (check) {
-    // Enable delayed expansion for !errorlevel! in fail-fast checks
-    result.append("setlocal enabledelayedexpansion\r\n");
-  }
-
-  for (auto const &wide_line : lines) {
-    std::string line{ wstring_to_utf8(wide_line) };
-
-    // Trim leading whitespace to check for empty/special lines
-    std::string_view trimmed{ line };
-    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
-      trimmed.remove_prefix(1);
-    }
-
-    // Skip empty lines, labels (:label), comments (REM/::), @echo off, and exit commands
-    bool const is_empty{ trimmed.empty() };
-    bool const is_label{ !trimmed.empty() && trimmed.front() == ':' &&
-                         (trimmed.size() == 1 || trimmed[1] != ':') };
-    bool const is_rem{ trimmed.size() >= 3 &&
-                       (trimmed.substr(0, 3) == "rem" || trimmed.substr(0, 3) == "REM" ||
-                        trimmed.substr(0, 3) == "Rem") &&
-                       (trimmed.size() == 3 || trimmed[3] == ' ' || trimmed[3] == '\t') };
-    bool const is_comment{ trimmed.size() >= 2 && trimmed.substr(0, 2) == "::" };
-    bool const is_echo_off{ trimmed.size() >= 9 && (trimmed.substr(0, 9) == "@echo off" ||
-                                                    trimmed.substr(0, 9) == "@ECHO OFF" ||
-                                                    trimmed.substr(0, 9) == "@Echo Off") };
-    bool const is_exit{
-      trimmed.size() >= 4 &&
-      (trimmed.substr(0, 4) == "exit" || trimmed.substr(0, 4) == "EXIT" ||
-       trimmed.substr(0, 4) == "Exit") &&
-      (trimmed.size() == 4 || trimmed[4] == ' ' || trimmed[4] == '\t' || trimmed[4] == '/')
-    };
-
-    if (is_empty || is_label || is_rem || is_comment || is_echo_off || is_exit) {
-      result.append(line);
-      result.append("\r\n");
-    } else {
-      result.append(line);
-      if (check) {
-        // Append fail-fast suffix: exit immediately if command fails
-        result.append(" || exit /b !errorlevel!\r\n");
-      } else {
-        result.append("\r\n");
-      }
-    }
-  }
-
-  return result;
-}
-
 std::filesystem::path create_temp_script(std::string_view script,
                                          shell_run_cfg const &inv) {
   wchar_t temp_dir[MAX_PATH + 1];
@@ -397,7 +313,7 @@ std::filesystem::path create_temp_script(std::string_view script,
       match{ [&](shell_choice const &shell_cfg) {
               return shell_cfg == shell_choice::powershell
                          ? build_powershell_script_contents(script, inv.check, false)
-                         : build_cmd_script_contents(script, inv.check);
+                         : shell_cmd_script(script, inv.check);
             },
              [&](custom_shell_file const &) { return std::string{ script }; },
              [&](custom_shell_inline const &) { return std::string{ script }; } },
@@ -467,7 +383,6 @@ struct pipe_state {
 
 void dispatch_line(std::string_view line, shell_stream stream, shell_run_cfg const &cfg) {
   if (!line.empty() && line.back() == '\r') { line.remove_suffix(1); }
-  while (!line.empty() && line.back() == ' ') { line.remove_suffix(1); }
   if (stream == shell_stream::std_out) {
     if (cfg.on_stdout_line) { cfg.on_stdout_line(line); }
   } else {
@@ -476,13 +391,14 @@ void dispatch_line(std::string_view line, shell_stream stream, shell_run_cfg con
   if (cfg.on_output_line) { cfg.on_output_line(line); }
 }
 
-void emit_complete_lines(pipe_state &pipe, shell_run_cfg const &cfg) {
+// `scanned`: how much of `pending` is known to hold no undispatched newline.
+void emit_complete_lines(pipe_state &pipe, size_t scanned, shell_run_cfg const &cfg) {
   size_t newline{ 0 };
-  while ((newline = pipe.pending.find('\n', pipe.offset)) != std::string::npos) {
+  while ((newline = pipe.pending.find('\n', scanned)) != std::string::npos) {
     dispatch_line({ pipe.pending.data() + pipe.offset, newline - pipe.offset },
                   pipe.stream,
                   cfg);
-    pipe.offset = newline + 1;
+    pipe.offset = scanned = newline + 1;
   }
 
   if (pipe.offset > kPipeBufferSize) {  // compact once the consumed prefix grows large
@@ -502,19 +418,18 @@ void close_pipe(pipe_state &pipe, shell_run_cfg const &cfg) {
   pipe.closed = true;
 }
 
-// Dispatches everything currently buffered, never blocking. Returns false at pipe EOF.
+// Dispatches what the pipe holds on entry, never blocking; false at pipe EOF. Not "until
+// empty": a chatty writer would hold up the exit check and the other pipe for good.
 bool read_available(pipe_state &pipe, shell_run_cfg const &cfg, bool &read_any) {
+  DWORD available{ 0 };
+  if (!::PeekNamedPipe(pipe.handle, nullptr, 0, nullptr, &available, nullptr)) {
+    DWORD const err{ ::GetLastError() };
+    if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) { return false; }
+    throw_system_error(err, std::system_category(), { "PeekNamedPipe failed" });
+  }
+
   std::array<char, kPipeBufferSize> buffer{};
-
-  while (true) {
-    DWORD available{ 0 };
-    if (!::PeekNamedPipe(pipe.handle, nullptr, 0, nullptr, &available, nullptr)) {
-      DWORD const err{ ::GetLastError() };
-      if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) { return false; }
-      throw_system_error(err, std::system_category(), { "PeekNamedPipe failed" });
-    }
-    if (available == 0) { return true; }
-
+  while (available > 0) {
     DWORD read_bytes{ 0 };
     DWORD const want{ static_cast<DWORD>(  // bounded, so ReadFile never blocks
         std::min<size_t>(available, buffer.size())) };
@@ -526,9 +441,12 @@ bool read_available(pipe_state &pipe, shell_run_cfg const &cfg, bool &read_any) 
     if (read_bytes == 0) { return false; }
 
     read_any = true;
+    available -= read_bytes;
+    size_t const scanned{ pipe.pending.size() };
     pipe.pending.append(buffer.data(), read_bytes);
-    emit_complete_lines(pipe, cfg);
+    emit_complete_lines(pipe, scanned, cfg);
   }
+  return true;
 }
 
 // The child is gone; flush what is already buffered instead of waiting for EOF, which a
@@ -579,6 +497,55 @@ void stream_pipes(std::array<pipe_state, 2> &pipes,
     drain_after_exit(pipes, cfg);
     return;
   }
+}
+
+HANDLE inheritable_copy(HANDLE source) {
+  HANDLE copy{ nullptr };
+  if (!::DuplicateHandle(::GetCurrentProcess(),
+                         source,
+                         ::GetCurrentProcess(),
+                         &copy,
+                         0,
+                         TRUE,
+                         DUPLICATE_SAME_ACCESS)) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "DuplicateHandle failed" });
+  }
+  return copy;
+}
+
+// Only the write end is inheritable.
+void make_output_pipe(handle_closer &read_end, handle_closer &write_end) {
+  HANDLE read{ nullptr };
+  HANDLE write{ nullptr };
+  if (!::CreatePipe(&read, &write, nullptr, 0)) {
+    throw_system_error(::GetLastError(), std::system_category(), { "CreatePipe failed" });
+  }
+  read_end.reset(read);
+  handle_closer const original{ write };
+  write_end.reset(inheritable_copy(write));
+}
+
+HANDLE open_child_stdin(bool interactive) {
+  if (HANDLE const own{ interactive ? ::GetStdHandle(STD_INPUT_HANDLE) : nullptr };
+      own && own != INVALID_HANDLE_VALUE) {
+    return inheritable_copy(own);
+  }
+  HANDLE const null_in{ ::CreateFileW(L"NUL",
+                                      GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr,
+                                      OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL,
+                                      nullptr) };
+  if (null_in == INVALID_HANDLE_VALUE) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "CreateFileW NUL failed" });
+  }
+  handle_closer const opened{ null_in };
+  return inheritable_copy(null_in);
 }
 
 shell_result child_result(HANDLE process) {
@@ -642,14 +609,16 @@ constexpr std::array<std::string_view, 6> kPowershellFlags{
 };
 
 std::wstring build_command_line_builtin(shell_choice shell,
-                                        std::filesystem::path const &script_path) {
+                                        std::filesystem::path const &script_path,
+                                        bool interactive) {
   // By full path: a bare name would search the cwd, which may be a project's bin dir.
   std::wstring const quoted{ L"\"" + script_path.wstring() + L"\"" };
   if (shell != shell_choice::powershell) {
-    return L"\"" + system_dir() + L"\\cmd.exe\" /D /V:ON /S /C \"" + quoted + L"\"";
+    return L"\"" + system_dir() + L"\\cmd.exe\" /D /V:OFF /S /C \"" + quoted + L"\"";
   }
   std::wstring line{ L"\"" + powershell_exe() + L"\"" };
   for (std::string_view const flag : kPowershellFlags) {
+    if (interactive && flag == "-NonInteractive") { continue; }  // it fails Read-Host
     line.push_back(L' ');
     line.append(flag.begin(), flag.end());
   }
@@ -894,59 +863,19 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   // non-const.
   std::vector<wchar_t> env_block{ build_environment_block(cfg.env) };
 
-  SECURITY_ATTRIBUTES sa{};
-  sa.nLength = sizeof(sa);
-  sa.lpSecurityDescriptor = nullptr;
-  sa.bInheritHandle = TRUE;
+  bool const interactive{ cfg.terminal == shell_terminal::INTERACTIVE };
+  bool const piped{ !interactive || cfg.on_output_line || cfg.on_stdout_line ||
+                    cfg.on_stderr_line };
 
-  HANDLE stdout_read{ nullptr };
-  HANDLE stdout_write{ nullptr };
-  if (!::CreatePipe(&stdout_read, &stdout_write, &sa, 0)) {
-    throw_system_error(::GetLastError(), std::system_category(), { "CreatePipe failed" });
+  handle_closer stdout_read_end, stdout_write_end, stderr_read_end, stderr_write_end;
+  if (piped) {
+    make_output_pipe(stdout_read_end, stdout_write_end);
+    make_output_pipe(stderr_read_end, stderr_write_end);
+  } else {  // both to stderr: envy's stdout is its own
+    stdout_write_end.reset(inheritable_copy(::GetStdHandle(STD_ERROR_HANDLE)));
+    stderr_write_end.reset(inheritable_copy(::GetStdHandle(STD_ERROR_HANDLE)));
   }
-
-  handle_closer stdout_read_end{ stdout_read };
-  handle_closer stdout_write_end{ stdout_write };
-  if (!::SetHandleInformation(stdout_read_end.get(), HANDLE_FLAG_INHERIT, 0)) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "SetHandleInformation failed" });
-  }
-
-  HANDLE stderr_read{ nullptr };
-  HANDLE stderr_write{ nullptr };
-  if (!::CreatePipe(&stderr_read, &stderr_write, &sa, 0)) {
-    throw_system_error(::GetLastError(), std::system_category(), { "CreatePipe failed" });
-  }
-
-  handle_closer stderr_read_end{ stderr_read };
-  handle_closer stderr_write_end{ stderr_write };
-  if (!::SetHandleInformation(stderr_read_end.get(), HANDLE_FLAG_INHERIT, 0)) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "SetHandleInformation failed" });
-  }
-
-  HANDLE const null_in{ ::CreateFileW(L"NUL",
-                                      GENERIC_READ,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                      nullptr,
-                                      OPEN_EXISTING,
-                                      FILE_ATTRIBUTE_NORMAL,
-                                      nullptr) };
-  if (null_in == INVALID_HANDLE_VALUE) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "CreateFileW NUL failed" });
-  }
-  handle_closer stdin_handle{ null_in };
-  if (!::SetHandleInformation(stdin_handle.get(),
-                              HANDLE_FLAG_INHERIT,
-                              HANDLE_FLAG_INHERIT)) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "SetHandleInformation failed" });
-  }
+  handle_closer stdin_handle{ open_child_stdin(interactive) };
 
   // The child inherits only its three stdio handles, matching envy's POSIX path, which
   // closes every descriptor above stderr. bInheritHandles alone passes every inheritable
@@ -982,8 +911,8 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
 
   std::wstring const command_line{ envy::visit(
       match{
-          [&script_path](shell_choice const &shell_cfg) -> std::wstring {
-            return build_command_line_builtin(shell_cfg, script_path);
+          [&](shell_choice const &shell_cfg) -> std::wstring {
+            return build_command_line_builtin(shell_cfg, script_path, interactive);
           },
           [&script_path](custom_shell_file const &shell_cfg) -> std::wstring {
             return build_command_line_custom(shell_cfg, script_path);
@@ -1009,25 +938,44 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
       nullptr,
       nullptr,
       TRUE,
-      CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
+          (interactive ? 0 : CREATE_NO_WINDOW),  // which would hide envy's console
       env_block.empty() ? nullptr : env_block.data(),
       cwd_ptr,
       &six.StartupInfo,
       &pi) };
   if (!created) {
-    throw_system_error(::GetLastError(),
+    DWORD const err{ ::GetLastError() };  // before the message's own calls change it
+    throw_system_error(err,
                        std::system_category(),
-                       { "CreateProcessW failed" });
-  }
-
-  // Add process to job object to ensure child dies when envy terminates
-  if (g_job_object && !::AssignProcessToJobObject(g_job_object, pi.hProcess)) {
-    // Log warning but continue - non-fatal, worst case is orphaned child on Ctrl+C
-    // (This should never fail in practice unless job was closed or process already exited)
+                       { "cannot run ",
+                         wstring_to_utf8(command_line),
+                         cfg.cwd ? " in " + cfg.cwd->string() : std::string{} });
   }
 
   handle_closer process{ pi.hProcess };
   handle_closer thread{ pi.hThread };
+
+  // Whatever a detached script starts, so that its failure can take all of it down.
+  handle_closer const group{ cfg.terminal == shell_terminal::DETACHED
+                                 ? ::CreateJobObjectW(nullptr, nullptr)
+                                 : nullptr };
+
+  // Both before it runs: a process it had already started would be in neither. The first
+  // ends with envy.
+  for (HANDLE const job : { g_job_object, group.get() }) {
+    if (job && !::AssignProcessToJobObject(job, process.get())) {
+      tui::warn("what this script starts may outlive it: %s",
+                std::system_category().message(::GetLastError()).c_str());
+    }
+  }
+  if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+    DWORD const err{ ::GetLastError() };
+    ::TerminateProcess(process.get(), 1);
+    throw_system_error(err,
+                       std::system_category(),
+                       { "cannot start ", wstring_to_utf8(command_line) });
+  }
 
   // Parent no longer needs these handles
   stdin_handle.reset();
@@ -1040,7 +988,7 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   };
 
   try {
-    stream_pipes(pipes, process.get(), cfg);
+    if (piped) { stream_pipes(pipes, process.get(), cfg); }
     if (::WaitForSingleObject(process.get(), INFINITE) != WAIT_OBJECT_0) {
       throw_system_error(::GetLastError(),
                          std::system_category(),
@@ -1048,11 +996,14 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
     }
   } catch (...) {  // a throwing callback leaves the pipes undrained; do not wait on that
     ::TerminateProcess(process.get(), 1);
+    if (group.get()) { ::TerminateJobObject(group.get(), 1); }
     ::WaitForSingleObject(process.get(), INFINITE);
     throw;
   }
 
-  return child_result(process.get());
+  shell_result const result{ child_result(process.get()) };
+  if (result.exit_code != 0 && group.get()) { ::TerminateJobObject(group.get(), 1); }
+  return result;
 }
 
 }  // namespace envy
