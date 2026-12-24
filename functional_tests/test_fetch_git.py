@@ -653,11 +653,12 @@ class TestGitThroughAProxy(EnvyTestCase):
         a network covers its addresses."""
         server, _ = self.refusing_proxy(status=404)
         nohost = "http://git.nohost.invalid"
+        reserved = "http://192.0.2.1"  # WinHTTP sends no proxy a request to this host itself
         for no_proxy, host, direct in (("localhost, 127.0.0.1", server, True),
                                        ("localhost 127.0.0.1", server, True),
                                        ("127.0.0.0/8", server, True),
-                                       ("127.0.0.0/33", server, False),
-                                       ("10.0.0.0/8,27.0.0.1", server, False),
+                                       ("192.0.2.0/33", reserved, False),
+                                       ("10.0.0.0/8,2.0.2.1", reserved, False),
                                        ("NoHost.invalid", nohost, True),
                                        (".nohost.invalid", nohost, True),
                                        ("*", nohost, True),
