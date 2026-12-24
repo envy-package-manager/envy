@@ -1494,7 +1494,18 @@ std::vector<std::string> engine::resolved_roots() const {
 void engine::run_to_completion() {
   core_.extend_all_to_done();  // Launch all tasks running to completion
   core_.join_all();            // Tolerates pair tasks spawned while joining
-  throw_if_failed();
+  if (!only_unused_shell_failed()) { throw_if_failed(); }
+}
+
+bool engine::only_unused_shell_failed() const {
+  auto const roots{ resolved_roots() };
+  return std::ranges::all_of(core_.collect_failures(), [&](auto const &f) {
+    std::string const subject{ f.key.substr(0, f.key.find(kSetupPairInfix)) };
+    return subject == kDefaultShellTaskKey ||
+           (!is_engine_task_key(subject) &&
+            std::ranges::find(roots, subject) == roots.end() &&
+            find_exact(pkg_key{ subject })->in_closure(pkg_closure::default_shell));
+  });
 }
 
 void engine::register_products(pkg *p) {

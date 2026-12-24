@@ -726,11 +726,12 @@ class TestFailureReports(EnvyTestCase):
             header='DEFAULT_SHELL = { DEPENDS = { "local.sh@v1" }, SHELL = function()\n'
             '  return { inline = { "sh", "-c" } }\nend }',
         )
-        run = self.run_envy("package", "local.user@v1", "--manifest", m)
-        self.assertEqual(0, run.returncode, run.stderr)
-        self.assertTrue(done.exists())
-        done.unlink()
-        test_config.rmtree(self.cache_root / "packages")
+        for ask in (("package", "local.user@v1"), ("install", "local.code", "local.user")):
+            run = self.run_envy(*ask, "--manifest", m)
+            self.assertEqual(0, run.returncode, run.stderr)
+            self.assertTrue(done.exists())
+            done.unlink()
+            test_config.rmtree(self.cache_root / "packages")
         run = self.fail_install(m)
         self.assertIn("error: failed: local.sh@v1 (BUILD)\n", run.stderr)
         self.assertIn("[local.user@v1] installed", run.stderr)

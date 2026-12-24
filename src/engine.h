@@ -236,6 +236,8 @@ class engine : unmovable {
   // dependency's message verbatim, so the raw list repeats.
   std::vector<std::string> failure_messages() const;
   void throw_if_failed();  // run_failures, less what log_failure already printed
+  // A package that waited for the shell and ran none succeeds; one that did fails too.
+  bool only_unused_shell_failed() const;
 
   // Failure hooks, on the failed task's worker. An error a task raised itself prints once,
   // unless resolve_graph is running: it throws what fails, for its caller to report.
