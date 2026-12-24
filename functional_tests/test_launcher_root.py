@@ -26,6 +26,7 @@ Notation: F=root false, T=root true, A=absent (defaults to true), -=no manifest
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,15 +94,16 @@ _LAUNCHER_DIR = Path(__file__).resolve().parent.parent / "src" / "resources"
 
 
 def _splice(text: str, anchor: str, replacement: str) -> str:
-    """Replace `anchor` in `text`, failing loudly if the shipped script no longer has it.
+    """Replace `anchor` in `text`, failing loudly unless the shipped script has it once: a
+    second copy is where the graft lands when the first is edited away.
 
     The harnesses below graft a start-directory override and a print onto the real launcher
     rather than restating its walk. A silent no-op replace would leave the 15 scenarios
     exercising a script that never reaches find_manifest, reporting green.
     """
-    if anchor not in text:
-        raise AssertionError(f"launcher no longer contains {anchor!r}; update this harness")
-    return text.replace(anchor, replacement, 1)
+    if (found := text.count(anchor)) != 1:
+        raise AssertionError(f"launcher has {anchor!r} {found} times; update this harness")
+    return text.replace(anchor, replacement)
 
 
 def _get_bash_find_manifest_script() -> str:
@@ -568,9 +570,8 @@ def _get_batch_cache_root_script() -> str:
     # otherwise make cmd print "ECHO is on." instead of a blank line.
     return _splice(
         src,
-        '\nif "!ENVY_VERSION!"=="" (\n',
-        '\necho !ENVY_CACHE!\necho.!ENVY_SHARED_CACHE!\nexit /b 0\n'
-        'if "!ENVY_VERSION!"=="" (\n',
+        "\n:cache_resolved\n",
+        "\n:cache_resolved\necho !ENVY_CACHE!\necho.!ENVY_SHARED_CACHE!\nexit /b 0\n",
     )
 
 
@@ -704,13 +705,30 @@ class _CacheRootParityMixin:
         finally:
             sentinel.unlink()
 
-    def _check_case(self, name: str, directives: str, markers: tuple[str, ...]) -> None:
+    def _check_case(
+        self,
+        name: str,
+        directives: str,
+        markers: tuple[str, ...],
+        mode_override: str | None = None,
+    ) -> None:
         slug = name.replace(" ", "-").replace(",", "")
         project = self._make_project(slug, directives, markers)
         env = self._sandbox_env(project)
+        if mode_override:
+            env["ENVY_CACHE_MODE_OVERRIDE"] = mode_override
 
         launcher, launcher_user_wide = self._launcher_roots(project, env)
         self._assert_reaches(self._binary_root(project, env), launcher, name)
+
+        if mode_override:  # agreeing isn't enough: both ignoring the variable agree too
+            recorded = [m.rpartition("-")[2] for m in markers]
+            tree = re.search(r'cache-local "([^"]+)"', directives)
+            want = {
+                "local": project / (tree[1] if tree else ".envy/cache"),
+                "shared": test_config.sandbox_user_wide_root(env),
+            }[(recorded or [mode_override])[0]]
+            self._assert_reaches(want, launcher, f"{name} (expected)")
 
         # The second root, which decides whether a local tree may borrow an envy binary
         # instead of downloading one. Nothing compared it until this line existed.
@@ -722,6 +740,55 @@ class _CacheRootParityMixin:
         for name, directives, markers in _PARITY_CASES:
             with self.subTest(case=name):
                 self._check_case(name, directives, markers)
+
+    def test_parity_across_every_tier_under_a_shared_mode_override(self) -> None:
+        for name, directives, markers in _PARITY_CASES:
+            with self.subTest(case=name):
+                self._check_case(name, directives, markers, "shared")
+
+    def test_parity_across_every_tier_under_a_local_mode_override(self) -> None:
+        for name, directives, markers in _PARITY_CASES:
+            with self.subTest(case=name):
+                self._check_case(name, directives, markers, "local")
+
+    def test_a_bad_mode_override_is_refused_by_both(self) -> None:
+        """Even where a marker outranks it; `Shared` would pass a caseless batch compare."""
+        for n, value in enumerate(("Shared", "LOCAL", "1", " shared", "a&b", "x)y")):
+            with self.subTest(value=value):
+                markers = (".envy-cache-local",) if n % 2 else ()
+                project = self._make_project(f"bad-mode-{n}", "", markers)
+                env = self._sandbox_env(project)
+                env["ENVY_CACHE_MODE_OVERRIDE"] = value
+                for reader, result in (
+                    ("launcher", self._run_launcher(project, env)),
+                    ("binary", self._run_binary(project, env, "--root")),
+                ):
+                    self.assertNotEqual(0, result.returncode, f"{reader}: {result.stdout}")
+                    self.assertIn(
+                        'ENVY_CACHE_MODE_OVERRIDE must be "local" or "shared", '
+                        f"got: '{value}'",
+                        result.stderr,
+                        reader,
+                    )
+
+    def test_an_empty_mode_override_is_unset_for_both(self) -> None:
+        project = self._make_project("empty-mode", '-- @envy cache-local "out/.envy"\n', ())
+        env = {**self._sandbox_env(project), "ENVY_CACHE_MODE_OVERRIDE": ""}
+        root, _ = self._launcher_roots(project, env)
+        self._assert_reaches(self._binary_root(project, env), root, "empty")
+        self._assert_reaches(project / "out" / ".envy", root, "empty (expected)")
+
+    def test_an_explicit_root_never_reads_the_mode_override(self) -> None:
+        project = self._make_project("root-beats-mode", '-- @envy cache-local "out/.envy"\n', ())
+        explicit = self._temp_dir / "explicit"
+        for value in ("local", "shared", "bogus"):
+            with self.subTest(value=value):
+                env = self._sandbox_env(project)
+                env.update(ENVY_CACHE_ROOT=str(explicit), ENVY_CACHE_MODE_OVERRIDE=value)
+                root, user_wide = self._launcher_roots(project, env)
+                self._assert_reaches(self._binary_root(project, env), root, value)
+                self._assert_reaches(explicit, root, f"{value} (expected)")
+                self.assertEqual("", user_wide)
 
     def test_parity_under_an_env_override(self) -> None:
         project = self._make_project("env-override", '-- @envy cache-local "out/.envy"\n', ())

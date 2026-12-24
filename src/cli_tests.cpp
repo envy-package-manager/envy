@@ -20,12 +20,12 @@
 #include "cmds/cmd_vendor.h"
 #include "cmds/cmd_version.h"
 #include "envy_release.h"
+#include "test_env_scope.h"
 
 #include "doctest.h"
 
 #include <algorithm>
 #include <concepts>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -2822,36 +2822,6 @@ void prints_help(std::vector<std::string> args, std::string_view needle) {
   CHECK(parsed.cli_output.find("Error: ") == std::string::npos);
 }
 
-void put_env(char const *name, char const *value) {
-#ifdef _WIN32
-  // Windows has no unset; an empty value erases the variable, which is exactly the
-  // distinction ENVY_IGNORE_DEPOT does not draw anyway.
-  _putenv_s(name, value ? value : "");
-#else
-  if (value) {
-    setenv(name, value, 1);
-  } else {
-    unsetenv(name);
-  }
-#endif
-}
-
-// One env var set for the length of a scope, restoring whatever was inherited.
-class env_scope {
- public:
-  env_scope(char const *name, char const *value) : name_{ name } {
-    if (char const *prev{ std::getenv(name) }) { saved_ = prev; }
-    put_env(name, value);
-  }
-  ~env_scope() { put_env(name_, saved_ ? saved_->c_str() : nullptr); }
-  env_scope(env_scope const &) = delete;
-  env_scope &operator=(env_scope const &) = delete;
-
- private:
-  char const *name_;
-  std::optional<std::string> saved_;
-};
-
 // In-repo fixtures: unit tests never create files, so validators need real ones.
 constexpr char const *kFile{ "test_data/lua/simple.lua" };
 constexpr char const *kOtherFile{ "test_data/merge_depot/valid_two_entries.txt" };
@@ -3409,24 +3379,24 @@ TEST_CASE("cli_parse: --trace takes an optional, comma-separated spec") {
 
 TEST_CASE("cli_parse: environment variables stand in for absent flags") {
   SUBCASE("ENVY_CACHE_ROOT fills --cache-root") {
-    env_scope const env{ "ENVY_CACHE_ROOT", "/env/cache" };
+    envy::test_env_scope const env{ "ENVY_CACHE_ROOT", "/env/cache" };
     CHECK(*parse_argv({ "envy", "version" }).cache_root ==
           std::filesystem::path{ "/env/cache" });
   }
 
   SUBCASE("an explicit --cache-root outranks the environment") {
-    env_scope const env{ "ENVY_CACHE_ROOT", "/env/cache" };
+    envy::test_env_scope const env{ "ENVY_CACHE_ROOT", "/env/cache" };
     CHECK(*parse_argv({ "envy", "--cache-root=/flag", "version" }).cache_root ==
           std::filesystem::path{ "/flag" });
   }
 
   SUBCASE("no ENVY_CACHE_ROOT leaves the override unset") {
-    env_scope const env{ "ENVY_CACHE_ROOT", nullptr };
+    envy::test_env_scope const env{ "ENVY_CACHE_ROOT", nullptr };
     CHECK_FALSE(parse_argv({ "envy", "version" }).cache_root.has_value());
   }
 
   SUBCASE("ENVY_IGNORE_DEPOT reaches every command that declares it") {
-    env_scope const env{ "ENVY_IGNORE_DEPOT", "1" };
+    envy::test_env_scope const env{ "ENVY_IGNORE_DEPOT", "1" };
     CHECK(accepts<envy::cmd_export::cfg>({ "envy", "export" }).ignore_depot);
     CHECK(accepts<envy::cmd_install::cfg>({ "envy", "install" }).ignore_depot);
     CHECK(accepts<envy::cmd_package::cfg>({ "envy", "package", "a" }).ignore_depot);
@@ -3435,18 +3405,18 @@ TEST_CASE("cli_parse: environment variables stand in for absent flags") {
   SUBCASE("a false-y value leaves the flag off") {
     for (char const *v : { "0", "false", "" }) {
       INFO("ENVY_IGNORE_DEPOT=", v);
-      env_scope const env{ "ENVY_IGNORE_DEPOT", v };
+      envy::test_env_scope const env{ "ENVY_IGNORE_DEPOT", v };
       CHECK_FALSE(accepts<envy::cmd_install::cfg>({ "envy", "install" }).ignore_depot);
     }
   }
 
   SUBCASE("an unparseable value is an error") {
-    env_scope const env{ "ENVY_IGNORE_DEPOT", "bogus" };
+    envy::test_env_scope const env{ "ENVY_IGNORE_DEPOT", "bogus" };
     rejects({ "envy", "install" });
   }
 
   SUBCASE("unset leaves the flag off") {
-    env_scope const env{ "ENVY_IGNORE_DEPOT", nullptr };
+    envy::test_env_scope const env{ "ENVY_IGNORE_DEPOT", nullptr };
     CHECK_FALSE(accepts<envy::cmd_install::cfg>({ "envy", "install" }).ignore_depot);
   }
 }

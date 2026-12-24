@@ -116,6 +116,7 @@ def _no_background_git() -> None:
 
 
 _require_long_paths()
+os.environ.pop("ENVY_CACHE_MODE_OVERRIDE", None)  # the developer's own, set for every project
 RUN_TEMP_ROOT = _contain_temp()
 _no_background_git()
 

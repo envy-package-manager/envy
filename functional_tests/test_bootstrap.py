@@ -2209,6 +2209,142 @@ class BootstrapIntegrationTest(EnvyTestCase):
             f"pinned bootstrap skipped attestation: {self._server.request_paths}",
         )
 
+    # --- ENVY_CACHE_MODE_OVERRIDE: the launcher has to look where envy installs itself ---
+
+    def _run_mode(self, script: Path, mode: str, args: list[str]):
+        return self._run_local(script, args, env_overrides={"ENVY_CACHE_MODE_OVERRIDE": mode})
+
+    def test_a_shared_mode_override_downloads_once_into_the_user_wide_tree(self) -> None:
+        """A launcher blind to the override looked in `out/.envy` while envy installed itself
+        user-wide: with a sums pin barring the borrow, every single run downloaded again."""
+        pin = f'-- @envy sha256sums "{self._server.sums_pin}"\n'
+        # The served binary's own version: the one it deploys as, so a second run can hit.
+        version = test_config.get_envy_version()
+        for name, extra in (("mode-shared", ""), ("mode-shared-pinned", pin)):
+            with self.subTest(project=name):
+                self._server.request_paths.clear()
+                test_config.rmtree(self._sandbox_user_wide_root())
+                project, script = self._local_cache_project(
+                    name, version=version, extra_directives=extra)
+
+                for run in ("first", "second"):
+                    result = self._run_mode(script, "shared", ["cache", "--root"])
+                    self.assertEqual(0, result.returncode, f"{run}: {result.stderr}")
+                    self.assertEqual(
+                        str(self._sandbox_user_wide_root()), result.stdout.strip(), run)
+                    self.assertNotIn("this launcher looks in", result.stderr, run)
+                    self.assertEqual(1, len(self._archive_requests()), run)
+                self.assertFalse((project / "out").exists(), "the local tree was created")
+
+    def test_a_shared_mode_override_runs_the_user_wide_envy(self) -> None:
+        """Pinned included: shared is this project's own root now, not a borrowed one."""
+        test_config.seed_cached_envy(self._sandbox_user_wide_root(), "1.2.3")
+        project, script = self._local_cache_project(
+            "mode-shared-seeded",
+            extra_directives=f'-- @envy sha256sums "{self._server.sums_pin}"\n')
+
+        result = self._run_mode(script, "shared", ["cache", "--root"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+    def test_an_unpinned_project_runs_the_newest_envy_the_mode_override_reaches(self) -> None:
+        """Blind to the override, the launcher finds `out/.envy` empty and asks the mirror."""
+        for held in ("5.9.0", "5.10.0"):
+            test_config.seed_cached_envy(self._sandbox_user_wide_root(), held)
+        (self._sandbox_user_wide_root() / "envy" / "5.9.0").joinpath(
+            "envy.exe" if sys.platform == "win32" else "envy").write_bytes(b"broken")
+        project, script = self._local_cache_project("mode-unpinned", version="")
+
+        result = self._run_mode(script, "shared", ["cache", "--root"])
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(self._sandbox_user_wide_root()), result.stdout.strip())
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+    def test_a_local_mode_override_downloads_once_into_the_project(self) -> None:
+        """A manifest with no cache directives; nothing may reach the user-wide tree."""
+        script = self._write_project_with_header(
+            f'-- @envy version "{test_config.get_envy_version()}"\n-- @envy bin "tools"\n')
+        self._stamp_bootstrap(script, "1.2.3")
+        project = script.parent.parent
+
+        for run in ("first", "second"):
+            result = self._run_mode(script, "local", ["cache", "--root"])
+            self.assertEqual(0, result.returncode, f"{run}: {result.stderr}")
+            self.assertEqual(
+                (project / ".envy" / "cache").resolve(), Path(result.stdout.strip()).resolve())
+            self.assertEqual(1, len(self._archive_requests()), run)
+        self.assertFalse(self._sandbox_user_wide_root().exists())
+
+    def test_a_recorded_mode_outranks_the_mode_override(self) -> None:
+        """`envy cache --local` through the launcher, then every later run under the override."""
+        test_config.seed_cached_envy(self._sandbox_user_wide_root(), "1.2.3")
+        project, script = self._local_cache_project("mode-marker")
+
+        result = self._run_mode(script, "shared", ["cache", "--local"])
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertTrue((project / ".envy-cache-local").is_file())
+
+        result = self._run_mode(script, "shared", ["cache", "--root"])
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(
+            (project / "out" / ".envy").resolve(), Path(result.stdout.strip()).resolve())
+        self.assertEqual([], self._archive_requests())
+
+    def test_a_bad_mode_override_is_refused_before_any_download(self) -> None:
+        project, script = self._local_cache_project("mode-bad")
+        result = self._run_mode(script, "sometimes", ["cache", "--root"])
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("ENVY_CACHE_MODE_OVERRIDE must be", result.stderr)
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+    def test_a_cache_root_flag_does_not_hide_the_mode_override(self) -> None:
+        """The launcher doesn't parse `--cache-root`: the project's mode still says where it
+        finds envy, so a bad value fails here as a bad marker pair does. ENVY_CACHE_ROOT it
+        does read, and then never looks at the mode."""
+        test_config.seed_cached_envy(self._sandbox_user_wide_root(), "1.2.3")
+        project, script = self._local_cache_project("mode-and-root")
+        explicit = self._temp_dir / "explicit"
+        for flag in (["--cache-root", str(explicit)], [f"--cache-root={explicit}"]):
+            with self.subTest(flag=flag):
+                result = self._run_mode(script, "bogus", [*flag, "cache", "--root"])
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn("ENVY_CACHE_MODE_OVERRIDE must be", result.stderr)
+
+                result = self._run_mode(script, "shared", [*flag, "cache", "--root"])
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                self.assertEqual(str(explicit), result.stdout.strip())
+        self.assertEqual([], self._server.request_paths)
+        self.assertFalse((project / "out").exists())
+
+        test_config.seed_cached_envy(explicit, "1.2.3")
+        result = self._run_bootstrap(
+            script, ["cache", "--root"], cache_dir=explicit,
+            env_overrides={"ENVY_CACHE_MODE_OVERRIDE": "bogus"})
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual(str(explicit), result.stdout.strip())
+
+    def test_a_mode_override_never_trips_the_version_guard(self) -> None:
+        """One global variable must not break every project pinned to an older envy, which
+        just follows its manifest. The guard stays for what the project itself declares."""
+        for mode in ("local", "shared"):
+            with self.subTest(mode=mode):
+                script = self._write_project_with_header(
+                    '-- @envy version "0.1.0"\n-- @envy bin "tools"\n')
+                self._stamp_bootstrap(script, "0.1.0", min_directive_version="0.2.0")
+                result = self._run_mode(script, mode, ["version"])
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+
+                script = self._write_project_with_cache_local("0.1.0")
+                self._stamp_bootstrap(script, "0.1.0", min_directive_version="0.2.0")
+                result = self._run_mode(script, mode, ["version"])
+                self.assertNotEqual(0, result.returncode, result.stdout)
+                self.assertIn("cache-local", result.stderr)
+
     def test_an_override_names_exactly_one_tree(self) -> None:
         """`ENVY_CACHE_ROOT` must not be quietly widened to two trees."""
         _, script = self._local_cache_project("override")

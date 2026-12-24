@@ -143,6 +143,15 @@ call :is_absolute
 if not errorlevel 1 set "ENVY_SHARED_CACHE=!LOCALAPPDATA!\envy"
 :shared_cache_set
 
+REM Refused here, before any network, as envy would; an outranking marker is no excuse.
+REM Compared case-sensitively, as envy compares it.
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="" goto :mode_override_ok
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="local" goto :mode_override_ok
+if "!ENVY_CACHE_MODE_OVERRIDE!"=="shared" goto :mode_override_ok
+echo ERROR: ENVY_CACHE_MODE_OVERRIDE must be "local" or "shared", got: '!ENVY_CACHE_MODE_OVERRIDE!' >&2
+exit /b 1
+:mode_override_ok
+
 REM @envy state-dir, else the manifest's own directory -- never `.envy`, which sits inside
 REM the default local tree `.envy\cache` and would let a cache wipe erase the marker.
 set "ENVY_STATE_DIR=!ENVY_MANIFEST_DIR!"
@@ -160,6 +169,7 @@ REM below, so it is remembered separately.
 if exist "!ENVY_STATE_DIR!\.envy-cache-local" set "ENVY_MODE=local"
 if not defined ENVY_MODE if exist "!ENVY_STATE_DIR!\.envy-cache-shared" set "ENVY_MODE=shared"
 if defined ENVY_MODE set "ENVY_MODE_FROM_MARKER=1"
+if not defined ENVY_MODE set "ENVY_MODE=!ENVY_CACHE_MODE_OVERRIDE!"
 if not defined ENVY_MODE if defined ENVY_CACHE_MODE set "ENVY_MODE=!ENVY_CACHE_MODE!"
 if not defined ENVY_MODE if defined ENVY_CACHE_LOCAL set "ENVY_MODE=local"
 if not defined ENVY_MODE set "ENVY_MODE=shared"

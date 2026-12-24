@@ -192,7 +192,8 @@ void reexec_if_needed(envy_meta const &meta,
   // 0.0.0 is a dev build, let through for the same reason reexec_should() lets a 0.0.0
   // self through: built from a working tree, so its support cannot be read off a version.
   // A MARKER tier counts as much: `envy cache --local` leaves no directive behind, and a
-  // pre-marker envy cannot see that choice either.
+  // pre-marker envy cannot see that choice either. MODE_OVERRIDE doesn't: one variable
+  // must not refuse every project pinned to an envy that just follows its manifest.
   if ((meta.cache_local || meta.declared_cache_mode || meta.state_dir ||
        resolved.tier == cache_root_tier::MARKER) &&
       version != "0.0.0" && envy_release_version_less(version, kEnvyMinDirectiveVersion)) {

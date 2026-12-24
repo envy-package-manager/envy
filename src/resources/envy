@@ -210,6 +210,13 @@ else
     elif [[ "${XDG_CACHE_HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$XDG_CACHE_HOME/envy"
     elif [[ "${HOME:-}" == /* ]]; then ENVY_SHARED_CACHE="$HOME/.cache/envy"; fi
 
+    # Refused here, before any network, as envy would; an outranking marker is no excuse.
+    ENVY_USER_MODE="${ENVY_CACHE_MODE_OVERRIDE:-}"
+    case "$ENVY_USER_MODE" in ''|local|shared) ;; *)
+        echo "ERROR: ENVY_CACHE_MODE_OVERRIDE must be \"local\" or \"shared\", got: '$ENVY_USER_MODE'" >&2
+        exit 1 ;;
+    esac
+
     # @envy state-dir, else the manifest's own directory -- never `.envy`, which is inside
     # the default local tree `.envy/cache` and would let a cache wipe erase the marker.
     if [[ -n "$ENVY_STATE_DIR_REL" ]]; then ENVY_STATE_DIR="$ENVY_MANIFEST_DIR/$ENVY_STATE_DIR_REL"
@@ -225,6 +232,7 @@ else
     # A marker leaves no directive, so the version guard below needs it remembered.
     if [[ -f "$ENVY_STATE_DIR/.envy-cache-local" ]]; then ENVY_MODE=local; ENVY_MODE_FROM_MARKER=1
     elif [[ -f "$ENVY_STATE_DIR/.envy-cache-shared" ]]; then ENVY_MODE=shared; ENVY_MODE_FROM_MARKER=1
+    elif [[ -n "$ENVY_USER_MODE" ]]; then ENVY_MODE="$ENVY_USER_MODE"
     elif [[ -n "$ENVY_CACHE_MODE" ]]; then ENVY_MODE="$ENVY_CACHE_MODE"
     elif [[ -n "$ENVY_CACHE_LOCAL" ]]; then ENVY_MODE=local   # naming a tree is asking for it
     else ENVY_MODE=shared; fi

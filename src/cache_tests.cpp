@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifndef ENVY_VERSION_STR
@@ -519,34 +521,80 @@ using envy::cache_root_tier;
 
 TEST_CASE("resolve_cache_mode: markers outrank the manifest") {
   // A marker is the user's own decision, so it wins over whatever the project declares.
-  CHECK(envy::resolve_cache_mode(true, false, cache_mode::SHARED, false) ==
+  CHECK(envy::resolve_cache_mode(true, false, std::nullopt, cache_mode::SHARED, false) ==
         cache_mode::LOCAL);
-  CHECK(envy::resolve_cache_mode(false, true, cache_mode::LOCAL, true) ==
+  CHECK(envy::resolve_cache_mode(false, true, std::nullopt, cache_mode::LOCAL, true) ==
         cache_mode::SHARED);
 }
 
 TEST_CASE("resolve_cache_mode: both markers is an error, never a silent pick") {
-  CHECK_THROWS_AS(envy::resolve_cache_mode(true, true, std::nullopt, false),
+  CHECK_THROWS_AS(envy::resolve_cache_mode(true, true, std::nullopt, std::nullopt, false),
                   std::runtime_error);
 }
 
 TEST_CASE("resolve_cache_mode: cache-mode directive decides when no marker exists") {
-  CHECK(envy::resolve_cache_mode(false, false, cache_mode::LOCAL, false) ==
+  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, cache_mode::LOCAL, false) ==
         cache_mode::LOCAL);
   // Declaring shared while also naming a local tree is the "here is where --local would
   // put it, but default to shared" case.
-  CHECK(envy::resolve_cache_mode(false, false, cache_mode::SHARED, true) ==
+  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, cache_mode::SHARED, true) ==
         cache_mode::SHARED);
 }
 
 TEST_CASE("resolve_cache_mode: naming a local tree implies wanting it") {
   // Otherwise a cache-local would sit in a manifest doing nothing at all.
-  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, true) == cache_mode::LOCAL);
+  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, std::nullopt, true) ==
+        cache_mode::LOCAL);
 }
 
 TEST_CASE("resolve_cache_mode: nothing declared means shared") {
   // Today's behavior for every existing manifest: the user-wide cache they already filled.
-  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, false) == cache_mode::SHARED);
+  CHECK(envy::resolve_cache_mode(false, false, std::nullopt, std::nullopt, false) ==
+        cache_mode::SHARED);
+}
+
+TEST_CASE("resolve_cache_mode: the user's override sits between marker and manifest") {
+  using opt = std::optional<cache_mode>;
+  for (opt const over : { opt{}, opt{ cache_mode::LOCAL }, opt{ cache_mode::SHARED } }) {
+    for (opt const decl : { opt{}, opt{ cache_mode::LOCAL }, opt{ cache_mode::SHARED } }) {
+      for (bool const named : { false, true }) {
+        CAPTURE(over.has_value());
+        CAPTURE((over == cache_mode::LOCAL));
+        CAPTURE(decl.has_value());
+        CAPTURE((decl == cache_mode::LOCAL));
+        CAPTURE(named);
+        auto const manifest_says{ decl.value_or(named ? cache_mode::LOCAL
+                                                      : cache_mode::SHARED) };
+        CHECK(envy::resolve_cache_mode(false, false, over, decl, named) ==
+              over.value_or(manifest_says));
+        CHECK(envy::resolve_cache_mode(true, false, over, decl, named) ==
+              cache_mode::LOCAL);
+        CHECK(envy::resolve_cache_mode(false, true, over, decl, named) ==
+              cache_mode::SHARED);
+        CHECK_THROWS_AS(envy::resolve_cache_mode(true, true, over, decl, named),
+                        std::runtime_error);
+      }
+    }
+  }
+}
+
+TEST_CASE("parse_cache_mode takes exactly the two modes") {
+  CHECK(envy::parse_cache_mode("local") == cache_mode::LOCAL);
+  CHECK(envy::parse_cache_mode("shared") == cache_mode::SHARED);
+  for (char const *bad : { "", "Local", "SHARED", " shared", "shared ", "locals", "1" }) {
+    CAPTURE(bad);
+    CHECK_FALSE(envy::parse_cache_mode(bad).has_value());
+  }
+}
+
+TEST_CASE("parse_cache_mode_override: absent is no override, a bad value names itself") {
+  CHECK_FALSE(envy::parse_cache_mode_override(std::nullopt).has_value());
+  CHECK(envy::parse_cache_mode_override("local") == cache_mode::LOCAL);
+  CHECK(envy::parse_cache_mode_override("shared") == cache_mode::SHARED);
+  CHECK_THROWS_WITH_AS(
+      envy::parse_cache_mode_override("Shared"),
+      "ENVY_CACHE_MODE_OVERRIDE must be \"local\" or \"shared\", got: 'Shared'",
+      std::runtime_error);
 }
 
 TEST_CASE("validate_project_relative_path accepts plain relative paths") {
@@ -632,6 +680,84 @@ TEST_CASE("resolve_cache_root: a '..' in an override is rejected, not collapsed"
                        std::runtime_error);
   CHECK(envy::resolve_cache_root({ .cli_override = kAbsRoot / "a" / "." / "b" }).root ==
         kAbsRoot / "a" / "b");  // '.' resolves the same either way
+}
+
+TEST_CASE("resolve_cache_root: a shared mode override beats every manifest default") {
+  auto const user_wide{ envy::platform::get_default_cache_root() };
+  REQUIRE(user_wide.has_value());
+  for (auto const declared : { std::optional<cache_mode>{},
+                               std::optional{ cache_mode::LOCAL },
+                               std::optional{ cache_mode::SHARED } }) {
+    auto const r{ envy::resolve_cache_root({ .mode_override = "shared",
+                                             .cache_local = "out/.envy",
+                                             .declared_mode = declared,
+                                             .manifest_dir = kAbsRoot / "repo" }) };
+    CHECK(r.root == user_wide->lexically_normal());
+    CHECK(r.mode == cache_mode::SHARED);
+    CHECK(r.tier == cache_root_tier::MODE_OVERRIDE);
+  }
+}
+
+TEST_CASE("resolve_cache_root: a local mode override uses the tree the manifest names") {
+  auto const at{ [](std::optional<std::string> cache_local) {
+    return envy::resolve_cache_root({ .mode_override = "local",
+                                      .cache_local = std::move(cache_local),
+                                      .declared_mode = cache_mode::SHARED,
+                                      .manifest_dir = kAbsRoot / "repo" });
+  } };
+  CHECK(at("out/.envy").root == kAbsRoot / "repo" / "out" / ".envy");
+  CHECK(at(std::nullopt).root == kAbsRoot / "repo" / ".envy" / "cache");
+  CHECK(at(std::nullopt).mode == cache_mode::LOCAL);
+  CHECK(at(std::nullopt).tier == cache_root_tier::MODE_OVERRIDE);
+}
+
+TEST_CASE("resolve_cache_root: an explicit root never reads the mode override") {
+  for (char const *mode : { "local", "shared", "bogus" }) {
+    auto const r{ envy::resolve_cache_root({ .cli_override = kAbsRoot / "explicit",
+                                             .mode_override = mode,
+                                             .manifest_dir = kAbsRoot / "repo" }) };
+    CHECK(r.root == kAbsRoot / "explicit");
+    CHECK(r.tier == cache_root_tier::CLI_OVERRIDE);
+  }
+}
+
+TEST_CASE("resolve_cache_root: a bad mode override throws") {
+  CHECK_THROWS_WITH_AS(envy::resolve_cache_root({ .mode_override = "bogus",
+                                                  .manifest_dir = kAbsRoot / "repo" }),
+                       doctest::Contains("ENVY_CACHE_MODE_OVERRIDE must be"),
+                       std::runtime_error);
+}
+
+TEST_CASE("resolve_cache_root: with no project there is no mode to override") {
+  // `init` and a bare `envy cache`: LOCAL would have no directory to anchor to.
+  for (char const *mode : { "local", "shared", "bogus" }) {
+    auto const r{ envy::resolve_cache_root({ .mode_override = mode }) };
+    CHECK(r.mode == cache_mode::SHARED);
+    CHECK(r.tier == cache_root_tier::DEFAULT);
+  }
+}
+
+TEST_CASE("resolve_cache_root: a mode override leaves the directives validated") {
+  // Sharing sidesteps the local tree, not the check that the manifest is well formed.
+  CHECK_THROWS_AS(envy::resolve_cache_root({ .mode_override = "shared",
+                                             .cache_local = "~/cache",
+                                             .manifest_dir = kAbsRoot / "repo" }),
+                  std::runtime_error);
+}
+
+TEST_CASE("cache_root_tier_name: every tier names what decided") {
+  CHECK(envy::cache_root_tier_name(cache_root_tier::CLI_OVERRIDE) ==
+        std::string_view{ "--cache-root/ENVY_CACHE_ROOT" });
+  CHECK(envy::cache_root_tier_name(cache_root_tier::MARKER) ==
+        std::string_view{ "recorded by 'envy cache'" });
+  CHECK(envy::cache_root_tier_name(cache_root_tier::MODE_OVERRIDE) ==
+        std::string_view{ "ENVY_CACHE_MODE_OVERRIDE" });
+  CHECK(envy::cache_root_tier_name(cache_root_tier::DIRECTIVE) ==
+        std::string_view{ "@envy cache-mode" });
+  CHECK(envy::cache_root_tier_name(cache_root_tier::IMPLIED_LOCAL) ==
+        std::string_view{ "@envy cache-local" });
+  CHECK(envy::cache_root_tier_name(cache_root_tier::DEFAULT) ==
+        std::string_view{ "default" });
 }
 
 TEST_CASE("resolve_cache_root: cache-local anchors to the manifest dir") {
@@ -774,6 +900,23 @@ TEST_CASE("envy_binary_candidates: shared never looks in a project-local tree") 
                                              "1.2.3",
                                              false) };
   CHECK(c.size() == 1);
+}
+
+TEST_CASE("envy_binary_candidates: a mode override borrows by mode, not by tier") {
+  auto const user{ kAbsRoot / "home" / "cache" / "envy" };
+  auto const local{ local_at(kAbsRoot / "repo" / ".envy" / "cache",
+                             cache_root_tier::MODE_OVERRIDE) };
+  CHECK(envy::envy_binary_candidates(local, user, "1.2.3", false).size() == 2);
+  CHECK(envy::envy_binary_candidates(local, user, "1.2.3", true).size() == 1);
+
+  // Shared by override: the user-wide tree is the project's own, sums pin or not.
+  auto const c{ envy::envy_binary_candidates(
+      { user, cache_mode::SHARED, cache_root_tier::MODE_OVERRIDE },
+      user,
+      "1.2.3",
+      true) };
+  REQUIRE(c.size() == 1);
+  CHECK(c[0] == envy_bin_under(user));
 }
 
 TEST_CASE("envy_binary_candidates: no user-wide root leaves one candidate") {

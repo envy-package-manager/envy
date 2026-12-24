@@ -18,6 +18,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -559,7 +560,10 @@ default_shell_value default_shell_from_lua(sol::object const &obj, char const *c
 cache_root_request envy_meta::cache_request(
     std::optional<std::filesystem::path> cli_override,
     std::filesystem::path const &manifest_dir) const {
+  char const *const mode{ std::getenv(kCacheModeOverrideEnv) };  // empty is unset
   return { .cli_override = std::move(cli_override),
+           .mode_override =
+               mode && *mode ? std::optional<std::string>{ mode } : std::nullopt,
            .cache_local = cache_local,
            .declared_mode = declared_cache_mode,
            .state_dir = state_dir,
@@ -640,11 +644,8 @@ envy_meta parse_header(std::string_view content) {
           }
           result.state_dir = value;
         } else if (key == "cache-mode") {
-          if (value == "local") {
-            result.declared_cache_mode = cache_mode::LOCAL;
-          } else if (value == "shared") {
-            result.declared_cache_mode = cache_mode::SHARED;
-          } else {
+          result.declared_cache_mode = parse_cache_mode(value);
+          if (!result.declared_cache_mode) {
             throw_runtime_error(
                 { "'@envy cache-mode' must be \"local\" or \"shared\", "
                   "got: '",

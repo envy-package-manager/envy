@@ -153,6 +153,10 @@ class _ReexecTestBase(EnvyTestCase):
         env.update(overrides)
         return env
 
+    def _mode_override_env(self, mode: str) -> dict[str, str]:
+        env = self._get_env(ENVY_TEST_SELF_VERSION="9.9.9", ENVY_CACHE_MODE_OVERRIDE=mode)
+        return test_config.sandbox_home_env(self._temp_dir / "home", env)
+
     def _run_envy(self, args: list[str | Path], **kwargs):
         return test_config.run(
             [str(self._envy), *(str(a) for a in args)],
@@ -397,6 +401,26 @@ class TestReexecDownloadCleanup(_ReexecTestBase):
         local = self._project / "local-cache" / "envy" / "1.2.3" / _BINARY_NAME
         self.assertIn(f"RAN-FROM {local}", result.stderr)
         self.assertEqual([], list(tmp.iterdir()))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
+    def test_a_mode_override_decides_where_the_download_installs(self) -> None:
+        self._setup_reexec_project("1.2.3", binary=self._self_installing_stand_in())
+        manifest = self._project / "envy.lua"
+        plain = manifest.read_text()
+        for mode, header in (("shared", '-- @envy cache-local "out/.envy"\n'), ("local", "")):
+            with self.subTest(mode=mode):
+                manifest.write_text(header + plain)
+                env = self._mode_override_env(mode)
+                tree = (test_config.sandbox_user_wide_root(env) if mode == "shared"
+                        else self._project / ".envy" / "cache")
+
+                result = self._run_envy(["install"], cwd=self._project, env=env)
+
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+                installed = tree / "envy" / "1.2.3" / _BINARY_NAME
+                self.assertIn(f"RAN-FROM {installed}", result.stderr)
+                self.assertFalse((self._project / "out").exists())
+                shutil.rmtree(self._temp_dir / "home")  # else `local` borrows its copy
 
     @unittest.skipIf(sys.platform == "win32", "POSIX stand-in script")
     def test_init_into_a_new_directory_installs_the_download(self) -> None:
@@ -952,6 +976,30 @@ class TestReexecCachePath(_ReexecTestBase):
         env.pop("ENVY_CACHE_ROOT", None)
         result = self._run_envy(["install"], cwd=self._project, env=env)
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+
+    def test_a_shared_mode_override_moves_the_fast_path(self) -> None:
+        """Pinned, so the user-wide copy counts only as the project's own resolved root."""
+        self._setup_reexec_project("1.2.3", sums="good")
+        manifest = self._project / "envy.lua"
+        manifest.write_text('-- @envy cache-local "out/.envy"\n' + manifest.read_text())
+        shutil.rmtree(self._releases_dir)  # a download would fail
+        env = self._mode_override_env("shared")
+        test_config.seed_cached_envy(test_config.sandbox_user_wide_root(env), "1.2.3")
+
+        result = self._run_envy(["install"], cwd=self._project, env=env)
+
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertFalse((self._project / "out").exists())
+
+    def test_a_mode_override_never_trips_the_version_guard(self) -> None:
+        """An envy too old for the variable follows its manifest; the user's global setting
+        must not refuse every project that pins one."""
+        self._setup_reexec_project("0.1.0")
+        for mode in ("local", "shared"):
+            with self.subTest(mode=mode):
+                result = self._run_envy(
+                    ["install"], cwd=self._project, env=self._mode_override_env(mode))
+                self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
     def test_cli_cache_root_overrides_manifest_cache(self) -> None:
         """--cache-root CLI flag should take priority over manifest cache directive."""
