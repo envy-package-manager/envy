@@ -288,11 +288,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     std::string hardlink;  // an earlier file's archived path, when this is that file too
   };
   std::vector<planned> plan;
-  struct linked_file {
-    std::filesystem::path path;
-    std::filesystem::file_time_type mtime;  // compared first: equivalent() stats twice
-  };
-  std::unordered_map<std::uint64_t, std::vector<linked_file>> linked;  // by size
+  std::unordered_map<std::string, std::string> linked;  // hard_link_key → first name
   extract_totals totals{};
   for (auto const &e : std::filesystem::recursive_directory_iterator(source_dir)) {
     if (e.is_symlink()) {
@@ -301,17 +297,13 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
       plan.push_back({ e, AE_IFDIR, 0, {} });
     } else if (e.is_regular_file()) {
       auto const size{ e.file_size() };
-      if (size > 0 && e.hard_link_count() > 1) {
-        auto &peers{ linked[size] };
-        auto const mtime{ e.last_write_time() };
-        auto const first{ std::ranges::find_if(peers, [&](linked_file const &peer) {
-          return peer.mtime == mtime && std::filesystem::equivalent(peer.path, e.path());
-        }) };
-        if (first != peers.end()) {  // extract() counts files, not names
-          plan.push_back({ e, AE_IFREG, 0, archived(first->path) });
+      if (auto key{ size > 0 ? platform::hard_link_key(e.path()) : "" }; !key.empty()) {
+        auto const [first, unseen]{ linked.try_emplace(std::move(key),
+                                                       archived(e.path())) };
+        if (!unseen) {  // extract() counts files, not names
+          plan.push_back({ e, AE_IFREG, 0, first->second });
           continue;
         }
-        peers.push_back({ e.path(), mtime });
       }
       plan.push_back({ e, AE_IFREG, size, {} });
       ++totals.files;
@@ -604,8 +596,9 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     bool const has_data{ !archive_entry_size_is_set(entry) ||
                          archive_entry_size(entry) > 0 };
     la_ssize_t bytes_read{ 0 };
-    while ((bytes_read = archive_read_data(reader.handle, buffer.data(), buffer.size())) >
-           0) {
+    while (has_data && (bytes_read = archive_read_data(reader.handle,
+                                                       buffer.data(),
+                                                       buffer.size())) > 0) {
       if (archive_write_data(writer.handle,
                              buffer.data(),
                              static_cast<size_t>(bytes_read)) < 0) {

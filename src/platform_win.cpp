@@ -233,6 +233,27 @@ std::string volume_key(std::filesystem::path const &dir) {
              : dir.string();
 }
 
+std::string hard_link_key(std::filesystem::path const &path) {
+  HANDLE const h{ ::CreateFileW(path.c_str(),
+                                FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL,
+                                nullptr) };
+  if (h == INVALID_HANDLE_VALUE) { return {}; }
+  FILE_STANDARD_INFO links{};
+  FILE_ID_INFO id{};  // 128 bits: ReFS repeats the 64-bit file index
+  bool const linked{
+    ::GetFileInformationByHandleEx(h, FileStandardInfo, &links, sizeof(links)) &&
+    links.NumberOfLinks > 1 &&
+    ::GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof(id))
+  };
+  ::CloseHandle(h);
+  return linked ? std::string{ reinterpret_cast<char const *>(&id), sizeof(id) }
+                : std::string{};
+}
+
 symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   // A dangling link needs the same right as any other and no target; a private directory
   // means no name of anyone else's is touched. The flag is the one libarchive and libgit2

@@ -8,6 +8,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -1218,24 +1219,49 @@ PACKAGES = {{
         names = [f"link{i}" for i in range(10)]
         manifest = self._write_build_spec(
             identity,
-            f'cp "{blob}" blob && cp "{blob}" twin && mkdir sub\n'
+            f'cp "{blob}" blob && cp "{blob}" twin && ln "{blob}" stranger && mkdir sub\n'
             f"for n in {' '.join(names)}; do ln blob sub/$n; done",
         )
         _, export = self._install_and_export("built.lua", identity, manifest)
         self.assertEqual(export.returncode, 0, export.stderr)
         _, archive = parse_export_line(export.stdout)
-        self.assertLess(archive.stat().st_size, 9 << 20)
+        self.assertLess(archive.stat().st_size, 13 << 20)
 
         shutil.rmtree(self.cache_root / "packages")
         run = self.run_envy("import", str(archive))
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn(" 2/2 files ", run.stderr)  # stated and extracted totals agree
+        self.assertIn(" 3/3 files ", run.stderr)  # stated and extracted totals agree
         pkg = Path(run.stdout.strip())
         linked = [pkg / "blob", *(pkg / "sub" / n for n in names)]
         self.assertEqual({blob.read_bytes()}, {p.read_bytes() for p in linked})
         self.assertEqual(1, len({p.stat().st_ino for p in linked}))
-        # Equal bytes are not one file: only what was linked comes back linked.
-        self.assertNotEqual((pkg / "twin").stat().st_ino, (pkg / "blob").stat().st_ino)
+        # Equal bytes are not one file: only what was linked in pkg/ comes back linked.
+        for name in ("twin", "stranger"):
+            self.assertEqual(blob.read_bytes(), (pkg / name).read_bytes())
+            self.assertEqual(1, (pkg / name).stat().st_nlink)
+
+    @unittest.skipIf(sys.platform == "win32", "the payload is made with ln")
+    def test_files_linked_from_a_store_export_as_fast_as_any(self):
+        """Files a package manager hard-links in from its store have no peer in the
+        payload; finding that out must not compare each with every other."""
+        store = self.make_temp_dir("store")
+        for i in range(1500):  # of one size and mtime, as a store normalises them
+            (store / f"f{i}").write_bytes(b"%08d" % i)
+            os.utime(store / f"f{i}", (1, 1))
+        elapsed = {}
+        for verb in ("cp", "ln"):
+            identity = f"local.store_{verb}@v1"
+            manifest = self._write_build_spec(identity, f"{verb} {store}/* .")
+            install = self.run_envy("install", "--manifest", str(manifest))
+            self.assertEqual(install.returncode, 0, install.stderr)
+            start = time.monotonic()
+            export = self.run_envy(
+                "export", identity, "-o", str(self.output_dir), "--manifest", str(manifest)
+            )
+            elapsed[verb] = time.monotonic() - start
+            self.assertEqual(export.returncode, 0, export.stderr)
+        # Quadratic, `ln` took some 40 times as long; the floor absorbs a busy host.
+        self.assertLess(elapsed["ln"], 8 * max(elapsed["cp"], 0.25))
 
     @unittest.skipIf(sys.platform == "win32", "no file size limit to hit")
     def test_a_failed_export_keeps_the_archive_it_would_replace(self):

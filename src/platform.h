@@ -166,6 +166,10 @@ bool clone_file(std::filesystem::path const &src, std::filesystem::path const &d
 // consumer to report. Share modes exist only on Windows, so POSIX returns true.
 bool file_released(std::filesystem::path const &path);
 
+// One string for every name of a hard-linked file on this host. Empty when `path` is its
+// only name or the filesystem will not say.
+std::string hard_link_key(std::filesystem::path const &path);
+
 struct file_holder {
   std::uint32_t pid;
   std::string name;  // image file name, UTF-8

@@ -432,6 +432,13 @@ std::string volume_key(std::filesystem::path const &dir) {
              : std::to_string(static_cast<unsigned long long>(st.st_dev));
 }
 
+std::string hard_link_key(std::filesystem::path const &path) {
+  struct stat st;
+  if (::stat(path.c_str(), &st) || st.st_nlink < 2) { return {}; }
+  return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
+         std::to_string(static_cast<unsigned long long>(st.st_ino));
+}
+
 symlink_refusal symlink_probe(std::filesystem::path const &dir) {
   // No account lacks the right; a filesystem can. A private directory means no name of
   // anyone else's is touched.
