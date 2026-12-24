@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "manifest.h"
 #include "package_depot.h"
+#include "parallel.h"
 #include "phases/phase_import.h"
 #include "pkg_cfg.h"
 #include "reexec.h"
@@ -23,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace envy {
@@ -155,9 +157,10 @@ std::vector<depot_entry> parse_checksums_file(std::filesystem::path const &path)
 }
 
 // Parse a checksums file into a filename → sha256 map.
-archive_checksums parse_checksums_map(std::filesystem::path const &path) {
+std::unordered_map<std::string, std::string> parse_checksums_map(
+    std::filesystem::path const &path) {
   auto const entries{ parse_checksums_file(path) };
-  archive_checksums result;
+  std::unordered_map<std::string, std::string> result;
   for (auto const &e : entries) {
     // Extract filename from URL/path
     std::string_view sv{ e.url };
@@ -169,22 +172,34 @@ archive_checksums parse_checksums_map(std::filesystem::path const &path) {
   return result;
 }
 
-void verify_archive(std::filesystem::path const &archive,
-                    std::filesystem::path const &checksums_path,
-                    tui::section_handle section) {
-  auto const filename{ archive.filename().string() };
+// Throws unless the checksums file lists every archive's hash: a user who names one means
+// it to vouch for everything imported.
+void verify_archives(std::vector<std::filesystem::path> const &archives,
+                     std::filesystem::path const &checksums_path) {
+  constexpr unsigned kMaxVerifications{ 8 };
   auto const checksums{ parse_checksums_map(checksums_path) };
-  auto const &expected{ archive_checksum(checksums, filename) };
-  auto const hash{ tui_actions::sha256_tracked(archive, section, "import", "verifying") };
-  if (auto const actual{ util_bytes_to_hex(hash.data(), hash.size()) };
-      actual != expected) {
-    throw_runtime_error({ "import: SHA256 mismatch for ",
-                          filename,
-                          " (expected ",
-                          expected,
-                          ", got ",
-                          actual,
-                          ")" });
+  std::vector<std::string> problems(archives.size());  // so one bad archive hides no other
+  parallel_for(archives.size(), kMaxVerifications, [&](std::size_t i) {
+    auto const filename{ archives[i].filename().string() };
+    auto const listed{ checksums.find(filename) };
+    if (listed == checksums.end()) {
+      problems[i] = "--checksums lists no SHA256 for " + filename;
+      return;
+    }
+    auto const section{ tui::section_create() };
+    auto const hash{
+      tui_actions::sha256_tracked(archives[i], section, "import", "verifying")
+    };
+    tui::section_delete(section);
+    if (auto const actual{ util_bytes_to_hex(hash.data(), hash.size()) };
+        actual != listed->second) {
+      problems[i] = "SHA256 mismatch for " + filename + " (expected " + listed->second +
+                    ", got " + actual + ")";
+    }
+  });
+  std::erase(problems, std::string{});
+  if (!problems.empty()) {
+    throw_runtime_error({ "import: ", util_join(problems, "\n  ") });
   }
 }
 
@@ -247,10 +262,10 @@ void cmd_import::execute() {
     }
 
     if (ext == ".zst") {  // one archive: no manifest to load, but the project's cache
-      auto const section{ tui::section_create() };
       if (cfg_.checksums_path) {
-        verify_archive(cfg_.archive_path, *cfg_.checksums_path, section);
+        verify_archives({ cfg_.archive_path }, *cfg_.checksums_path);
       }
+      auto const section{ tui::section_create() };
       auto const resolved{ resolve_cache_root(
           cmd_cache_request(cli_cache_root_, cfg_.project_dir, cfg_.manifest_path)) };
       auto const c{ self_deploy::ensure(resolved.root, resolved.mode) };
@@ -278,17 +293,13 @@ void cmd_import::execute() {
                                       cfg_.project_dir,
                                       cmd_load::MUTATE) };
 
-  auto const checksums{ cfg_.checksums_path
-                            ? std::optional{ parse_checksums_map(*cfg_.checksums_path) }
-                            : std::nullopt };
-  auto depot{
-    package_depot_index::build_from_directory(*cfg_.dir, checksums ? &*checksums : nullptr)
-  };
+  auto depot{ package_depot_index::build_from_directory(*cfg_.dir) };
 
   if (depot.empty()) {
     tui::warn("import: no .tar.zst files found in %s", cfg_.dir->string().c_str());
     return;
   }
+  if (cfg_.checksums_path) { verify_archives(depot.archives(), *cfg_.checksums_path); }
 
   engine eng{ *c, m.get() };
   eng.set_depot_index(std::move(depot));

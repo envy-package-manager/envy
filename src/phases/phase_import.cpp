@@ -149,7 +149,7 @@ void run_import_phase(pkg *p, engine &) {
       }
 
       // SHA256 verification when present (text manifests always supply it;
-      // only build_from_directory without checksums omits it).
+      // only build_from_directory omits it).
       if (location->sha256) {
         // The URL, not the path: every depot archive lands on the same fixed temp
         // filename, so the row would read "depot-archive.tar.zst" for every package.

@@ -1479,35 +1479,33 @@ class TestImportManifest(EnvyTestCase):
         # Should succeed (falls back to source build) but depot entry is rejected
         self.assertEqual(r.returncode, 0, f"import failed: {r.stderr}")
 
-    def test_import_dir_wrong_checksums_falls_back(self):
-        """Import --dir --checksums with wrong SHA256 falls back to source."""
-        archives = self._install_and_export()
-        self.assertEqual(len(archives), 1)
-
-        import_dir = self.make_temp_dir("import_dir")
-        shutil.copy2(archives[0], import_dir / archives[0].name)
-
-        wrong_hash = "0" * 64
+    def test_import_dir_refuses_an_archive_its_checksums_do_not_match(self):
+        """A bad hash fails before anything is imported or built, and as much for an
+        archive no manifest package would have used."""
+        used = self._install_and_export()[0]
+        unused = used.with_name(used.name.replace("local.depot_a@v1", "local.unused@v1"))
+        shutil.copy2(used, unused)
+        digest = hashlib.sha256(used.read_bytes()).hexdigest()
         checksums = self.test_dir / "checksums.txt"
-        checksums.write_text(
-            f"{wrong_hash}  {archives[0].name}\n", encoding="utf-8"
-        )
+        manifest = self._make_manifest()
+        for bad in ([used], [unused], [used, unused]):
+            with self.subTest(bad=[a.name for a in bad]):
+                checksums.write_text(
+                    "".join(
+                        f"{'0' * 64 if a in bad else digest}  {a.name}\n"
+                        for a in (used, unused)
+                    ),
+                    encoding="utf-8",
+                )
+                r = self._run(
+                    "import", "--dir", str(self.output_dir), "--checksums", str(checksums),
+                    "--manifest", str(manifest),
+                )
+                self.assertEqual(1, r.returncode, r.stderr)
+                for a in bad:
+                    self.assertIn(f"SHA256 mismatch for {a.name}", r.stderr)
+                self.assertEqual([], list(self.cache_root.glob("packages/*/*/envy-complete")))
 
-        m = self._make_manifest()
-        r = self._run(
-            "import",
-            "--dir",
-            str(import_dir),
-            "--checksums",
-            str(checksums),
-            "--manifest",
-            str(m),
-        )
-        # Should succeed — falls back to source build after SHA256 mismatch
-        self.assertEqual(r.returncode, 0, f"import failed: {r.stderr}")
-
-        pkg_dir = self.cache_root / "packages" / "local.depot_a@v1"
-        self.assertTrue(pkg_dir.exists(), "Should fall back to source build")
     def test_import_one_archive_checks_its_checksum(self):
         """--checksums holds for a single archive as it does for --dir: a listed hash must
         match, and an archive the file does not list was never vouched for."""

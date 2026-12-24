@@ -243,18 +243,8 @@ package_depot_index package_depot_index::build_from_entries(
   return index;
 }
 
-std::string const &archive_checksum(archive_checksums const &checksums,
-                                    std::string const &filename) {
-  auto const it{ checksums.find(filename) };
-  if (it == checksums.end()) {
-    throw_runtime_error({ "import: --checksums lists no SHA256 for ", filename });
-  }
-  return it->second;
-}
-
 package_depot_index package_depot_index::build_from_directory(
-    std::filesystem::path const &dir,
-    archive_checksums const *checksums) {
+    std::filesystem::path const &dir) {
   namespace fs = std::filesystem;
 
   package_depot_index index;
@@ -271,12 +261,8 @@ package_depot_index package_depot_index::build_from_directory(
       continue;
     }
 
-    std::optional<std::string> sha256_hash;
-    if (checksums) { sha256_hash = archive_checksum(*checksums, p.filename().string()); }
-
-    index.entries_.try_emplace(
-        std::move(*key),
-        depot_entry{ fs::absolute(p).string(), std::move(sha256_hash) });
+    index.entries_.try_emplace(std::move(*key),
+                               depot_entry{ fs::absolute(p).string(), std::nullopt });
   }
 
   return index;
@@ -305,5 +291,12 @@ std::optional<depot_entry> package_depot_index::find(std::string_view identity,
 }
 
 bool package_depot_index::empty() const { return entries_.empty(); }
+
+std::vector<std::filesystem::path> package_depot_index::archives() const {
+  std::vector<std::filesystem::path> paths;
+  for (auto const &[_, entry] : entries_) { paths.emplace_back(entry.url); }
+  util_sort(paths);
+  return paths;
+}
 
 }  // namespace envy
