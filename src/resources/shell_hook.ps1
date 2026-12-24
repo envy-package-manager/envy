@@ -48,7 +48,9 @@ function _envy_find_manifest {
             if ((_envy_header_directive $manifest "root") -cne "false") { break }  # as envy
         }
         if (Test-Path -LiteralPath (Join-Path $d ".git") -PathType Container) { break }
-        $d = Split-Path $d -Parent
+        $parent = Split-Path $d -Parent
+        if ($parent -eq $d) { break }  # off Windows, '/' is its own parent
+        $d = $parent
     }
     return $found
 }
@@ -76,7 +78,7 @@ function _envy_predates_activate($manifestDir) {
 }
 
 function _envy_activate($manifestDir, $binDir) {
-    $launcher = Join-Path $binDir $(if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'envy.bat' } else { 'envy' })
+    $launcher = Join-Path $binDir $(if ($env:OS -eq 'Windows_NT' -or $IsWindows) { 'envy.bat' } else { 'envy' })
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -or (_envy_predates_activate $manifestDir)) { return $false }
     $out = _envy_native_utf8 $launcher activate powershell
     if ($LASTEXITCODE -ne 0 -or -not $out) { return $false }
@@ -89,7 +91,7 @@ function _envy_deactivate {
     $exe = $env:ENVY_ACTIVATE_EXE
     $out = $null
     if ($exe -and (Test-Path -LiteralPath $exe -PathType Leaf)) { $out = _envy_native_utf8 $exe deactivate powershell }
-    if ($exe -and $LASTEXITCODE -eq 0 -and $null -ne $out) {
+    if ($null -ne $out -and $LASTEXITCODE -eq 0) {
         ($out -join "`n") | Invoke-Expression
     } else {
         [Console]::Error.WriteLine("envy: cannot restore the environment ($exe is gone); restart your shell")
