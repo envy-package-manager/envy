@@ -55,6 +55,7 @@ struct default_shell_decl {
   std::vector<std::string> depends;  // package identities, resolved against PACKAGES
   bool is_function{ false };
   default_shell_cfg_t value;  // set only when !is_function
+  std::string key;            // for hashes, less `depends`; empty: the platform built-in
 };
 
 // The platform's built-in shell: envy.run's absent DEFAULT_SHELL.

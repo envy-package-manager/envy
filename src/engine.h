@@ -143,6 +143,10 @@ class engine : unmovable {
   // DEFAULT_SHELL's DEPENDS, installed once project_shell() returns.
   std::vector<pkg *> const &project_shell_deps() const { return default_shell_deps_; }
 
+  // The DEFAULT_SHELL `p`'s hash names: null when its scripts run in the platform's own.
+  // Settled by check: whatever could make `p` a bootstrap package has loaded.
+  default_shell_decl const *hashed_shell(pkg const &p) const;
+
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
 
@@ -254,9 +258,9 @@ class engine : unmovable {
 
   // Intern DEFAULT_SHELL.DEPENDS and flag the closure. resolve_graph calls it before
   // any worker exists, so a member's own string verbs see the carve-out without
-  // racing; the #default_shell task repeats it (a no-op) and is what starts them.
+  // racing; the #default_shell task repeats it (a no-op) and is what runs them.
   void intern_default_shell_deps();
-  void intern_depot_deps();  // PACKAGE_DEPOTS' DEPENDS, on the #depot worker
+  void intern_depot_deps();  // PACKAGE_DEPOTS' DEPENDS, once
 
   // Whether `p` is exempt from the manifest shell: no package at all, or one in a
   // bootstrap closure. Pure atomic reads — a wait predicate calls it.

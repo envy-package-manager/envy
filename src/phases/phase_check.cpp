@@ -23,12 +23,6 @@ namespace envy {
 
 namespace {
 
-constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
-  { "STAGE", pkg_phase::pkg_stage },
-  { "BUILD", pkg_phase::pkg_build },
-  { "INSTALL", pkg_phase::pkg_install },
-};
-
 using hash_memo = std::vector<std::pair<pkg const *, std::string>>;  // spares diamonds
 
 std::string cache_hash(pkg const &p, hash_memo &memo);  // memo: then p and all below it
@@ -133,8 +127,8 @@ void dep_hashes(pkg const &p, hash_memo &memo, std::vector<std::string> &out) {
   }
 }
 
-// BLAKE3("identity{opts}|dep_hash|..."), dependency hashes sorted: whatever any edge
-// resolved to, however deep, reaches every dependent.
+// BLAKE3("identity{opts}|dep_hash|...|shell ..."), dependency hashes sorted: whatever any
+// edge resolved to, however deep, reaches every dependent.
 std::string cache_hash(pkg const &p, hash_memo &memo) {
   if (auto const it{ std::ranges::find(memo, &p, &hash_memo::value_type::first) };
       it != memo.end()) {
@@ -149,6 +143,12 @@ std::string cache_hash(pkg const &p, hash_memo &memo) {
   std::string const key{ [&] {
     std::string k{ p.cfg->format_key() };
     for (auto const &h : hashes) { (k += '|') += h; }
+    if (auto const *const shell{ p.eng ? p.eng->hashed_shell(p) : nullptr }) {
+      (k += "|shell ") += shell->key;
+      for (pkg const *d : p.eng->project_shell_deps()) {
+        (k += '|') += cache_hash(*d, memo);
+      }
+    }
     return k;
   }() };
   auto const digest{ blake3_hash(key.data(), key.size()) };

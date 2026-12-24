@@ -194,12 +194,18 @@ reason}`.
 ## Cache key
 
 A package's hash folds in its dependencies' hashes, sorted:
-`BLAKE3("identity{opts}|dep_hash1|dep_hash2|…")`. Whatever a weak or reference-only
+`BLAKE3("identity{opts}|dep_hash1|dep_hash2|…|shell …")`. Whatever a weak or reference-only
 edge resolved to, at any depth, reaches every dependent: `c → mid → { product = "word" }`
 splits `c`'s entry when two projects pick different `word` providers. Strong edges count
 too — their spec is fixed, their references are not — and check waits for each
 dependency's check. A bundle is no input: its own dependencies stand in for it, so a
 bundle bump moves no entry.
+
+`shell …` is the `DEFAULT_SHELL` a `STAGE`, `BUILD` or `INSTALL`, or a function `FETCH`, may
+run scripts in: absent for one that has none, and for the platform's own shell. A value
+counts as written, a project file it names by its content; a function by its source lines,
+what it captured and its `DEPENDS`' hashes. Checkouts share either, unless the function names
+`envy.PROJECT_ROOT`: capture the file's path outside it instead.
 
 ## `envy product`
 

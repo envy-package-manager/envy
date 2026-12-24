@@ -165,6 +165,7 @@ struct pkg {
   std::string result_hash;
   pkg_type type;
   int schema{ 0 };
+  bool runs_scripts{ false };  // its payload may be DEFAULT_SHELL's work; as has_env
   bool has_env{ false };  // spec declares ENV; written by spec_fetch, read once satisfied
 
   // SETUP pairs declared by the spec. Sorted map gives deterministic node

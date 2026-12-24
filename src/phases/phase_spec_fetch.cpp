@@ -10,6 +10,7 @@
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
 #include "manifest.h"
+#include "phase_check.h"
 #include "pkg.h"
 #include "pkg_env.h"
 #include "product_util.h"
@@ -1530,6 +1531,11 @@ void run_spec_fetch_phase(pkg *p, engine &eng) {
   p->display = resolve_display(p, *lua);
   tui::section_set_display(p->tui_section, p->display);
   p->has_env = resolve_env(*lua, cfg.identity);
+  p->runs_scripts = (*lua)["FETCH"].get_type() == sol::type::function ||
+                    std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
+                      auto const type{ (*lua)[verb.first].get_type() };
+                      return type == sol::type::string || type == sol::type::function;
+                    });
 
   // Spec semantics, so after the entry is finalized; after load-time callbacks
   // (OPTIONS, DISPLAY, USER_MANAGED...) too, since they can assign globals as well.

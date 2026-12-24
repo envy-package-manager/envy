@@ -1100,37 +1100,47 @@ default_shell_decl manifest::get_default_shell() const {
   sol::object default_shell_obj{ (*lua_)["DEFAULT_SHELL"] };
   if (!default_shell_obj.valid()) { return {}; }
 
-  if (default_shell_obj.is<sol::protected_function>()) { return { .is_function = true }; }
+  auto const function{ [&](sol::object const &fn, std::vector<std::string> depends) {
+    return default_shell_decl{ .depends = std::move(depends),
+                               .is_function = true,
+                               .key = sol_util_fingerprint(fn, project_root) };
+  } };
+  auto const value{ [&](sol::object const &obj, char const *context) {
+    auto shell{ default_shell_from_lua(obj, context) };
+    auto const *const choice{ std::get_if<shell_choice>(&shell) };
+    bool const builtin{ choice && *choice == kShellPlatformDefault };
+    return default_shell_decl{ .value = std::move(shell),
+                               .key = builtin ? std::string{}
+                                              : sol_util_fingerprint(obj, project_root) };
+  } };
+
+  if (default_shell_obj.is<sol::protected_function>()) {
+    return function(default_shell_obj, {});
+  }
 
   // A table carrying SHELL is the {DEPENDS, SHELL} wrapper; any other table is the
   // custom-shell value form, whose 'file'/'inline' keys cannot collide with it.
   if (default_shell_obj.is<sol::table>()) {
     sol::table wrapper{ default_shell_obj.as<sol::table>() };
     sol::object shell_obj{ wrapper["SHELL"] };
-    bool const has_shell{ shell_obj.valid() &&
-                          shell_obj.get_type() != sol::type::lua_nil };
-
-    default_shell_decl decl{
-      .depends = sol_util_get_string_list(wrapper, "DEPENDS", "DEFAULT_SHELL"),
-      .is_function = shell_obj.is<sol::protected_function>()
-    };
+    auto depends{ sol_util_get_string_list(wrapper, "DEPENDS", "DEFAULT_SHELL") };
+    if (shell_obj.is<sol::protected_function>()) {
+      return function(shell_obj, std::move(depends));
+    }
 
     // Only a function is evaluated after its DEPENDS install; a value form is read
     // here, before any package exists, so it could never name one. Checked outside the
     // SHELL branch: a DEPENDS table missing SHELL used to fall through to the value
     // form below, which read the wrapper's own keys as a shell and dropped DEPENDS.
-    if (!decl.depends.empty() && !decl.is_function) {
+    if (!depends.empty()) {
       throw_runtime_error({ "DEFAULT_SHELL DEPENDS requires SHELL to be a function" });
     }
-    if (has_shell) {
-      if (!decl.is_function) {
-        decl.value = default_shell_from_lua(shell_obj, "DEFAULT_SHELL.SHELL");
-      }
-      return decl;
+    if (shell_obj.valid() && shell_obj.get_type() != sol::type::lua_nil) {
+      return value(shell_obj, "DEFAULT_SHELL.SHELL");
     }
   }
 
-  return { .value = default_shell_from_lua(default_shell_obj, "DEFAULT_SHELL") };
+  return value(default_shell_obj, "DEFAULT_SHELL");
 }
 
 default_shell_value manifest::run_default_shell_fn(void *phase_ctx) const {

@@ -2,6 +2,7 @@
 
 #include "sol/sol.hpp"
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -165,6 +166,13 @@ std::string_view sol_util_string_arg(sol::stack_object arg, std::string_view fn)
 // A download's `sha256`, unset when absent. An empty one is an error, never "unverified".
 std::optional<std::string> sol_util_get_sha256(sol::table const &table,
                                                std::string_view context);
+
+// Hex BLAKE3 of what `value` is: a table's entries, a function's source lines and what it
+// captured, a project file's path by its place under `project_root` and its content. So
+// checkouts agree, unless a function reads PROJECT_ROOT or captured a directory in it.
+// What a function reads otherwise, from globals or files, is not covered.
+std::string sol_util_fingerprint(sol::object const &value,
+                                 std::filesystem::path const &project_root);
 
 // Reject every string key `allowed` does not list: a key no parser reads does nothing at
 // all, silently. Write `allowed` sorted; the error lists it verbatim.

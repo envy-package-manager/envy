@@ -943,6 +943,7 @@ std::vector<pkg *> engine::intern_closure(std::vector<std::string> const &depend
 }
 
 void engine::intern_depot_deps() {
+  if (!depot_fn_deps_.empty()) { return; }
   for (auto const &src : manifest_->package_depots) {
     if (auto const *const fn{ std::get_if<manifest::depot_fetch_fn>(&src) }) {
       depot_fn_deps_.emplace_back(fn->lua_index,
@@ -1169,6 +1170,13 @@ resolved_shell engine::default_shell(pkg *p) {
     core_.wait_at(kDefaultShellTaskKey, 1);  // throws what it died of
   }
   return shell_resolve_default(&default_shell_);
+}
+
+default_shell_decl const *engine::hashed_shell(pkg const &p) const {
+  default_shell_decl const &d{ default_shell_decl_ };
+  return !p.runs_scripts || d.key.empty() || (d.is_function && builtin_shell_only(&p))
+             ? nullptr
+             : &d;
 }
 
 void engine::settle_default_shell(pkg *p) {
@@ -1734,7 +1742,12 @@ engine::weak_pass engine::resolve_weak_references() {
     return out;
   }() };
 
-  if (!unresolved.empty() && load_rest_of_manifest()) { return { .resolved = 1 }; }
+  // Its answer can be anywhere in there, and so can what makes a package one a
+  // DEFAULT_SHELL function doesn't reach, which its hash says.
+  if ((!unresolved.empty() || default_shell_decl_.is_function) &&
+      load_rest_of_manifest()) {
+    return { .resolved = 1 };
+  }
 
   // The other packages `wr` names. A bundle has no payload of its own: it answers only a
   // reference nothing else can.
@@ -1830,12 +1843,18 @@ void engine::resolve_graph(std::vector<pkg_cfg const *> const &roots, bool alone
 
   // After root registration (its ensure_pkg calls may name the same packages) but
   // before any worker exists, so no string verb can outrun the shell's carve-out.
-  // Interning only: the #default_shell task starts them, for the first package that needs
-  // it. Not in another platform's graph: DEFAULT_SHELL was evaluated for this host.
+  // Only their specs load here: the #default_shell task runs them, for the first package
+  // that needs it. Not in another platform's graph: DEFAULT_SHELL is this host's.
   bool const host{ target_ == platform::host() };
   if (host) { intern_default_shell_deps(); }
+  if (host && default_shell_decl_.is_function && manifest_) {
+    try {  // marked whether or not a depot is consulted: their hashes say which shell ran
+      intern_depot_deps();
+    } catch (std::exception const &) { depot_fn_deps_.clear(); }  // #depot's to report
+  }
 
   for (pkg *p : root_pkgs) { start_pkg_thread(p, pkg_phase::spec_fetch); }
+  for (pkg *p : default_shell_deps_) { start_pkg_thread(p, pkg_phase::spec_fetch); }
 
   auto const joined{ [](std::vector<std::string> messages) {
     util_sort(messages);
