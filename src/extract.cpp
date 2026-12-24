@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -36,10 +38,20 @@ constexpr char kOnlyEntry[]{ "'only' entry" };
 constexpr char kArchivesEntry[]{ "'archives' entry" };
 constexpr char kOnlyUnmatched[]{ ": 'only' entries matched no archive contents:" };
 
-// libarchive can fail without a message, as on a zip cut between two entries.
-char const *error_text(archive *a) {
+// libarchive can fail without a message, as on a zip cut between two entries, and its
+// messages leave out the system's reason: "Write failed", never that the disk is full.
+std::string error_text(archive *a) {
+#ifdef EFTYPE
+  constexpr int kBadFormat{ EFTYPE };
+#else
+  constexpr int kBadFormat{ EILSEQ };
+#endif
   char const *const text{ archive_error_string(a) };
-  return text ? text : "unknown error";
+  std::string const msg{ text ? text : "unknown error" };
+  int const err{ archive_errno(a) };
+  return err <= 0 || err == EINVAL || err == kBadFormat  // its own codes, no reason
+             ? msg
+             : msg + ": " + std::generic_category().message(err);
 }
 
 struct archive_reader : unmovable {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import bz2
+import errno
 import gzip
 import io
 import lzma
@@ -469,6 +470,25 @@ class EnvyExtractTests(unittest.TestCase):
             result = self._run_envy("extract", str(archive), str(dest))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(b"inner\n", (dest / "link").read_bytes())
+
+    @unittest.skipIf(sys.platform == "win32", "Windows words the refusal its own way")
+    def test_extract_says_why_a_file_could_not_be_written(self) -> None:
+        """libarchive's text names the file alone; the system's reason must follow."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive = Path(tmpdir) / "long.tar"
+            with tarfile.open(archive, "w") as tar:
+                tar.addfile(tarfile.TarInfo("n" * 300))
+            result = self._run_envy("extract", str(archive), str(Path(tmpdir) / "dest"))
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn(os.strerror(errno.ENAMETOOLONG), result.stderr)
+
+            # A damaged archive has no system error, only the stand-in libarchive files.
+            archive.write_bytes(archive.read_bytes()[:700])
+            result = self._run_envy("extract", str(archive), str(Path(tmpdir) / "dest"))
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertRegex(result.stderr, r"(?m)^error: .*Truncated tar archive.*$")
+            for stand_in in {errno.EINVAL, errno.EILSEQ, getattr(errno, "EFTYPE", 0)} - {0}:
+                self.assertNotIn(os.strerror(stand_in), result.stderr)
 
     def test_extract_names_a_zip_cut_between_entries(self) -> None:
         """libarchive fails here without saying why; envy must still say which archive."""
