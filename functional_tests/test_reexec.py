@@ -250,7 +250,7 @@ class TestReexecDecision(_ReexecTestBase):
 class TestReexecDownload(_ReexecTestBase):
     """Tests for the download + re-exec chain."""
 
-    envy_watchdog_timeout = 30  # each run starts binaries the OS has not vetted before
+    envy_watchdog_timeout = 30  # macOS vets each new program it starts, one at a time
 
     def test_version_mismatch_downloads_and_reexecs(self) -> None:
         """Full chain: mismatch → download → extract → re-exec → child succeeds.

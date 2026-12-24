@@ -54,7 +54,7 @@ shell_env_t pkg_env_for_phase(pkg *p,
 // What of a package runs above a call, beside its build or spec fetch ("").
 inline constexpr char kWorkCheck[]{ " CHECK" };             // any pair's
 inline constexpr char kWorkCheckAgain[]{ " CHECK again" };  // one below a CHECK
-std::string pkg_work_pair(std::string_view pair);  // a pair, holding its lock
+std::string pkg_work_pair(std::string_view pair);           // a pair, holding its lock
 
 // Whether `p`'s `work` started this process, which it may be waiting for, or not.
 bool pkg_runs_above(pkg const *p, std::string_view work);
