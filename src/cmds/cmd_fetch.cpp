@@ -101,8 +101,13 @@ void cmd_fetch::execute() {
   };
   if (results.empty()) { throw_runtime_error({ "fetch: no result returned" }); }
 
-  if (std::holds_alternative<std::string>(results[0])) {
-    throw_runtime_error({ "fetch: ", std::get<std::string>(results[0]) });
+  if (auto const *failed{ std::get_if<std::string>(&results[0]) }) {
+    std::string text{ *failed };
+    auto const name{ temp.path().string() };  // envy's own: the user named `dest`
+    if (auto const at{ text.find(name) }; !name.empty() && at != std::string::npos) {
+      text.replace(at, name.size(), dest.string());
+    }
+    throw_runtime_error({ "fetch: ", text });
   }
 
   if (git) {

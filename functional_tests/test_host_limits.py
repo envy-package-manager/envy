@@ -71,11 +71,15 @@ class TestHostLimits(EnvyTestCase):
         served = self.make_temp_dir("served")
         (served / "f").write_text("x")
         locked = self.make_temp_dir("locked")
+        (locked / "old").write_text("x")
         locked.chmod(0o555)
-        run = self.run_envy("fetch", f"{self.serve_directory(served)}/f", locked / "f")
-        self.assertEqual(1, run.returncode, run.stderr)
-        self.assertIn(str(locked / "f"), run.stderr)
-        self.assertIn("Permission denied", run.stderr)
+        url = self.serve_directory(served)
+        for name in ("f", "old"):
+            with self.subTest(name=name):
+                run = self.run_envy("fetch", f"{url}/f", locked / name)
+                self.assertEqual(1, run.returncode, run.stderr)
+                self.assertIn(str(locked / name), run.stderr)
+                self.assertIn("Permission denied", run.stderr)
 
     def test_a_script_beside_an_extraction_keeps_the_callers_umask(self):
         """libarchive asks for the umask by setting it to 0 and back, process-wide."""
