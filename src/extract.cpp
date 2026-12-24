@@ -38,20 +38,19 @@ constexpr char kOnlyEntry[]{ "'only' entry" };
 constexpr char kArchivesEntry[]{ "'archives' entry" };
 constexpr char kOnlyUnmatched[]{ ": 'only' entries matched no archive contents:" };
 
-// libarchive can fail without a message, as on a zip cut between two entries, and its
-// messages leave out the system's reason: "Write failed", never that the disk is full.
+// libarchive can fail without a message, as on a zip cut between two entries.
 std::string error_text(archive *a) {
-#ifdef EFTYPE
-  constexpr int kBadFormat{ EFTYPE };
-#else
-  constexpr int kBadFormat{ EILSEQ };
-#endif
   char const *const text{ archive_error_string(a) };
-  std::string const msg{ text ? text : "unknown error" };
+  return text ? text : "unknown error";
+}
+
+// A writer's message leaves out the system's reason: "Write failed", never that the disk
+// is full. A reader's errno is often libarchive's own stand-in for a damaged archive.
+std::string write_error_text(archive *a) {
   int const err{ archive_errno(a) };
-  return err <= 0 || err == EINVAL || err == kBadFormat  // its own codes, no reason
-             ? msg
-             : msg + ": " + std::generic_category().message(err);
+  return err <= 0 || err == EINVAL
+             ? error_text(a)
+             : error_text(a) + ": " + std::generic_category().message(err);
 }
 
 struct archive_reader : unmovable {
@@ -330,7 +329,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
   ensure_directory(output_path);
 
   if (archive_write_open_filename(a, output_path.string().c_str()) != ARCHIVE_OK) {
-    throw_runtime_error({ "Failed to open output: ", error_text(a) });
+    throw_runtime_error({ "Failed to open output: ", write_error_text(a) });
   }
 
   std::uint64_t files_archived{ 0 };
@@ -371,7 +370,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     report(rel, has_data);
 
     if (archive_write_header(a, entry) != ARCHIVE_OK) {
-      throw_runtime_error({ "Failed to write header: ", error_text(a) });
+      throw_runtime_error({ "Failed to write header: ", write_error_text(a) });
     }
     if (!has_data) { continue; }
 
@@ -384,7 +383,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
       auto const bytes_read{ in.gcount() };
       if (bytes_read == 0) { break; }
       if (archive_write_data(a, buffer.data(), static_cast<size_t>(bytes_read)) < 0) {
-        throw_runtime_error({ "Failed to write data: ", error_text(a) });
+        throw_runtime_error({ "Failed to write data: ", write_error_text(a) });
       }
       copied += static_cast<std::uint64_t>(bytes_read);
       bytes_processed += static_cast<std::uint64_t>(bytes_read);
@@ -398,7 +397,7 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
 
   // Closing flushes the last of the data, so a full disk may show only here.
   if (archive_write_close(a) != ARCHIVE_OK) {
-    throw_runtime_error({ "Failed to finish archive: ", error_text(a) });
+    throw_runtime_error({ "Failed to finish archive: ", write_error_text(a) });
   }
 
   if (auto const trailer{ extract_trailer_encode(totals) };
@@ -436,7 +435,7 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
                           " to ",
                           file,
                           ": ",
-                          error_text(writer.handle) });
+                          write_error_text(writer.handle) });
   } };
 
   if (archive_read_open_filename(reader.handle, archive_path.string().c_str(), 10240) !=
