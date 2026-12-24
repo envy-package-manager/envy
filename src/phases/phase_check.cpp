@@ -44,10 +44,16 @@ void await_other_builds(pkg *p,
   p->depot = eng.depot_index_for(p);  // null for a depot-bootstrap member
   bool const hit{ p->depot &&
                   p->depot->find(p->cfg->identity, platform, arch, hash_prefix) };
-  // p waits for its dependencies' pairs with its lock held, and one may run a script.
+  // p waits for its dependencies' pairs with its lock held, and one may run a script here.
   bool const pair_below{ std::ranges::any_of(closure, [p](auto const &member) {
-    std::lock_guard const deps_lock(member.first->deps_mutex);
-    return member.first != p && !member.first->setup_selected.empty();
+    pkg const &q{ *member.first };
+    std::lock_guard const deps_lock(q.deps_mutex);
+    return &q != p && !q.setup_selected.empty() &&
+           std::ranges::any_of(q.setup_pairs, [](auto const &pair) {
+             return util_platform_matches(pair.second.platforms,
+                                          platform::os_name(),
+                                          platform::arch_name());
+           });
   }) };
   auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };

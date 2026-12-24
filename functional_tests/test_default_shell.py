@@ -426,6 +426,32 @@ PACKAGES = {{
         )
         self.assertEqual([], run.events("default_shell_resolved"))
 
+    def test_a_pair_for_another_platform_needs_no_interpreter(self):
+        """A payload waits for the shell its dependencies' pairs may need: those that run."""
+        interp = self._spec("interp", SPEC_INTERPRETER)
+        dep = self.write_spec("dep.lua", """IDENTITY = "local.dep@v1"
+USER_MANAGED = true
+SETUP = {
+  there = { PLATFORMS = { envy.PLATFORM == "windows" and "linux" or "windows" },
+            CHECK = "exit 0", INSTALL = "exit 0" },
+}
+""")
+        top = self._spec("top", """IDENTITY = "local.top@v1"
+DEPENDENCIES = {{ {{ spec = "local.dep@v1", source = "dep.lua" }} }}
+FETCH = {{ source = "{ARCHIVE}", sha256 = "{HASH}" }}
+""")
+        manifest = self.write_manifest(f"""
+PACKAGES = {{
+  {{ spec = "local.ds_interp@v1", source = "{self.lua_path(interp)}" }},
+  {{ spec = "local.dep@v1", source = "{self.lua_path(dep)}", setup = {{ "there" }} }},
+  {{ spec = "local.top@v1", source = "{self.lua_path(top)}" }},
+}}
+{SHELL_FN}""")
+        run = self.run_envy("install", "local.top@v1", "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(self.pkg_complete("local.top@v1"))
+        self.assertFalse(self.pkg_complete("local.ds_interp@v1"), run.stderr)
+
     # -- declaration errors -------------------------------------------------
 
     def test_product_without_depends_is_refused(self):
