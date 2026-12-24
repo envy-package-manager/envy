@@ -113,7 +113,7 @@ void run_install_phase(pkg *p, engine &eng) {
   bool const exportable{ exportable_obj.valid() &&
                          exportable_obj.get_type() == sol::type::boolean &&
                          exportable_obj.as<bool>() };
-  if (!exportable && !p->fetch_cloned) { lock->mark_preserve_fetch(); }
+  if (!exportable) { lock->mark_preserve_fetch(); }
   lock->mark_install_complete();
 
   p->pkg_path = final_pkg_path;

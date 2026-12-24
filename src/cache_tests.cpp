@@ -226,26 +226,30 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "ensure_pkg creates locks directory on dem
   result.lock.reset();
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "mark_fetch_complete creates sentinel") {
+TEST_CASE_FIXTURE(temp_cache_fixture,
+                  "an import's word is kept outside fetch/ and taken once") {
   auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
   REQUIRE(result.lock != nullptr);
 
-  CHECK_FALSE(result.lock->is_fetch_complete());
-  result.lock->mark_fetch_complete();
-  CHECK(result.lock->is_fetch_complete());
-  CHECK(std::filesystem::exists(result.lock->fetch_dir() / "envy-complete"));
+  CHECK_FALSE(result.lock->use_fetch_import());
+  result.lock->mark_fetch_imported();
+  CHECK(result.lock->is_fetch_imported());
+  CHECK(std::filesystem::is_empty(result.lock->fetch_dir()));
+  CHECK(result.lock->use_fetch_import());
+  CHECK_FALSE(result.lock->is_fetch_imported());
+  CHECK_FALSE(result.lock->use_fetch_import());
   result.lock.reset();
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete") {
-  // First acquisition: populate fetch/ and mark complete
+TEST_CASE_FIXTURE(temp_cache_fixture, "an imported fetch_dir and its marker preserved") {
+  // First acquisition: populate fetch/ and mark it imported
   {
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
     auto fetch_file = result.lock->fetch_dir() / "payload.tar.gz";
     std::ofstream{ fetch_file } << "large download";
-    result.lock->mark_fetch_complete();
+    result.lock->mark_fetch_imported();
   }
 
   // Second acquisition: verify fetch/ survived
@@ -253,7 +257,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete"
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
-    CHECK(result.lock->is_fetch_complete());
+    CHECK(result.lock->is_fetch_imported());
     auto fetch_file = result.lock->fetch_dir() / "payload.tar.gz";
     CHECK(std::filesystem::exists(fetch_file));
 
@@ -263,15 +267,14 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when marked complete"
   }
 }
 
-TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when not marked complete") {
-  // First acquisition: populate fetch/ but don't mark complete (simulates crash)
+TEST_CASE_FIXTURE(temp_cache_fixture, "a failed attempt's fetch_dir preserved") {
+  // First acquisition: populate fetch/, complete nothing (simulates crash)
   {
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
     auto fetch_file = result.lock->fetch_dir() / "partial.tar.gz";
     std::ofstream{ fetch_file } << "incomplete";
-    // Note: intentionally not calling mark_fetch_complete()
   }
 
   // Second acquisition: verify fetch/ was preserved for per-file caching
@@ -279,7 +282,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture, "fetch_dir preserved when not marked compl
     auto result = cache->ensure_pkg("foo", "", "darwin", "arm64", "deadbeef");
     REQUIRE(result.lock != nullptr);
 
-    CHECK_FALSE(result.lock->is_fetch_complete());
+    CHECK_FALSE(result.lock->is_fetch_imported());
     auto fetch_file = result.lock->fetch_dir() / "partial.tar.gz";
     CHECK(std::filesystem::exists(fetch_file));
 
@@ -619,6 +622,7 @@ TEST_CASE_FIXTURE(temp_cache_fixture,
     // Populate both fetch/ and pkg/
     fetch_file = result.lock->fetch_dir() / "downloaded.tar.gz";
     std::ofstream{ fetch_file } << "big payload";
+    result.lock->mark_fetched();
     std::ofstream{ result.lock->install_dir() / "binary.so" } << "installed";
 
     result.lock->mark_preserve_fetch();

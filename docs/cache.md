@@ -35,8 +35,9 @@
 │           ├── envy-complete
 │           ├── envy-vendor-{sel} # Pristine vendor digest, one per VENDOR selector set
 │           ├── pkg/              # The payload; INSTALL writes here, readers read here
-│           ├── fetch/            # Fetched files; a retry reuses those SHA256 vouches for
-│           │   └── envy-complete # An import's, or a completed fetch-only package's
+│           ├── fetch/            # Fetched files; a finished entry keeps them only whole
+│           ├── fetched-before/   # Earlier attempts' files; a retry takes those SHA256 vouches for
+│           ├── envy-fetch-imported # fetch/ came whole from an archive; one attempt uses it
 │           └── work/             # Ephemeral workspace, wiped each attempt
 │               ├── stage/        # Build staging tree
 │               └── tmp/          # Scratch
@@ -107,13 +108,14 @@ machine that has never run envy. See "Vendoring" in `docs/architecture.md`.
 
 ### Cache-Managed Packages (Standard)
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.
-- Workspace separates `fetch/` (persists across failures) and `work/` (ephemeral, wiped each attempt).
-- Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt sets the old `fetch/` aside in `work/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again or is gone. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
-- `fetch/envy-complete` means `fetch/` alone builds the package, so `FETCH` is skipped. Only a fetch-only import writes it into an incomplete entry; a failed build never leaves one. A completed non-`EXPORTABLE` entry keeps `fetch/` and gains the marker, which is what `envy export` archives—unless `FETCH` cloned a git source into `work/stage/`: then `fetch/` is dropped and export refuses.
+- Workspace separates `fetch/` and `fetched-before/` (persist across failures) and `work/` (ephemeral, wiped each attempt).
+- Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt moves the old `fetch/` into `fetched-before/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again. What does not come back waits there until the entry completes, so an attempt that is killed, or whose `FETCH` is a typo, costs no download. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
+- `envy-fetch-imported` means an archive supplied everything `FETCH` would, so `FETCH` is skipped. The attempt that uses it removes it: after a failed build the next imports or fetches again. It sits outside `fetch/`, which a verb may copy whole.
+- A finished non-`EXPORTABLE` entry keeps `fetch/` for `envy export`, as `FETCH` left it: files verbs added are dropped. If a verb moved or rewrote one, or `FETCH` left its work elsewhere—a git clone in `work/stage/`, files never committed out of `tmp_dir`—`fetch/` is dropped and export refuses.
 - On success (INSTALL returns successfully), `mark_install_complete()`:
   - Deletes `work/`, and `fetch/` unless kept for a fetch-only export
   - Touches `entry/envy-complete`, then flushes the entry directory; failing to is the package's error
-- Crash recovery: next locker deletes everything in the entry but `fetch/`—a spec or bundle entry's `fetch/` too.
+- Crash recovery: next locker deletes everything in the entry but `fetch/`, `fetched-before/` and `envy-fetch-imported`—in a spec or bundle entry, everything.
 
 ### SETUP Pair Entries (Ephemeral Cache)
 - Host-side work lives in `SETUP` pairs (`{ name = { CHECK, INSTALL, DEPENDS? } }`); user-managed specs (`USER_MANAGED = true`, resolved once during `phase_spec_fetch`) define only pairs, cache-managed packages may add opt-in pairs beside their payload
@@ -133,8 +135,8 @@ The `scoped_entry_lock` destructor never throws and handles three distinct compl
    - Delete entire `entry_dir` (all subdirectories)
    - No `envy-complete` marker created
 3. **Failure (neither flag set):** Cache-managed package failed
-   - Conditional purge: if `pkg/` and `fetch/` both empty, delete entry
-   - Otherwise preserve `fetch/` for per-file cache reuse
+   - Conditional purge: if `pkg/` is empty and nothing was ever fetched, delete entry
+   - Otherwise preserve what was fetched for per-file cache reuse
 
 ## Integrity & Verification
 
@@ -173,13 +175,13 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 2. **Concurrent package install**: waiter blocks on lock; when creator finishes, waiter rechecks `envy-complete` and returns final path without recaching.
 
-3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but `fetch/` and restarts; `FETCH` reuses the files it declares whose SHA256 still matches.
+3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but what was fetched and restarts; `FETCH` reuses the files it declares whose SHA256 still matches.
 
 4. **Partial failure recovery**: partial download leaves some files in `fetch/`; next attempt verifies cached files by SHA256, reuses cache hits, only downloads missing/corrupted files.
 
 5. **Multi-project sharing**: identical `(identity, options, platform, hash)` reuses the same package directory; no duplication.
 
-6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. A `fetch/` the import replaces loses its `envy-complete` first, so one it half-cleared is refilled; a held `envy-complete` stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead. `--checksums <file>` vouches for everything imported, one archive or a `--dir`: a hash that differs or is missing fails before anything is imported.
+6. **Depot import**: hit → lock → download beside the entry → extract into `work/import/` → rename its `pkg/` (done) or `fetch/` (build continues) over the entry's; the download and `work/import/` go either way. Any failure—download, SHA256, a corrupt or truncated archive, one holding neither `pkg/` nor `fetch/`—warns and builds from source; nothing partial reaches `pkg/` or `fetch/`. An entry already marked `envy-fetch-imported` downloads nothing. A `fetch/` the import replaces loses that marker first, so one it half-cleared is refilled; a held marker stops the import before `fetch/` is touched. `depot_check` traces `sha_mismatch` for SHA256 and `import_failed` for the rest; a failed download warns untraced. A symlink the host cannot create (Windows without Developer Mode or elevation, or a cache volume without links: FAT, exFAT, some network shares) fails the package outright—a source build makes the same link. `envy import <archive>` takes the same path and fails instead.
 
 7. **Install trusts only its own `pkg/`**: a populated `pkg/` is the payload only when this run could have written it—a BUILD (handed `install_dir`) or INSTALL. Otherwise the staged tree replaces it, or, with nothing staged, the package fails.
 

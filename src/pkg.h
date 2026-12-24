@@ -153,10 +153,6 @@ struct pkg {
   std::string canonical_identity_hash;
   std::string display;
 
-  // This run's FETCH cloned a git source into work/stage/, so fetch/ alone cannot rebuild
-  // the package and is not kept for a fetch-only export.
-  bool fetch_cloned{ false };
-
   // The spec's VENDOR list, parsed and validated during spec_fetch so a malformed glob
   // fails before any fetch or build work. Empty selects the whole install directory.
   tree_filter vendor_filter;

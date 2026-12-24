@@ -208,24 +208,31 @@ struct fetch_spec {
   std::string sha256;
 };
 
-// Where an earlier attempt's fetch/ waits. It goes with work/, so only a declared file
-// that still matches its sha256 comes back.
-std::filesystem::path prior_fetch_dir(cache::scoped_entry_lock const *lock) {
-  return lock->work_dir() / "fetched-before";
-}
-
+// Each attempt fetches into an empty fetch/. What earlier ones left waits beside it, however
+// this one ends, and only a declared file that still matches its sha256 comes back.
 void set_aside_prior_fetch(cache::scoped_entry_lock const *lock) {
-  auto const fetch_dir{ lock->fetch_dir() };
   std::error_code ec;
-  std::filesystem::rename(fetch_dir, prior_fetch_dir(lock), ec);
-  if (ec) { ec = tree_remove_insisting(fetch_dir); }  // costs a download, no more
-  if (ec) {
-    throw_runtime_error({ "fetch: cannot clear ",
-                          fetch_dir,
-                          " left by an earlier attempt: ",
-                          ec.message() });
+  std::filesystem::permissions(lock->fetch_dir(),  // a verb may have made it read-only
+                               std::filesystem::perms::owner_all,
+                               std::filesystem::perm_options::add,
+                               ec);
+  std::vector<std::filesystem::directory_entry> const left{
+    std::filesystem::directory_iterator{ lock->fetch_dir() },
+    std::filesystem::directory_iterator{}
+  };
+  for (auto const &entry : left) {
+    std::filesystem::create_directories(lock->prior_fetch_dir());
+    std::filesystem::rename(entry.path(),
+                            lock->prior_fetch_dir() / entry.path().filename(),
+                            ec);
+    if (ec) { ec = tree_remove_insisting(entry.path()); }  // costs a download, no more
+    if (ec) {
+      throw_runtime_error({ "fetch: cannot clear ",
+                            entry.path(),
+                            " left by an earlier attempt: ",
+                            ec.message() });
+    }
   }
-  std::filesystem::create_directory(fetch_dir);
 }
 
 void fetch_declared(sol::object const &fetch_obj,
@@ -526,11 +533,8 @@ void fetch_declared(sol::object const &fetch_obj,
       lock->stage_dir(),
       p->spec_file_path ? std::optional{ p->spec_file_path->parent_path() } : std::nullopt,
       identity) };
-  p->fetch_cloned = std::ranges::any_of(specs, [](fetch_spec const &spec) {
-    return std::holds_alternative<fetch_request_git>(spec.request);
-  });
   execute_downloads(specs,
-                    determine_downloads_needed(specs, prior_fetch_dir(lock), identity),
+                    determine_downloads_needed(specs, lock->prior_fetch_dir(), identity),
                     identity,
                     p->tui_section);
 }
@@ -564,7 +568,10 @@ void run_fetch_phase(pkg *p, engine &eng) {
   cache::scoped_entry_lock *lock = p->lock.get();
   if (!lock) { return; }  // cache hit — nothing to fetch
 
-  if (lock->is_fetch_complete()) { return; }  // an import's: FETCH ran elsewhere
+  if (lock->use_fetch_import()) {  // FETCH ran elsewhere
+    lock->mark_fetched();
+    return;
+  }
 
   std::string const &identity{ p->cfg->identity };
   tui_actions::await_release_tracked(lock->fetch_dir(), p->tui_section, identity);
@@ -575,7 +582,7 @@ void run_fetch_phase(pkg *p, engine &eng) {
   sol::object fetch_obj{ lua_view["FETCH"] };
 
   if (!fetch_obj.valid()) {
-    return;  // no FETCH field
+    // no FETCH field
   } else if (fetch_obj.is<sol::protected_function>()) {
     run_programmatic_fetch(fetch_obj.as<sol::protected_function>(),
                            lock,
@@ -588,6 +595,7 @@ void run_fetch_phase(pkg *p, engine &eng) {
     throw_runtime_error(
         { "Fetch field must be nil, string, table, or function in ", identity });
   }
+  lock->mark_fetched();
 }
 
 }  // namespace envy

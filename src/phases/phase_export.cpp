@@ -14,6 +14,23 @@
 #include <filesystem>
 
 namespace envy {
+namespace {
+
+// Without running FETCH: only a git source takes a `ref`.
+bool declares_git_source(sol::object const &fetch) {
+  auto const has_ref{ [](sol::object const &entry) {
+    return entry.get_type() == sol::type::table &&
+           sol::object{ entry.as<sol::table>()["ref"] }.valid();
+  } };
+  if (has_ref(fetch)) { return true; }
+  if (fetch.get_type() != sol::type::table) { return false; }
+  for (auto const &[_, entry] : fetch.as<sol::table>()) {
+    if (has_ref(entry)) { return true; }
+  }
+  return false;
+}
+
+}  // namespace
 
 void run_export_phase(pkg *p, engine &eng) {
   phase_trace_scope const phase_scope{ p->cfg->identity,
@@ -34,25 +51,33 @@ void run_export_phase(pkg *p, engine &eng) {
 
   if (!ecfg->export_targets.contains(p->key)) { return; }  // Not a target.
 
-  bool const exportable{ [&] {
+  auto const [exportable, clones]{ [&] {
     auto const lua_acc{ p->lua.lock() };
-    sol::object obj{ sol::state_view{ *lua_acc }["EXPORTABLE"] };
-    return obj.valid() && obj.get_type() == sol::type::boolean && obj.as<bool>();
+    sol::state_view const lua{ *lua_acc };
+    sol::object obj{ lua["EXPORTABLE"] };
+    return std::pair{
+      obj.valid() && obj.get_type() == sol::type::boolean && obj.as<bool>(),
+      declares_git_source(lua["FETCH"])
+    };
   }() };
 
   std::string const prefix{ exportable ? "pkg" : "fetch" };
   std::filesystem::path const entry_dir{ p->pkg_path.parent_path() };
   std::filesystem::path const source_dir{ entry_dir / prefix };
 
-  if (!exportable && !std::filesystem::exists(source_dir / "envy-complete")) {
+  if (!exportable && (clones || !std::filesystem::is_directory(source_dir))) {
     throw_runtime_error(
         { "export: ",
           p->key.identity(),
-          " fetches a git repository, and a fetch-only archive cannot carry "
-          "the clone; set EXPORTABLE = true to export the built package" });
+          clones ? " fetches a git repository, and a fetch-only archive cannot carry the "
+                   "clone"
+                 : ": its install kept no fetch/ to archive, as when a verb moves or "
+                   "changes what FETCH supplied, FETCH leaves it elsewhere, or the spec "
+                   "was EXPORTABLE then",
+          "; set EXPORTABLE = true to export the built package" });
   }
 
-  {
+  if (exportable) {
     std::error_code ec;
     std::filesystem::directory_iterator it{ source_dir, ec };
     if (ec || it == std::filesystem::directory_iterator{}) {

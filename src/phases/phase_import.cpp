@@ -33,7 +33,7 @@ bool directory_has_entries(std::filesystem::path const &dir) {
 }  // namespace
 
 depot_import depot_import_archive(std::filesystem::path const &archive,
-                                  cache::scoped_entry_lock const &lock,
+                                  cache::scoped_entry_lock &lock,
                                   tui::section_handle section,
                                   std::string const &identity,
                                   std::string const &name) {
@@ -48,13 +48,10 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   try {
     tui_actions::extract_tracked(archive, staging, {}, section, identity, name);
 
-    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. The
-    // marker goes first: a clear stops at a held file, and a fetch/ it half-emptied must
-    // not still read as complete to the next install.
+    // Renamed whole, so pkg/ or fetch/ holds all of the archive's tree or none of it. An
+    // earlier import's word goes first: a clear that a held file stops leaves half of it.
     auto const take{ [&](fs::path const &from, fs::path const &to) {
-      if (std::error_code ec; !fs::remove(to / "envy-complete", ec) && ec) {
-        throw fs::filesystem_error("import: cannot invalidate", to, ec);
-      }
+      lock.use_fetch_import();
       if (auto const ec{ tree_remove_insisting(to) }) {
         throw fs::filesystem_error("import: cannot clear", to, ec);
       }
@@ -64,8 +61,10 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
       take(staging / "pkg", lock.install_dir());
       return depot_import::PKG;
     }
-    if (directory_has_entries(staging / "fetch")) {
+    if (fs::is_directory(staging / "fetch")) {        // empty when FETCH supplies nothing
+      fs::remove(staging / "fetch" / "envy-complete");  // an older envy's; verbs see fetch/
       take(staging / "fetch", lock.fetch_dir());
+      lock.mark_fetch_imported();
       return depot_import::FETCH;
     }
     return depot_import::NOTHING;
@@ -85,6 +84,7 @@ void run_import_phase(pkg *p, engine &) {
                                        std::chrono::steady_clock::now() };
 
   if (!p->lock) { return; }  // Cache hit or user-managed (never locks) — no work
+  if (p->lock->is_fetch_imported()) { return; }  // `envy import <archive>` already did it
 
   auto const *depot{ p->depot };
   if (!depot || depot->empty()) { return; }  // No depot configured / exempt
@@ -205,7 +205,6 @@ void run_import_phase(pkg *p, engine &) {
       tui::debug("import: depot import complete at %s", p->pkg_path.string().c_str());
       return;
     case depot_import::FETCH:
-      p->lock->mark_fetch_complete();
       tui::section_set_content(p->tui_section,
                                tui::section_frame{ .label = label,
                                                    .content = tui::static_text_data{

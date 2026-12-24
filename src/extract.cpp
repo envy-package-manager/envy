@@ -203,17 +203,15 @@ struct extract_item {
   std::uint64_t size;
 };
 
-// fetch_dir's regular files bar the completion marker, by name: a later one overwrites, so
-// a disk's own order would show. Throws on an 'archives' include that names none of them.
+// fetch_dir's regular files, by name: a later one overwrites, so a disk's own order would
+// show. Throws on an 'archives' include that names none of them.
 std::vector<extract_item> collect_extract_items(std::filesystem::path const &fetch_dir,
                                                 std::vector<std::string> const &archives) {
   auto const filter{ glob_parse_filter(archives, "extract", kArchivesEntry) };
   glob_match_flags matched(filter.include.size(), 0);
   std::vector<extract_item> items;
   for (auto const &entry : std::filesystem::directory_iterator(fetch_dir)) {
-    if (!entry.is_regular_file() || entry.path().filename() == "envy-complete") {
-      continue;
-    }
+    if (!entry.is_regular_file()) { continue; }
     std::string const name{ entry.path().filename().generic_string() };
     bool const named{ glob_selectors_match(filter.include, name, matched) };
     items.push_back({ .path = entry.path(),
@@ -277,7 +275,9 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
                                      std::string const &prefix,
                                      extract_progress_cb_t const &progress) {
   auto const archived{ [&](std::filesystem::path const &p) {
-    return prefix + "/" + p.lexically_relative(source_dir).generic_string();
+    return p == source_dir
+               ? prefix
+               : prefix + "/" + p.lexically_relative(source_dir).generic_string();
   } };
 
   // One walk: its totals ride on every progress call and land in the trailer.
@@ -309,6 +309,9 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
       ++totals.files;
       totals.bytes += size;
     }
+  }
+  if (plan.empty()) {  // still say which tree it is: a FETCH may supply nothing
+    plan.push_back({ std::filesystem::directory_entry{ source_dir }, AE_IFDIR, 0, {} });
   }
 
   std::unique_ptr<archive, int (*)(archive *)> const writer{ archive_write_new(),

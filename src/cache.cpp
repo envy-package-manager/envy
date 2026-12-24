@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 
 using path = std::filesystem::path;
 
@@ -22,6 +24,9 @@ namespace envy {
 namespace {
 
 constexpr char kEnvyTypesFile[]{ "envy.lua" };  // a deployed envy's types, beside it
+constexpr char kFetchDir[]{ "fetch" };
+constexpr char kPriorFetchDir[]{ "fetched-before" };
+constexpr char kFetchImportedMarker[]{ "envy-fetch-imported" };  // no verb is handed it
 
 // Whole once the binary can run and its types sit beside it. The launchers test only that
 // the binary is a non-empty executable file.
@@ -36,6 +41,39 @@ path normalized(path p) { return p.lexically_normal().make_preferred(); }
 bool strictly_inside(path const &inner, path const &outer) {
   auto const rel{ inner.lexically_relative(outer) };
   return !rel.empty() && rel != "." && *rel.begin() != "..";
+}
+
+// Enough to tell, without reading it, that a file FETCH left was taken or rewritten.
+struct fetched_item {
+  path where;
+  std::filesystem::file_type type;
+  std::uintmax_t size{ 0 };
+  std::filesystem::file_time_type mtime{};
+
+  bool operator<(fetched_item const &o) const {
+    return std::tie(where, type, size, mtime) < std::tie(o.where, o.type, o.size, o.mtime);
+  }
+};
+
+// All of `dir`, itself included; nothing when some of it cannot be read.
+std::set<fetched_item> fetched_items(path const &dir) {
+  std::set<fetched_item> items;
+  std::error_code ec;
+  auto const add{ [&](path const &p) {
+    fetched_item item{ p, std::filesystem::symlink_status(p, ec).type() };
+    if (item.type == std::filesystem::file_type::regular) {
+      item.size = std::filesystem::file_size(p, ec);
+      if (!ec) { item.mtime = std::filesystem::last_write_time(p, ec); }
+    }
+    items.insert(std::move(item));
+  } };
+  add(dir);
+  for (std::filesystem::recursive_directory_iterator it{ dir, ec }, end; !ec && it != end;
+       it.increment(ec)) {
+    add(it->path());
+    if (ec) { break; }
+  }
+  return ec ? std::set<fetched_item>{} : items;
 }
 
 // `envy state clean` empties .envy/state, so markers and caches live beside it.
@@ -317,6 +355,7 @@ struct cache::scoped_entry_lock::impl {
   bool completed_{ false };
   bool user_managed_{ false };
   bool preserve_fetch_{ false };
+  std::set<fetched_item> fetched_;  // empty when FETCH left something outside fetch/
 
   impl(path entry_dir,
        platform::file_lock lock,
@@ -395,13 +434,17 @@ envy::cache::ensure_result ensure_entry(
   ENVY_TRACE(cache_miss, std::string(pkg_identity), .cache_key = std::string(cache_key));
   std::filesystem::create_directories(entry_dir);  // not sooner: a holder may purge it
   // What an earlier attempt left would ride into this payload, or describe it (a vendor
-  // digest): clear it or stop. A package's fetch/ stays, for FETCH to pick from.
+  // digest): clear it or stop. A package keeps what was fetched, for FETCH to pick from.
+  auto const fetched{ [](std::filesystem::path const &name) {
+    return name == envy::kFetchDir || name == envy::kPriorFetchDir ||
+           name == envy::kFetchImportedMarker;
+  } };
   std::vector<std::filesystem::directory_entry> const leftovers{
     std::filesystem::directory_iterator{ entry_dir },
     std::filesystem::directory_iterator{}
   };
   for (auto const &left : leftovers) {
-    if (keep_fetch && left.path().filename() == "fetch") { continue; }
+    if (keep_fetch && fetched(left.path().filename())) { continue; }
     if (auto const ec{ envy::tree_remove_insisting(left.path()) }) {
       trace_released();
       envy::throw_runtime_error({ "cache: cannot clear ",
@@ -446,7 +489,7 @@ cache::scoped_entry_lock::scoped_entry_lock(
                                 std::move(lock_path),
                                 std::move(pkg_identity),
                                 lock_acquired_at) } {
-  // ensure_entry cleared the entry, but for a package's fetch/; create what is missing.
+  // ensure_entry cleared the entry, but for what was fetched; create what is missing.
   std::filesystem::create_directories(fetch_dir());
   std::filesystem::create_directories(install_dir());
   std::filesystem::create_directories(work_dir());
@@ -469,31 +512,16 @@ cache::scoped_entry_lock::~scoped_entry_lock() {
     disposition = "purged_user_managed";
     drop_dir(m->entry_dir_);
   } else {
-    // Check empty install_dir AND fetch_dir (installation didn't use cache at all)
-    std::error_code ec;
-
-    bool const install_dir_empty{ [&] {  // Check install_dir
-      std::filesystem::directory_iterator it{ install_dir(), ec };
-      if (ec) {
-        ec.clear();
-        return false;  // Conservative assumption: treat as not empty if error
-      }
-      return it == std::filesystem::directory_iterator{};
-    }() };
-
-    bool const fetch_dir_empty{ [&] {  // Check fetch_dir
-      std::filesystem::directory_iterator it{ fetch_dir(), ec };
-      if (ec) {
-        ec.clear();
-        return false;  // Conservative assumption: treat as not empty if error
-      }
-      return it == std::filesystem::directory_iterator{};
-    }() };
+    std::error_code ec;  // a directory that cannot be read counts as in use
+    bool const unused{ std::filesystem::is_empty(install_dir(), ec) &&
+                       std::filesystem::is_empty(fetch_dir(), ec) &&
+                       !std::filesystem::exists(prior_fetch_dir(), ec) &&
+                       !is_fetch_imported() };
 
     drop_dir(install_dir());
     drop_dir(work_dir());
 
-    if (install_dir_empty && fetch_dir_empty) {
+    if (unused) {
       disposition = "cleaned_failure";
       drop_dir(fetch_dir());
     }
@@ -526,29 +554,63 @@ cache::path cache::scoped_entry_lock::install_dir() const { return m->entry_dir_
 
 void cache::scoped_entry_lock::mark_install_complete() {
   drop_dir(work_dir());
-  // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
-  if (!m->preserve_fetch_) { drop_dir(fetch_dir(), true); }
+  drop_dir(prior_fetch_dir());
+  // `envy export` archives a finished entry's fetch/ as what FETCH supplied, so it holds
+  // exactly that, or is not kept.
+  auto const now{ m->preserve_fetch_ ? fetched_items(fetch_dir())
+                                     : std::set<fetched_item>{} };
+  auto const &was{ m->fetched_ };
+  if (!was.empty() && std::includes(now.begin(), now.end(), was.begin(), was.end())) {
+    for (auto const &item : now) {
+      if (!was.contains(item)) { drop_dir(item.where); }
+    }
+  } else {
+    if (m->preserve_fetch_) { tui::debug("cache: fetch/ lacks what FETCH supplied"); }
+    // On Windows, Defender or Search Indexer may still be scanning fresh downloads.
+    drop_dir(fetch_dir(), true);
+  }
   platform::touch_file(m->entry_dir_ / "envy-complete");
-  m->completed_ = true;  // whatever throws below, the destructor leaves pkg/ alone
-  // Last: a fetch/ marked in an entry that never completed would stand in for FETCH.
-  if (m->preserve_fetch_) { mark_fetch_complete(); }
+  m->completed_ = true;
   platform::flush_directory(m->entry_dir_);
 }
 
 void cache::scoped_entry_lock::mark_user_managed() { m->user_managed_ = true; }
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
 
-void cache::scoped_entry_lock::mark_fetch_complete() {
-  std::filesystem::create_directories(fetch_dir());
-  platform::touch_file(fetch_dir() / "envy-complete");
+void cache::scoped_entry_lock::mark_fetch_imported() {
+  platform::touch_file(m->entry_dir_ / kFetchImportedMarker);
 }
 
-bool cache::scoped_entry_lock::is_fetch_complete() const {
-  return std::filesystem::exists(fetch_dir() / "envy-complete");
+bool cache::scoped_entry_lock::is_fetch_imported() const {
+  std::error_code ec;
+  return std::filesystem::exists(m->entry_dir_ / kFetchImportedMarker, ec);
+}
+
+bool cache::scoped_entry_lock::use_fetch_import() {
+  std::error_code ec;
+  path const marker{ m->entry_dir_ / kFetchImportedMarker };
+  bool const imported{ std::filesystem::remove(marker, ec) };
+  if (ec) { throw_runtime_error({ "cannot invalidate ", marker, ": ", ec.message() }); }
+  return imported;
+}
+
+void cache::scoped_entry_lock::mark_fetched() {
+  std::error_code ec;  // a directory that cannot be read counts as in use
+  auto items{ fetched_items(fetch_dir()) };
+  // A clone goes to stage/, and a FETCH that committed nothing may have left it in tmp/.
+  if (std::filesystem::is_empty(stage_dir(), ec) &&
+      (items.size() > 1 || std::filesystem::is_empty(tmp_dir(), ec))) {
+    m->fetched_ = std::move(items);
+  }
 }
 
 cache::path cache::scoped_entry_lock::stage_dir() const { return work_dir() / "stage"; }
-cache::path cache::scoped_entry_lock::fetch_dir() const { return m->entry_dir_ / "fetch"; }
+cache::path cache::scoped_entry_lock::fetch_dir() const {
+  return m->entry_dir_ / kFetchDir;
+}
+cache::path cache::scoped_entry_lock::prior_fetch_dir() const {
+  return m->entry_dir_ / kPriorFetchDir;
+}
 cache::path cache::scoped_entry_lock::work_dir() const { return m->entry_dir_ / "work"; }
 cache::path cache::scoped_entry_lock::tmp_dir() const { return work_dir() / "tmp"; }
 

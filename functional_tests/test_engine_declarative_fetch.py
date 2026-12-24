@@ -565,10 +565,9 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-    def test_declarative_git_no_fetch_complete_marker(self):
-        """Git fetches should NOT create fetch completion marker (not cacheable)."""
-        # This is a cache-managed package (no check verb) that verifies fetch marker behavior
-        spec_content = """-- Test git fetch completion marker
+    def test_declarative_git_keeps_no_fetch(self):
+        """The clone is in work/stage/, so a finished entry's fetch/ could rebuild nothing."""
+        spec_content = """-- Test what a git fetch leaves in a finished entry
 IDENTITY = "local.git_no_cache@v1"
 
 FETCH = {
@@ -594,14 +593,8 @@ end
 
         self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        # Verify fetch completion marker does NOT exist
-        pkg_dir = self.cache_root / "packages" / "local.git_no_cache@v1"
-        fetch_complete_files = list(pkg_dir.rglob("fetch/envy-complete"))
-        self.assertEqual(
-            len(fetch_complete_files),
-            0,
-            f"fetch/envy-complete should not exist for git repos, found: {fetch_complete_files}",
-        )
+        entry, = (self.cache_root / "packages" / "local.git_no_cache@v1").iterdir()
+        self.assertEqual(["envy-complete", "pkg"], sorted(p.name for p in entry.iterdir()))
 
 
 if __name__ == "__main__":

@@ -151,13 +151,16 @@ class cache : unmovable {
     // Throws if it cannot, and the destructor treats the entry as failed.
     void mark_install_complete();
     void mark_user_managed();
-    void mark_fetch_complete();  // an import's: fetch/ is whole, FETCH need not run
-    void mark_preserve_fetch();  // before completing: keep fetch/, marked complete
-    bool is_fetch_complete() const;
+    void mark_fetch_imported();  // fetch/ now holds everything FETCH would supply
+    bool is_fetch_imported() const;
+    bool use_fetch_import();     // is_fetch_imported, once: a failed build fetches again
+    void mark_fetched();         // FETCH is done, and fetch/ holds what it holds
+    void mark_preserve_fetch();  // before completing: keep that, if it is all still there
 
     path install_dir() const;
     path stage_dir() const;
     path fetch_dir() const;
+    path prior_fetch_dir() const;  // earlier attempts' files, until the entry completes
     path work_dir() const;
     path tmp_dir() const;
 

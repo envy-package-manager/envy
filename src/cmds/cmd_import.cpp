@@ -100,7 +100,6 @@ import_result import_one_archive(cache &c,
   }
 
   if (imported == depot_import::FETCH) {
-    result.lock->mark_fetch_complete();
     if (section) {
       tui::section_set_outcome(section,
                                tui::section_frame{ .label = label,

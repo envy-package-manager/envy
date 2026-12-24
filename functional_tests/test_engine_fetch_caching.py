@@ -14,6 +14,7 @@ import hashlib
 import io
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
@@ -248,7 +249,7 @@ class TestEngineFetchCaching(EnvyTestCase):
             shutil.rmtree(shared_cache, ignore_errors=True)
 
     def test_declarative_fetch_complete_but_unmarked(self):
-        """All files present with correct SHA256, but no completion marker."""
+        """All files present with correct SHA256, though no import vouches for them."""
         shared_cache = self.make_temp_dir("shared_cache")
 
         try:
@@ -261,16 +262,13 @@ class TestEngineFetchCaching(EnvyTestCase):
             fetch_dir = variant_dir / "fetch"
             fetch_dir.mkdir(parents=True, exist_ok=True)
 
-            # Hand-populate every fetch entry so the content is complete but
-            # unmarked. The fourth entry's source is deliberately left absent, so
-            # the only way the run below can succeed is by reusing this cached
-            # copy -- a reuse regression fails outright instead of re-downloading.
+            # Hand-populate every fetch entry so the content is complete. The fourth
+            # entry's source is deliberately left absent, so the only way the run below
+            # can succeed is by reusing this cached copy -- a reuse regression fails
+            # outright instead of re-downloading.
             for name in TEST_FILES:
                 shutil.copy(self.test_files_dir / name, fetch_dir / name)
             (fetch_dir / missing_file.name).write_text("")
-
-            completion_marker = fetch_dir / "envy-complete"
-            completion_marker.unlink(missing_ok=True)
 
             # Run 2: should verify cached files by SHA256 and reuse them
             result = self.run_engine(shared_cache, spec)
@@ -290,7 +288,6 @@ class TestEngineFetchCaching(EnvyTestCase):
                 f"Only the un-hashed file should download: {result.stderr}",
             )
 
-            # fetch/ and its marker are deleted after successful completion
             self.assertTrue(
                 (variant_dir / "envy-complete").exists(),
                 "Entry-level completion marker should exist after successful install",
@@ -475,6 +472,103 @@ class TestRetryAfterAFailedAttempt(EnvyTestCase):
         run = self.attempt(fetch)
         self.assertPayload(run, {"one.txt": "ONE", "late.txt": "LATE"})
         self.assertEqual(1, len(run.events("download_skipped", self.IDENTITY)))
+
+    def serve_big(self, names: str) -> dict[str, str]:
+        """A pinned HTTP entry for each letter of `names`; self.requests logs every GET."""
+        self.requests: list[str] = []
+        self.served = self.make_temp_dir("served")
+        url = self.serve_directory(self.served, self.requests)
+        entries = {}
+        for name in names:
+            (self.served / name).write_text(name, encoding="utf-8")
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            entries[name] = f'{{ source = "{url}/{name}", sha256 = "{digest}" }}'
+        return entries
+
+    def assertDownloads(self, expected: list[str]):
+        self.assertEqual([f"/{name}" for name in expected], sorted(self.requests))
+        self.requests.clear()
+
+    def test_verified_files_outlive_an_attempt_that_never_fetched(self):
+        """A mistake in FETCH, made while fixing something else, cost every download."""
+        mistakes = {
+            "a misspelled field": lambda f: f.replace("sha256", "sha25", 1),
+            "a function that throws": lambda f: 'function() error("offline") end',
+            "a ref on a file": lambda f: f.replace("source", 'ref = "v1", source', 1),
+        }
+        for what, spoil in mistakes.items():
+            with self.subTest(what):
+                if (self.cache_root / "packages").exists():
+                    test_config.rmtree(self.cache_root / "packages")
+                entry = self.serve_big("abc")
+                (self.served / "c").unlink()
+                fetch = f"{{ {entry['a']}, {entry['b']}, {entry['c']} }}"
+                self.assertFails(self.attempt(fetch), "404")
+                self.assertDownloads(["a", "b", "c"])
+
+                self.assertNotEqual(0, self.attempt(spoil(fetch)).returncode)
+                self.assertDownloads([])
+
+                (self.served / "c").write_text("c", encoding="utf-8")
+                self.assertPayload(self.attempt(fetch), {"a": "a", "b": "b", "c": "c"})
+                self.assertDownloads(["c"])
+
+    def test_verified_files_outlive_a_killed_attempt(self):
+        """Killed before it had judged them, a retry left them where the next one cleans."""
+        fetch = self.serve_big("ab")
+        both = f"{{ {fetch['a']}, {fetch['b']} }}"
+        self.assertFails(self.attempt(both, self.BROKEN_BUILD), "hiccup")
+        self.assertDownloads(["a", "b"])
+
+        parked = self.work / "parked"
+        spec = self.write_spec(
+            "retry.lua",
+            f'IDENTITY = "{self.IDENTITY}"\nFETCH = function()\n'
+            f'  envy.write("{self.lua_path(parked)}", "")\n  while true do end\nend\n',
+        )
+        manifest = test_config.write_spec_manifest(self.work, [(self.IDENTITY, spec)])
+        retry = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root)]
+            + ["install", "--manifest", str(manifest)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(retry.wait)
+        self.addCleanup(retry.kill)
+        self.await_condition(parked.exists, "the retry's FETCH", retry)
+        retry.kill()
+        retry.wait()
+
+        self.assertPayload(self.attempt(both), {"a": "a", "b": "b"})
+        self.assertDownloads([])
+
+    def test_an_entry_dropped_for_one_attempt_is_not_downloaded_again(self):
+        entry = self.serve_big("ab")
+        both, one = f"{{ {entry['a']}, {entry['b']} }}", f"{{ {entry['a']} }}"
+        for fetch in (both, one):
+            self.assertFails(self.attempt(fetch, self.BROKEN_BUILD), "hiccup")
+        self.assertDownloads(["a", "b"])
+        self.assertPayload(self.attempt(both), {"a": "a", "b": "b"})
+        self.assertDownloads([])
+        entry_dir = self.pkg_entries(self.IDENTITY)[0]
+        self.assertEqual(
+            ["envy-complete", "fetch", "pkg"], sorted(p.name for p in entry_dir.iterdir())
+        )
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs modes that bind")
+    def test_a_fetch_a_failed_phase_made_read_only_is_usable(self):
+        entry = self.serve_big("a")["a"]
+        lock = 'BUILD = function(_, _, f) envy.run("chmod 555 " .. f) error("hiccup") end\n'
+        self.assertFails(self.attempt(entry, lock), "hiccup")
+        self.assertPayload(self.attempt(entry), {"a": "a"})
+        self.assertDownloads(["a"])
+
+    def test_a_marker_an_older_envy_left_does_not_stand_in_for_fetch(self):
+        """It wrote fetch/envy-complete after every FETCH, into this same shared cache."""
+        one, two = self.source("one.txt", "ONE"), self.source("two.txt", "TWO")
+        self.assertFails(self.attempt(one, self.BROKEN_BUILD), "hiccup")
+        (self.pkg_entries(self.IDENTITY)[0] / "fetch" / "envy-complete").touch()
+        self.assertPayload(self.attempt(two), {"two.txt": "TWO"})
 
 
 if __name__ == "__main__":

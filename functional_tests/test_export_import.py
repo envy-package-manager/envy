@@ -1396,6 +1396,158 @@ class TestFetchOnlyExport(EnvyTestCase):
         self.assertIn("EXPORTABLE", run.stderr)
         self.assertEqual([], list(self.out.iterdir()))
 
+    def exported(self, manifest: Path) -> Path:
+        """The archive `manifest` exports; the cache then forgets the package."""
+        run = self.export(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        _, archive = parse_export_line(run.stdout.strip())
+        test_config.rmtree(self.cache_root / "packages")
+        return archive
+
+    def payload(self) -> dict[str, bytes]:
+        entry, = self.pkg_entries(self.IDENTITY)
+        return snapshot_tree(entry / "pkg")
+
+    def pinned(self, name: str, content: str) -> str:
+        path = self.write_spec(f"src/{name}", content)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return f'{{ source = "{self.lua_path(path)}", sha256 = "{digest}", dest = "f" }}'
+
+    def assertRefused(self, manifest: Path):
+        run = self.export(manifest)
+        self.assertNotEqual(0, run.returncode, run.stdout)
+        self.assertIn(self.IDENTITY, run.stderr)
+        self.assertIn("EXPORTABLE", run.stderr)
+        self.assertNotIn("git", run.stderr)
+        self.assertEqual([], list(self.out.iterdir()))
+
+    def test_a_package_that_used_up_its_fetch_is_refused(self):
+        """Its importers would run the same verbs on what the first install left."""
+        fetch = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        used_up = {
+            "STAGE moved it": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.move(fetch_dir .. "f", stage_dir .. "f") end\n',
+            "STAGE rewrote it": "STAGE = function(fetch_dir, stage_dir)\n"
+            '  envy.write(fetch_dir .. "f", "patched")\n'
+            '  envy.copy(fetch_dir .. "f", stage_dir .. "f") end\n',
+            "INSTALL moved all of it": "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.move(fetch_dir, install_dir .. "src") end\n',
+            "INSTALL deleted it": "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir .. "f", install_dir .. "f")\n'
+            "  envy.remove(fetch_dir) end\n",
+        }
+        for what, verb in used_up.items():
+            with self.subTest(what):
+                self.assertRefused(self.install_spec(fetch + verb))
+                test_config.rmtree(self.cache_root / "packages")
+
+    def test_a_fetch_left_in_tmp_dir_is_refused(self):
+        """Only commit_fetch puts a file in fetch/; an archive of nothing builds nothing."""
+        manifest = self.install_spec(
+            'FETCH = function(tmp_dir) envy.write(tmp_dir .. "f", "F") end\n'
+            "INSTALL = function(install_dir, _, _, tmp_dir)\n"
+            '  envy.copy(tmp_dir .. "f", install_dir .. "f")\nend\n'
+        )
+        self.assertRefused(manifest)
+
+    def test_a_package_installed_as_exportable_kept_no_fetch(self):
+        """The spec's text is not in the key, so dropping EXPORTABLE finds the same entry."""
+        body = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        self.install_spec(body + "EXPORTABLE = true\n")
+        self.assertRefused(self.install_spec(body))
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs modes that bind")
+    def test_a_read_only_fetch_still_installs_and_exports(self):
+        """Marking it failed after the entry was complete: an error, then a cache hit."""
+        manifest = self.install_spec(
+            f"FETCH = {self.pinned('f.txt', 'F')}\n"
+            "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir .. "f", install_dir .. "f")\n'
+            '  envy.run("chmod 555 \\"$F\\"", { env = { F = fetch_dir } })\nend\n'
+        )
+        self.exported(manifest)
+
+    def test_a_verb_sees_the_same_fetch_built_or_imported(self):
+        """The same hash is the same bytes, though the verb copies all it is handed, and
+        leaves a file of its own there."""
+        manifest = self.install_spec(
+            f"FETCH = {self.pinned('f.txt', 'F')}\n"
+            "INSTALL = function(install_dir, _, fetch_dir)\n"
+            '  envy.copy(fetch_dir, install_dir .. "all")\n'
+            '  envy.write(fetch_dir .. "sub/log", "installed")\nend\n'
+        )
+        built = self.payload()
+        self.assertEqual({"all/f": b"F"}, built)
+        archive = self.exported(manifest)
+        with tarfile.open(archive.with_suffix(".old"), "w") as tar:  # as an older envy's
+            for name, data in (("fetch/f", b"F"), ("fetch/envy-complete", b"")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        for older in (False, True):
+            with self.subTest(older=older):
+                if older:
+                    archive.with_suffix(".old").replace(archive)
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                run = self.install(manifest)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(built, self.payload())
+                test_config.rmtree(self.cache_root / "packages")
+
+    def test_a_failed_build_uses_the_import_up(self):
+        """What the failed attempt did to fetch/, and a FETCH edited since, both count."""
+        one, two = self.pinned("one.txt", "ONE"), self.pinned("two.txt", "TWO")
+        copy = 'envy.copy(fetch_dir .. "f", install_dir .. "f")'
+        move = 'envy.move(fetch_dir .. "f", install_dir .. "f")'
+
+        def spec(fetch: str, install: str) -> str:
+            verb = "function(install_dir, _, fetch_dir)"
+            return f"FETCH = {fetch}\nINSTALL = {verb} {install} end\n"
+
+        archive = self.exported(self.install_spec(spec(one, copy)))
+        for what, broken, fixed, expected in (
+            ("moved it away", move + ' error("hiccup")', spec(one, move), b"ONE"),
+            ("another pin", 'error("hiccup")', spec(two, copy), b"TWO"),
+        ):
+            with self.subTest(what):
+                if (self.cache_root / "packages").exists():
+                    test_config.rmtree(self.cache_root / "packages")
+                run = self.run_envy("import", archive)
+                self.assertEqual(0, run.returncode, run.stderr)
+                path = self.write_spec(
+                    "fetch_only.lua", f'IDENTITY = "{self.IDENTITY}"\n{spec(one, broken)}'
+                )
+                run = self.install(
+                    test_config.write_spec_manifest(self.work, [(self.IDENTITY, path)])
+                )
+                self.assertIn("hiccup", run.stderr)
+                self.install_spec(fixed)
+                self.assertEqual({"f": expected}, self.payload())
+
+    def test_an_imported_fetch_is_not_downloaded_from_the_depot_too(self):
+        body = f"FETCH = {self.pinned('f.txt', 'F')}\n"
+        archive = self.exported(self.install_spec(body))
+        requests: list[str] = []
+        url = self.serve_directory(self.out, requests)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (self.out / "depot.txt").write_text(
+            f"{digest}  {url}/{archive.name}\n", encoding="utf-8"
+        )
+        run = self.run_envy("import", archive)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+        manifest = self.work / "envy.lua"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + f'PACKAGE_DEPOTS = {{ "{url}/depot.txt" }}\n',
+            encoding="utf-8",
+        )
+        run = self.install(manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"f": b"F"}, self.payload())
+        self.assertNotIn(f"/{archive.name}", requests)
+
 
 if __name__ == "__main__":
     unittest.main()
