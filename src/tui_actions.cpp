@@ -772,8 +772,7 @@ void run_phase_shell_script(std::string_view script,
     .cwd = cwd,
     .env = std::move(env),
     .shell = std::move(shell),
-    .terminal = terminal,
-    .payload = terminal == shell_terminal::DETACHED  // a SETUP pair's is SHARED
+    .terminal = terminal
   };
 
   shell_result const result{

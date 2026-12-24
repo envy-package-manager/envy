@@ -1083,6 +1083,7 @@ TEST_CASE("cache_write_refused: only a want of the right to write") {
 #ifdef _WIN32
   constexpr int kAccessDenied{ 5 }, kWriteProtect{ 19 }, kSharingViolation{ 32 };
   CHECK(envy::cache_write_refused({ kAccessDenied, std::system_category() }));
+  CHECK(envy::cache_write_refused({ kWriteProtect, std::system_category() }));
   CHECK_FALSE(envy::cache_write_refused({ kSharingViolation, std::system_category() }));
 #else
   CHECK(envy::cache_write_refused({ EROFS, std::system_category() }));

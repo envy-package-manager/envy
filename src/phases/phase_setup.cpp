@@ -291,7 +291,8 @@ void run_setup_pair(pkg *p,
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is
   // never held across this acquisition (lock order: cache lock, then p->lua).
   auto const lock{ p->cache_ptr->lock_setup(
-      p->cfg->format_key() + "|setup:" + name,
+      p->cfg->format_key(),
+      name,
       pkg_lock_wait(p, pkg_work_pair(name), section, "setup:" + name)) };
 
   if (run_pair_check(p, eng, name)) {  // Race: another process completed the work

@@ -155,6 +155,26 @@ TEST_CASE("run_chain_running: per manifest, by name") {
   CHECK(run_chain_with_running(three, kA, "fmt") == three);
 }
 
+TEST_CASE("run_chain_left: only what ran above the call left in the background") {
+  std::string const above{
+    run_chain_with_running(run_chain_with_running("", kA, "own"), kB, "far")
+  };
+  CHECK_FALSE(run_chain_left(above, kA, "own"));
+  std::string const left{ run_chain_with_left(above) };
+  CHECK(run_chain_left(left, kA, "own"));
+  CHECK(run_chain_left(left, kB, "far"));  // whatever the manifest
+  CHECK(run_chain_running(left, kA, "own"));
+
+  std::string const below{ run_chain_with_running(left, kA, "build") };
+  CHECK(run_chain_running(below, kA, "build"));
+  CHECK_FALSE(run_chain_left(below, kA, "build"));  // which does wait
+  CHECK(run_chain_left(run_chain_with_left(below), kA, "build"));
+  CHECK(run_chain_left(run_chain_with_left(below), kA, "own"));
+
+  CHECK_FALSE(run_chain_left(run_chain_with_left(""), kA, "own"));
+  CHECK_FALSE(run_chain_left(run_chain_with_left("[1]"), kA, "own"));
+}
+
 TEST_CASE("run_chain_installing: the installs above, by manifest") {
   std::string const one{ run_chain_with_installing("", kA) };
   CHECK(run_chain_installing(one, kA));

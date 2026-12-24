@@ -1,4 +1,4 @@
-"""A cache nobody can write: baked into an image, mounted read-only, another user's.
+"""A cache envy can't write: baked into an image, mounted read-only, another user's.
 
 Whatever it holds whole is usable; the first thing that would have to write says so.
 """
@@ -6,7 +6,9 @@ Whatever it holds whole is usable; the first thing that would have to write says
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,13 +21,38 @@ from .env import EnvyRun, EnvyTestCase
 TIMEOUT = 60
 
 
-@unittest.skipIf(sys.platform == "win32", "POSIX permissions")
-@unittest.skipIf(sys.platform != "win32" and os.geteuid() == 0, "root writes anywhere")
+# Root, as CI's containers run, writes anywhere but for this.
+BOUND = ["setpriv", "--bounding-set=-dac_override"]
+
+
+def modes_bind() -> bool:
+    if sys.platform == "win32":
+        return False
+    return os.geteuid() != 0 or bool(
+        shutil.which(BOUND[0])
+        and subprocess.run([*BOUND, "true"], capture_output=True).returncode == 0)
+
+
+@unittest.skipUnless(modes_bind(), "POSIX permissions, for a user they stop")
 class TestReadOnlyCache(EnvyTestCase):
     envy_watchdog_timeout = 120
 
+    def at_once(self, count: int, manifest: Path, *args: str) -> list[tuple[int, str]]:
+        """(exit code, stderr) of `count` of the same command, started together."""
+        procs = [test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), *args,
+             "--manifest", str(manifest)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(count)]
+        errs = [proc.communicate(timeout=TIMEOUT)[1] for proc in procs]
+        return [(proc.returncode, err) for proc, err in zip(procs, errs)]
+
     def setUp(self):
         super().setUp()
+        if os.geteuid() == 0:
+            bound = self.make_temp_dir("bound") / "envy"
+            bound.write_text(f"#!/bin/sh\nexec {' '.join(BOUND)} '{self.envy}' \"$@\"\n")
+            bound.chmod(0o755)
+            self.envy = bound
         self.addCleanup(self.set_writable, True)
         self.tool = self.write_spec(
             "tool.lua",
@@ -144,11 +171,12 @@ class TestReadOnlyCache(EnvyTestCase):
         ran.unlink()
         self.assertQuietSuccess(self.install(manifest, timeout=TIMEOUT))
         done.unlink()
-        self.assertRefused(self.install(manifest, timeout=TIMEOUT), "local.host@v1", "main")
+        self.assertRefused(self.install(manifest, timeout=TIMEOUT),
+                           "SETUP.main of local.host@v1 has to run")
         self.assertFalse(ran.exists(), "INSTALL ran without its lock")
 
     def test_an_install_below_itself_is_still_refused(self):
-        """No lock file says one is running above; the environment has to."""
+        """By the lock in the project, or, where that can't be either, by the environment."""
         runs, err, stop = (self.work / name for name in ("runs", "err", "stop"))
         stop.touch()
         nested = (f"'{self.envy}' --cache-root '{self.cache_root}' install"
@@ -158,10 +186,18 @@ class TestReadOnlyCache(EnvyTestCase):
             f"[ $(wc -l < '{runs}') -gt 5 ] || {nested} 2>> '{err}' || true", "true"))
         self.filled(manifest)
         stop.unlink()
-        run = self.install(manifest, timeout=TIMEOUT)
-        self.assertEqual(0, run.returncode, run.stderr)
-        self.assertIn("is installing above this call", err.read_text("utf-8"))
-        self.assertEqual("x\n", runs.read_text())
+        beside = self.work / ".envy"
+        beside.mkdir()
+        self.addCleanup(beside.chmod, 0o755)
+        for mode in (0o755, 0o555):
+            with self.subTest(project=oct(mode)):
+                beside.chmod(mode)
+                for made in (runs, err):
+                    made.unlink(missing_ok=True)
+                run = self.install(manifest, timeout=TIMEOUT)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertIn("is installing above this call", err.read_text("utf-8"))
+                self.assertEqual("x\n", runs.read_text())
 
     def test_only_a_refused_write_goes_without_the_lock(self):
         """A locks/ that is broken some other way is an error, not a read-only cache."""
@@ -175,18 +211,80 @@ class TestReadOnlyCache(EnvyTestCase):
         self.assertIn("locks", run.stderr)
 
     def test_installs_at_once(self):
-        """None has the lock; all stamp the same bin dir, and all succeed."""
+        """They still take turns: each vendors into, and stamps, the one project."""
+        count = 300
+        many = self.write_spec(
+            "many.lua", 'IDENTITY = "local.many@v1"\nFETCH = function() end\n'
+            f"INSTALL = [==[mkdir d; for i in $(seq {count}); do echo $i > d/$i; done]==]\n")
+        manifest = self.manifest(
+            f'{{ spec = "local.many@v1", source = "{many}", vendor = true }}')
+        manifest.write_text(manifest.read_text("utf-8") + 'VENDOR_ROOT = "third_party"\n',
+                            encoding="utf-8")
+        self.filled(manifest)
+        dest = next((self.work / "third_party").rglob("d")).parent
+        for args in (("install",), ("vendor", "--all")):
+            for state in ("absent", "dirty"):
+                for _ in range(3):
+                    with self.subTest(args=args, dest=state):
+                        test_config.rmtree(self.work / "envy-bin")
+                        if state == "absent":
+                            test_config.rmtree(dest)
+                        else:
+                            dest.chmod(0o755)  # as the cache's own is, a copy is read-only
+                            (dest / "stray").write_text("x")
+                        for code, err in self.at_once(3, manifest, *args):
+                            self.assertEqual(0, code, err)
+                        self.assertEqual(count, len(list((dest / "d").iterdir())))
+                        self.assertFalse((dest / "stray").exists())
+        self.assertQuietSuccess(self.install(manifest, timeout=TIMEOUT))
+        self.assertTrue((self.work / "envy-bin" / "tool").exists())
+        self.assertEqual([], [p.name for p in (self.work / ".envy").iterdir()])
+
+    def test_a_project_nobody_can_write_either(self):
+        """A checkout mounted read-only beside the cache, with nothing in it out of date."""
         manifest = self.manifest()
         self.filled(manifest)
-        test_config.rmtree(self.work / "envy-bin")
-        procs = [test_config.popen(
-            [str(self.envy), "--cache-root", str(self.cache_root), "install",
-             "--manifest", str(manifest)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(4)]
-        for proc in procs:
-            _, err = proc.communicate(timeout=TIMEOUT)
-            self.assertEqual(0, proc.returncode, err)
-        self.assertTrue((self.work / "envy-bin" / "tool").exists())
+        self.addCleanup(self.work.chmod, 0o755)
+        trace = self.make_temp_dir("trace") / "t"
+        self.work.chmod(0o555)
+        run = test_config.run(
+            [str(self.envy), "--cache-root", str(self.cache_root), f"--trace=file:{trace}",
+             "install", "--manifest", str(manifest)],
+            capture_output=True, text=True, timeout=TIMEOUT)
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_another_users_lock_is_no_read_only_cache(self):
+        """locks/ can be written; a file in it is someone's, who may be building just now."""
+        manifest = self.manifest()
+        self.assertEqual(0, self.install(manifest, timeout=TIMEOUT).returncode)
+        test_config.rmtree(self.cache_root / "packages")
+        run = self.install(manifest, timeout=TIMEOUT)
+        lock, = {json.loads(line)["lock_path"] for line in run.trace_path.read_text().splitlines()
+                 if '"lock_acquired"' in line}
+        test_config.rmtree(self.cache_root / "packages")
+        Path(lock).touch()
+        Path(lock).chmod(0o444)
+        run = self.install(manifest, timeout=TIMEOUT)
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("Failed to open lock file", run.stderr)
+        self.assertNotIn("read-only", run.stderr)
+
+    def test_a_command_a_file_shell_runs(self):
+        """Its script is written on first use, so to the project when not to the cache."""
+        manifest = self.manifest()
+        manifest.write_text(
+            manifest.read_text("utf-8")
+            + 'DEFAULT_SHELL = { file = { "/bin/sh" }, ext = ".sh" }\n'
+            'COMMANDS = { hi = "echo hi $1" }\n', encoding="utf-8")
+        self.filled(manifest)
+        before = self.tree()
+        env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        for _ in range(2):
+            run = self.run_envy("bin", "hi", "--", "there", env=env, cwd=self.work,
+                                timeout=TIMEOUT)
+            self.assertEqual((0, "hi there\n"), (run.returncode, run.stdout), run.stderr)
+        self.assertEqual(before, self.tree())
+        self.assertEqual(1, len(list((self.work / ".envy" / "commands").iterdir())))
 
 
 if __name__ == "__main__":

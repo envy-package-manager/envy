@@ -1054,6 +1054,32 @@ class TestPhaseProducts(EnvyTestCase):
                 self.await_condition(lambda: out.read_text() == "pinned\n", "zz")
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_what_a_call_left_behind_builds_waits_for_the_caller_too(self):
+        """The pair waits for nothing below its `&`, however deep, past the ten seconds."""
+        ask = f"'{self.envy}' --cache-root '{self.cache_root}' package"
+        at = f"--manifest '{self.work / 'envy.lua'}'"
+        err, out = self.work / "err", self.work / "out"
+        other = self.write_spec(
+            "other.lua",
+            'IDENTITY = "local.other@v1"\nFETCH = function() end\n'
+            f"INSTALL = [==[{ask} local.own@v1 {at} > own 2>> '{err}']==]\n")
+        own = self.printer("own", "zz", (
+            'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'
+            f"  {ask} local.other@v1 {at} > '{out}' 2>> '{err}' &\n"
+            f"  for i in $(seq 200); do grep -q 'started this call' '{err}' && break\n"
+            "    sleep 0.05; done\n"
+            "  sleep 11; touch done]==] } }\n"))
+        m = self.manifest(("local.own@v1", own, ["main"]), ("local.other@v1", other))
+        r = self.run_envy("install", "local.own@v1", "--manifest", m, timeout=TIMEOUT,
+                          env={**test_config.get_test_env(),
+                               "ENVY_CACHE_ROOT": str(self.cache_root)})
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.await_condition(lambda: out.read_text() or "neither can end" in err.read_text(),
+                             "local.other")
+        self.assertNotIn("neither can end", err.read_text("utf-8"))
+        self.assertIn("local.other@v1", out.read_text())
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_what_supplies_the_shell_runs_a_tool_that_needs_none(self):
         """`zz` installs from Lua: nothing it needs is still being built, whoever asks."""
         z = self.printer("z", "zz", install=(

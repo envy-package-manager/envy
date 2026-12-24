@@ -364,44 +364,95 @@ class TestCacheLockContention(EnvyTestCase):
 
     SPOILED = ("wrong bytes", "cut short", "of something else", "gone")
 
-    def test_crossed_shell_tools_whose_depot_archive_is_no_good_do_not_deadlock(self):
-        """The archive needed no shell; the source build it falls back to waits for one."""
-        done = self.make_temp_dir("done")
-        for tool in ("aws", "jf"):  # a pair asks for the shell once both entries are locked
+    def paired(self, done: Path, until: str, edge: str = "") -> tuple[str, str]:
+        """(verbs, rows) of aws and jf, each needing a package whose pair asks for the shell
+        once `until`, by when both entries would be locked."""
+        for tool in ("aws", "jf"):
             self.write_spec(
                 f"{tool}_dep.lua",
                 f'IDENTITY = "local.{tool}_dep@v1"\nUSER_MANAGED = true\n'
                 "SETUP = { main = { CHECK = function()\n"
-                f'  while not envy.exists("{done}/both") do end\n'
+                f"  local t0 = os.clock()\n  while not ({until}) do end\n"
                 f'  return envy.exists("{done}/{tool}")\n'
                 f'end, INSTALL = "touch {done}/{tool}" }} }}\n',
             )
         verbs = (
-            f'EXPORTABLE = true\nFETCH = {{ source = "{self.lua_path(self.archive)}" }}\n'
+            f'FETCH = {{ source = "{self.lua_path(self.archive)}" }}\n'
             'local dep = IDENTITY:match("%.(%a+)") .. "_dep"\n'
-            'DEPENDENCIES = { { spec = "local." .. dep .. "@v1",'
+            f'DEPENDENCIES = {{ {{ spec = "local." .. dep .. "@v1",{edge}'
             f' source = "{self.lua_path(self.work)}/" .. dep .. ".lua" }} }}')
         rows = "".join(
             f', {{ spec = "local.{t}_dep@v1", source = "{self.work}/{t}_dep.lua",'
             ' setup = { "main" } }' for t in ("aws", "jf"))
-        for how in ("nothing", *self.SPOILED):
+        return verbs, rows
+
+    def crossed_from(self, index: Path, verbs: str, rows: str) -> None:
+        """crossed(), EXPORTABLE and with that depot; both end up with their payload."""
+        self.crossed(
+            lambda tool: self.shell_from(tool)
+            + f'\nPACKAGE_DEPOTS = {{ "{index.as_posix()}" }}',
+            f"EXPORTABLE = true\n{verbs}", rows=rows)
+        for tool in ("aws", "jf"):
+            entry, = self.pkg_entries(f"local.{tool}@v1")
+            self.assertEqual("payload\n", (entry / "pkg/root/file.txt").read_text())
+
+    def test_crossed_shell_tools_whose_depot_archive_is_no_good_do_not_deadlock(self):
+        """The archive needed no shell; the source build it falls back to waits for one."""
+        done = self.make_temp_dir("done")
+        verbs, rows = self.paired(done, f'envy.exists("{done}/both")')
+        for how in ("nothing", "a fetch/ from before EXPORTABLE", *self.SPOILED):
             with self.subTest(spoiled=how):
                 test_config.rmtree(self.cache_root / "packages")
-                index, archives = self.exportable(("aws", "jf"), verbs)
-                if how != "nothing":
+                exportable = "" if "fetch/" in how else "EXPORTABLE = true\n"
+                index, archives = self.exportable(("aws", "jf"), exportable + verbs)
+                if how in self.SPOILED:
                     self.spoil(index, archives, how)
                 for f in done.iterdir():
                     f.unlink()
                 url = self.serve_once_both_ask(index.parent, done / "both")
                 index.write_text(
                     index.read_text("utf-8").replace(str(index.parent), url), "utf-8")
-                self.crossed(
-                    lambda tool: self.shell_from(tool)
-                    + f'\nPACKAGE_DEPOTS = {{ "{index.as_posix()}" }}',
-                    verbs, rows=rows)
-                for tool in ("aws", "jf"):
-                    entry, = self.pkg_entries(f"local.{tool}@v1")
-                    self.assertEqual("payload\n", (entry / "pkg/root/file.txt").read_text())
+                self.crossed_from(index, verbs, rows)
+
+    def test_crossed_shell_tools_an_import_waits_for_do_not_deadlock(self):
+        """Nothing is asked of the depot while an edge, or an earlier `envy import`, is first."""
+        done = self.make_temp_dir("done")
+        for how, edge, exportable in (("an edge", ' needed_by = "import",', "EXPORTABLE = true\n"),
+                                      ("envy import", "", "")):
+            with self.subTest(first=how):
+                test_config.rmtree(self.cache_root / "packages")
+                verbs, rows = self.paired(done, "os.clock() - t0 > 1.5", edge)
+                index, archives = self.exportable(("aws", "jf"), exportable + verbs)
+                for archive in archives.values() if how == "envy import" else ():
+                    run = self.run_envy("import", archive)
+                    self.assertEqual(0, run.returncode, run.stderr)
+                for f in done.iterdir():
+                    f.unlink()
+                self.crossed_from(index, verbs, rows)
+
+    def test_a_fetch_import_is_used_once_the_shell_is_known(self):
+        """Giving up the entry for the shell keeps what was imported: FETCH doesn't run."""
+        ran = self.work / "fetched"
+        fetch = (f'FETCH = function(tmp) io.open("{ran}", "a"):write("x")\n'
+                 '  envy.write(tmp .. "/s", "s"); envy.commit_fetch("s") end\n'
+                 'INSTALL = "cp ../../fetch/s got"')
+        index = self.make_temp_dir("index") / "depot.txt"
+        index.touch()
+        self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{fetch}\n')
+        m = self.shell_held(index, self.work / "asked", self.work / "go")
+        exported = self.run_envy("export", "-o", self.make_temp_dir("depot"), "--manifest", m)
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        self.assertEqual("x", ran.read_text())
+        index.write_text(exported.stdout, encoding="utf-8")
+        test_config.rmtree(self.cache_root / "packages")
+        self.write_spec("tool.lua",
+                        f'IDENTITY = "local.tool@v1"\nEXPORTABLE = true\n{fetch}\n')
+        run = self.install(m)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(2, len(run.events("lock_acquired", "local.tool@v1")))
+        self.assertEqual("x", ran.read_text(), "the archive held what FETCH supplies")
+        entry, = self.pkg_entries("local.tool@v1")
+        self.assertEqual("s", (entry / "pkg/got").read_text())
 
     def serve_once_both_ask(self, directory: Path, both: Path) -> str:
         """Serves `directory`, but nothing until two files of it are asked for, and then

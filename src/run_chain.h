@@ -54,6 +54,10 @@ std::string run_chain_with_running(std::string_view raw,
                                    std::string const &key,
                                    std::string const &name);
 
+// `raw` once a call below all it names was left in the background: they may end first.
+std::string run_chain_with_left(std::string_view raw);
+bool run_chain_left(std::string_view raw, std::string const &key, std::string const &name);
+
 bool run_chain_installing(std::string_view raw, std::string const &key);
 std::string run_chain_with_installing(std::string_view raw, std::string const &key);
 

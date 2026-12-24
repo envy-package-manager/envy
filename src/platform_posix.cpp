@@ -21,7 +21,6 @@
 #endif
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -48,15 +47,6 @@ mode_t const s_umask{ [] {  // reading it sets it, for every thread: before ther
   return inherited;
 }() };
 
-std::mutex s_payload_umask_mutex;
-int s_payload_umask_scopes{ 0 };
-std::atomic<mode_t> s_current_umask{ s_umask };
-
-void set_umask(mode_t mask) {
-  s_current_umask = mask;
-  ::umask(mask);
-}
-
 rlimit s_inherited_files{};
 bool s_files_raised{ false };
 
@@ -64,7 +54,7 @@ bool s_files_raised{ false };
 
 // libarchive's umask(2) (cmake/deps/LibArchive.cmake), which it calls for every entry: a
 // script another thread forked meanwhile ran, and made files, with mask 0.
-extern "C" mode_t envy_umask(mode_t) { return s_current_umask; }
+extern "C" mode_t envy_umask(mode_t) { return s_umask; }
 
 namespace envy::platform {
 
@@ -79,22 +69,6 @@ void raise_open_file_limit() {
 
 void restore_open_file_limit() noexcept {
   if (s_files_raised) { ::setrlimit(RLIMIT_NOFILE, &s_inherited_files); }
-}
-
-payload_umask_scope::payload_umask_scope() {
-  std::lock_guard const lock{ s_payload_umask_mutex };
-  if (s_payload_umask_scopes++ == 0) {
-    set_umask(static_cast<mode_t>(payload_umask(s_umask)));
-  }
-}
-
-payload_umask_scope::~payload_umask_scope() {
-  std::lock_guard const lock{ s_payload_umask_mutex };
-  if (--s_payload_umask_scopes == 0) { set_umask(s_umask); }
-}
-
-void set_script_umask(bool payload) noexcept {
-  ::umask(payload ? static_cast<mode_t>(payload_umask(s_umask)) : s_umask);
 }
 
 struct file_lock::impl {

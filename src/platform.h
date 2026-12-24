@@ -253,21 +253,6 @@ int get_process_id();
 void raise_open_file_limit();
 void restore_open_file_limit() noexcept;
 
-// `inherited` less what it takes from readers, so 027 and 077 build the payload 022 does.
-// What it takes from writers stands: 002 is how a group shares a cache.
-constexpr unsigned payload_umask(unsigned inherited) { return inherited & ~055u; }
-
-// While one lives, what envy makes is under payload_umask: a umask is every thread's, so a
-// SETUP function's own files are too, while some package builds. A no-op on Windows.
-class payload_umask_scope : unmovable {
- public:
-  payload_umask_scope();
-  ~payload_umask_scope();
-};
-
-// For a forked child ahead of its exec: payload_umask, or the umask envy was given. POSIX.
-void set_script_umask(bool payload) noexcept;
-
 // Execute a child process with explicit environment.
 int exec_process(std::filesystem::path const &binary,
                  char **argv,

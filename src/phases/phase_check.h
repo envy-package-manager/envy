@@ -18,10 +18,9 @@ inline constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
 
 void run_check_phase(pkg *p, engine &eng);
 
-// Once the depot's archive of `p` proves unusable: gives up the entry while waiting for
-// the shell its build may need, as check does first, then looks it up again. No lock is a
-// hit.
-void check_again_without_depot(pkg *p, engine &eng);
+// Once the depot's archive of `p` proves to be no payload: gives up the entry, waits for
+// the shell a build may need, then looks it up again. No lock is a hit.
+void check_again_to_build(pkg *p, engine &eng);
 
 // Hex BLAKE3 of the canonical key, its dependencies' hashes and the DEFAULT_SHELL its
 // scripts run in: the hash that names the package's cache entry.

@@ -145,8 +145,7 @@ void lua_envy_run_install(sol::table &envy_table) {
                        .check = check,
                        .terminal = interactive  ? shell_terminal::INTERACTIVE
                                    : unattended ? shell_terminal::DETACHED
-                                                : shell_terminal::SHARED,
-                       .payload = unattended };
+                                                : shell_terminal::SHARED };
     if (!interactive || quiet || capture) {  // else the user sees it raw, prompts included
       cfg.on_stdout_line = [&](std::string_view line) { stdout_stream << line << '\n'; };
       cfg.on_stderr_line = [&](std::string_view line) { stderr_stream << line << '\n'; };

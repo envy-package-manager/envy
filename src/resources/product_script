@@ -3,11 +3,13 @@
 set -Eeuo pipefail
 ENVY_SCRIPT_DIR=.
 case "${BASH_SOURCE[0]}" in */*) ENVY_SCRIPT_DIR="${BASH_SOURCE[0]%/*}" ;; esac
-if [[ -L "${BASH_SOURCE[0]}" ]]; then  # the launcher beside a link may be missing, or not ours
-  ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$ENVY_SCRIPT_DIR" && pwd -P)"
+# The launcher beside a link may be missing, or not ours, unless the script is there too.
+if [[ -L "${BASH_SOURCE[0]}" && ( -L "$ENVY_SCRIPT_DIR/@@PRODUCT_NAME@@" ||
+  ! "${BASH_SOURCE[0]}" -ef "$ENVY_SCRIPT_DIR/@@PRODUCT_NAME@@" ) ]]; then
+  ENVY_SCRIPT_DIR="$(CDPATH= cd -P "$ENVY_SCRIPT_DIR/" && pwd -P)"
   ENVY_REAL="$ENVY_SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
   while [[ -L "$ENVY_REAL" ]]; do
-    ENVY_LINK="$(readlink "$ENVY_REAL")"
+    ENVY_LINK="$(PATH="/usr/bin:/bin:$PATH" readlink "$ENVY_REAL")"  # not a link to us
     case "$ENVY_LINK" in /*) ;; *) ENVY_LINK="${ENVY_REAL%/*}/$ENVY_LINK" ;; esac
     ENVY_REAL="$(CDPATH= cd -P "${ENVY_LINK%/*}/" && pwd -P)/${ENVY_LINK##*/}"
   done

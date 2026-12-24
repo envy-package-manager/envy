@@ -265,14 +265,15 @@ class cache : unmovable {
 
   // Held by an install of `manifest` for its run; one per manifest, whatever the cache
   // entries. With `wait` false it never waits: empty while another install holds it.
-  // nullopt when the cache can't be written: what it holds whole installs all the same.
+  // In the project's .envy/ if the cache can't be written; nullopt if neither can.
   std::optional<platform::file_lock> lock_install(
       path const &manifest,
       bool wait,
       platform::file_lock::contended_cb_t on_contended = {});
 
-  // Held while a SETUP pair runs; `key` names the package and the pair.
-  platform::file_lock lock_setup(std::string_view key,
+  // Held while a SETUP pair of `package` (its key) runs.
+  platform::file_lock lock_setup(std::string const &package,
+                                 std::string const &pair,
                                  platform::file_lock::contended_cb_t on_contended = {});
 
   // The envy `version` binary here if its deploy is whole, else nullopt; takes no lock.

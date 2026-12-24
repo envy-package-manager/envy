@@ -313,7 +313,7 @@ struct child_stdio {
 
 [[noreturn]] void exec_child_process(child_stdio stdio,
                                      inherited_fds &inherited,
-                                     shell_run_cfg const &cfg,
+                                     std::optional<std::filesystem::path> const &cwd,
                                      std::vector<char *> const &argv,
                                      std::vector<char *> const &envp) {
   if (stdio.in == -1 && (stdio.in = ::open("/dev/null", O_RDONLY)) == -1) {
@@ -328,11 +328,8 @@ struct child_stdio {
 
   inherited.close_all();  // the originals just duplicated go with the rest
 
-  if (cfg.cwd && ::chdir(cfg.cwd->c_str()) == -1) {
-    child_fail("cannot enter", cfg.cwd->c_str());
-  }
+  if (cwd && ::chdir(cwd->c_str()) == -1) { child_fail("cannot enter", cwd->c_str()); }
 
-  platform::set_script_umask(cfg.payload);
   platform::restore_open_file_limit();  // not sooner: a descriptor above it cannot be used
   ::execve(argv[0], argv.data(), envp.data());
   child_fail("cannot run", argv[0]);
@@ -466,7 +463,7 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
                          .out = piped ? out->write_end.get() : STDERR_FILENO,
                          .err = piped ? err->write_end.get() : STDERR_FILENO },
                        inherited,
-                       cfg,
+                       cfg.cwd,
                        argv,
                        envp);
   }

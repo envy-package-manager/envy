@@ -34,6 +34,8 @@ bool shallow(std::string_view text) {
   return true;
 }
 
+constexpr char kLeft[]{ "\nleft" };  // ends the key of names a background call is below
+
 template <typename T>
 T parsed_as(std::string_view raw) {
   if (auto v{ run_chain_parse(raw) }; v && v->is<T>()) { return v->get<T>(); }
@@ -137,6 +139,21 @@ std::string run_chain_with_running(std::string_view raw,
     names.get<picojson::array>().emplace_back(name);
   }
   return picojson::value{ std::move(all) }.serialize();
+}
+
+std::string run_chain_with_left(std::string_view raw) {
+  auto const all{ parsed_as<picojson::object>(raw) };
+  auto marked{ all };
+  for (auto const &[key, names] : all) {
+    if (!key.ends_with(kLeft)) { marked[key + kLeft] = names; }
+  }
+  return picojson::value{ std::move(marked) }.serialize();
+}
+
+bool run_chain_left(std::string_view raw,
+                    std::string const &key,
+                    std::string const &name) {
+  return run_chain_running(raw, key + kLeft, name);
 }
 
 bool run_chain_installing(std::string_view raw, std::string const &key) {

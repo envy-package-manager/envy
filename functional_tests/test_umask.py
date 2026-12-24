@@ -1,7 +1,7 @@
 """Whose umask decides a file's mode.
 
-Modes are part of a payload, so a package's come out the same whoever builds it; every
-file outside the cache is made under the umask of whoever ran envy.
+An archive is the same bytes whoever built it. What envy makes outside the cache is made
+under the umask of whoever ran it: 077 means private, whatever else is running.
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ from . import test_config
 from .env import EnvyTestCase
 from .test_config import parse_export_line
 
-# What a script or a tool sees under each: 027 and 077 lose what they take from readers.
-SEEN = {0o000: 0o000, 0o002: 0o002, 0o007: 0o002, 0o022: 0o022, 0o027: 0o022, 0o077: 0o022}
+UMASKS = (0o000, 0o002, 0o007, 0o022, 0o027, 0o077)
 
 # Everything that makes a file: an archive with and without entries for its directories, a
 # loose download, a git checkout, each envy.* writer, Lua itself, and a script.
@@ -38,10 +37,11 @@ BUILD = function(install_dir, stage_dir, fetch_dir)
   envy.copy(fetch_dir .. "/loose.txt", stage_dir .. "/copied")
   local f = assert(io.open(stage_dir .. "/lua", "w")); f:write("l"); f:close()
   envy.run([[
-    mkdir sub; echo s > sub/script; cp ../../fetch/loose.txt cp; umask > mask
+    mkdir sub; echo s > sub/script; cp ../../fetch/loose.txt cp; ln -s cp link
     echo s > secret; chmod 600 secret; mkdir private; echo p > private/p; chmod 700 private
+    echo r > readonly; chmod 444 readonly; chmod 555 made/dir
+    find . -name .git -prune -exec rm -rf {{}} +
   ]])
-  envy.run("echo i > asked", {{ interactive = true }})
 end
 '''
 
@@ -51,11 +51,7 @@ class TestUmask(EnvyTestCase):
     envy_watchdog_timeout = 120
     maxDiff = None
 
-    def setUp(self):
-        super().setUp()
-        self.env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
-
-    def maker(self) -> Path:
+    def maker(self) -> tuple[Path, Path]:
         archive, loose = self.work / "src.tar.gz", self.work / "loose.txt"
         with tarfile.open(archive, "w:gz") as tar:
             for name, mode in (("implied/dir/plain", 0o644), ("implied/tool", 0o755),
@@ -64,67 +60,58 @@ class TestUmask(EnvyTestCase):
                 info.size, info.mode, info.mtime = 1, mode, 1_500_000_000
                 tar.addfile(info, io.BytesIO(b"x"))
         loose.write_text("loose")
-        loose.chmod(0o644)
         repo = self.make_git_repo({"src/a": "a", "b": "b"})
         spec = self.write_spec(
             "maker.lua", MAKER.format(archive=archive, loose=loose, repo=repo))
-        return test_config.write_spec_manifest(self.work, [("local.maker@v1", spec)])
+        return test_config.write_spec_manifest(self.work, [("local.maker@v1", spec)]), loose
+
+    def export(self, manifest: Path, umask: int) -> tuple[str, Path]:
+        """(sha256, archive)"""
+        run = self.run_envy("export", "-o", self.make_temp_dir("out"), "--manifest", manifest,
+                            umask=umask)
+        self.assertEqual(0, run.returncode, run.stderr)
+        sha, archive = parse_export_line(run.stdout)
+        return sha, Path(archive)
 
     @staticmethod
     def modes(root: Path) -> dict[str, str]:
-        """Every path below a payload; a git checkout's own metadata is no one's payload."""
-        return {str(p.relative_to(root)): oct(stat.S_IMODE(p.lstat().st_mode))
-                for p in root.rglob("*") if ".git" not in p.parts and p.name != "mask"}
-
-    def payload(self) -> Path:
-        entry, = self.pkg_entries("local.maker@v1")
-        return entry / "pkg"
-
-    def test_a_payloads_modes_do_not_depend_on_the_builders_umask(self):
-        manifest = self.maker()
-        built, shas, archives = {}, {}, {}
-        for umask in (0o022, 0o027, 0o077):
-            self.cache_root = self.make_temp_dir("built")
-            out = self.make_temp_dir("out")
-            run = self.run_envy("export", "-o", out, "--manifest", manifest, umask=umask)
-            self.assertEqual(0, run.returncode, run.stderr)
-            built[umask] = self.modes(self.payload())
-            shas[umask], archives[umask] = parse_export_line(run.stdout)
-        for umask in (0o027, 0o077):
-            self.assertEqual(built[0o022], built[umask], oct(umask))
-        for path, mode in {"written": 0o644, "deep": 0o755, "deep/er/run.sh": 0o755,
-                           "made/dir": 0o755, "copied": 0o644, "cp": 0o644, "lua": 0o644,
-                           "asked": 0o644,
-                           "sub": 0o755, "sub/script": 0o644, "implied/dir": 0o755,
-                           "implied/dir/plain": 0o644, "implied/tool": 0o755,
-                           "secret": 0o600, "private": 0o700, "private/p": 0o644,
-                           "implied/shipped-private": 0o600}.items():
-            self.assertEqual(oct(mode), built[0o077].get(path), path)
-        self.assertTrue(any(path.endswith("src/a") for path in built[0o077]), built[0o077])
-
-        for umask in (0o022, 0o077):  # nor on the importer's
-            self.cache_root = self.make_temp_dir("imported")
-            run = self.run_envy("import", archives[0o077], umask=umask)
-            self.assertEqual(0, run.returncode, run.stderr)
-            self.assertEqual(built[0o022], self.modes(Path(run.stdout.strip())), oct(umask))
+        return {str(p.relative_to(root)): oct(stat.S_IMODE(p.stat().st_mode))
+                for p in root.rglob("*")}
 
     def test_one_key_is_one_archive_under_any_umask(self):
-        spec = self.write_spec(
-            "plain.lua",
-            'IDENTITY = "local.plain@v1"\nEXPORTABLE = true\nFETCH = function() end\n'
-            'INSTALL = "mkdir d; echo x > d/f; echo y > t; chmod +x t; echo z > s; chmod 600 s"\n')
-        manifest = test_config.write_spec_manifest(self.work, [("local.plain@v1", spec)])
-        shas = {}
-        for umask in SEEN:
+        manifest, loose = self.maker()
+        built = {}
+        for umask in UMASKS:
+            loose.chmod(0o666 & ~umask)  # as that user's own checkout has it
             self.cache_root = self.make_temp_dir("built")
-            run = self.run_envy("export", "-o", self.make_temp_dir("out"), "--manifest",
-                                manifest, umask=umask)
-            self.assertEqual(0, run.returncode, run.stderr)
-            shas[oct(umask)] = parse_export_line(run.stdout)[0]
+            built[oct(umask)] = self.export(manifest, umask)
+        for root, dirs, files in os.walk(self.cache_root):  # as an image's cache may be
+            for name in (*dirs, *files):
+                if not (path := Path(root) / name).is_symlink():
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+        built["read-only"] = self.export(manifest, 0o022)
+        for path in self.cache_root.rglob("*"):
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(0o755)
+        shas = {how: sha for how, (sha, _) in built.items()}
         self.assertEqual(1, len(set(shas.values())), shas)
 
+        runs, plain = oct(0o755), oct(0o644)
+        for umask in (0o022, 0o077):  # nor is what comes out of it the importer's
+            self.cache_root = self.make_temp_dir("imported")
+            run = self.run_envy("import", built["0o77"][1], umask=umask)
+            self.assertEqual(0, run.returncode, run.stderr)
+            modes = self.modes(Path(run.stdout.strip()))
+            for path, mode in {"written": plain, "deep": runs, "deep/er/run.sh": runs,
+                               "made/dir": runs, "copied": plain, "cp": plain, "lua": plain,
+                               "sub": runs, "sub/script": plain, "implied/dir": runs,
+                               "implied/dir/plain": plain, "implied/tool": runs,
+                               "secret": plain, "private": runs, "private/p": plain,
+                               "readonly": plain, "implied/shipped-private": plain}.items():
+                self.assertEqual(mode, modes.get(path), f"{path} under {umask:03o}")
+            self.assertTrue(any(path.endswith("src/a") for path in modes), modes)
+
     def test_a_group_shared_cache_stays_group_writable(self):
-        """Only what a umask takes from readers is given back: 002 is never made 022."""
         spec = self.write_spec(
             "g.lua", 'IDENTITY = "local.g@v1"\nFETCH = function() end\n'
             'INSTALL = "echo x > f; mkdir d"\n')
@@ -137,77 +124,45 @@ class TestUmask(EnvyTestCase):
                      entry / "pkg" / "f"):
             self.assertTrue(path.stat().st_mode & stat.S_IWGRP, path)
 
-    def project(self) -> Path:
-        """A payload whose tool, build, and SETUP pair each say which umask they ran under."""
-        spec = self.write_spec(
-            "p.lua",
-            'IDENTITY = "local.p@v1"\nFETCH = function() end\n'
-            "INSTALL = [==[umask > mask; printf '#!/bin/sh\\numask\\n' > tool\n"
-            "chmod 755 tool]==]\n"
-            'PRODUCTS = { tool = "tool" }\n')
-        pair = self.write_spec(
-            "s.lua",
-            'IDENTITY = "local.s@v1"\nUSER_MANAGED = true\nSETUP = {\n'
-            '  text = { CHECK = "test -e text", INSTALL = "umask > text" },\n'
-            '  fn = { CHECK = "test -e fn", INSTALL = function() envy.run("umask > fn") end } }\n')
-        manifest = test_config.write_spec_manifest(self.work, [
-            test_config.spec_entry("local.p@v1", spec),
-            test_config.spec_entry("local.s@v1", pair, setup=["text", "fn"])])
-        manifest.write_text(
-            manifest.read_text(encoding="utf-8") + 'COMMANDS = { say = "umask" }\n',
-            encoding="utf-8")
-        return manifest
-
-    def test_scripts_and_tools_outside_the_cache_keep_the_callers(self):
-        manifest = self.project()
-        for umask, inside in SEEN.items():
-            with self.subTest(umask=oct(umask)):
-                test_config.rmtree(self.cache_root / "packages")
-                for name in ("text", "fn"):
-                    (self.work / name).unlink(missing_ok=True)
-
-                def says(*args) -> int:
-                    run = self.run_envy(*args, cwd=self.work, env=self.env, umask=umask)
-                    self.assertEqual(0, run.returncode, run.stderr)
-                    return int(run.stdout.strip(), 8)
-
-                self.assertEqual(umask, says("bin", "tool"), "a tool it first installs")
-                run = self.install(manifest, umask=umask, env=self.env)
-                self.assertEqual(0, run.returncode, run.stderr)
-                entry, = self.pkg_entries("local.p@v1")
-                self.assertEqual(inside, int((entry / "pkg" / "mask").read_text(), 8))
-                self.assertEqual(umask, int((self.work / "text").read_text(), 8))
-                self.assertEqual(umask, int((self.work / "fn").read_text(), 8))
-                self.assertEqual(umask, says("bin", "tool"), "one already installed")
-                self.assertEqual(umask, says("bin", "say"), "a command")
-                self.assertEqual(umask, says("run", "sh", "-c", "umask"))
-
-    def test_files_envy_makes_for_the_user_keep_the_callers(self):
-        self.project()
-        run = self.install(self.work / "envy.lua", umask=0o077, env=self.env)
+    def beside_a_build(self, made: Path, *command: str) -> None:
+        """Runs `command` under 077 while a package builds until `made` is there."""
+        test_config.rmtree(self.cache_root / "packages")
+        slow = self.write_spec(
+            "slow.lua", 'IDENTITY = "local.slow@v1"\nEXPORTABLE = true\n'
+            "FETCH = function() end\nINSTALL = [==[touch f\n"
+            f"for i in $(seq 200); do ls {made} >/dev/null 2>&1 && break; sleep 0.05; done\n"
+            f"ls {made}]==]\n")
+        quick = self.write_spec(
+            "quick.lua", 'IDENTITY = "local.quick@v1"\nEXPORTABLE = true\n'
+            'FETCH = function() end\nINSTALL = "mkdir d; echo x > d/f"\n')
+        host = self.write_spec(
+            "host.lua", 'IDENTITY = "local.host@v1"\nUSER_MANAGED = true\n'
+            "SETUP = { main = { CHECK = function() return envy.exists('token') end,\n"
+            "  INSTALL = function(dir)\n"
+            f"    local f = assert(io.open('{self.work}/token', 'w')); f:write('t'); f:close()\n"
+            f"    envy.run('umask > {self.work}/seen')\n  end }} }}\n")
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "local.slow@v1", source = "{slow}" }},\n'
+            f'  {{ spec = "local.quick@v1", source = "{quick}", vendor = true }},\n'
+            f'  {{ spec = "local.host@v1", source = "{host}", setup = {{ "main" }} }} }}\n'
+            'VENDOR_ROOT = "third_party"\n')
+        run = self.run_envy(*command, "--manifest", manifest, umask=0o077, timeout=60)
         self.assertEqual(0, run.returncode, run.stderr)
-        src = self.make_temp_dir("src")
-        (src / "f").write_text("x")
-        fetched = self.work / "fetched"
-        run = self.run_envy("fetch", f"{self.serve_directory(src)}/f", fetched, umask=0o077)
-        self.assertEqual(0, run.returncode, run.stderr)
-        run = self.run_lua(f'envy.write("{self.work}/lua", "x")', umask=0o077)
-        self.assertEqual(0, run.returncode, run.stderr)
-        for path in (self.work / "envy-bin", fetched, self.work / "lua"):
-            self.assertEqual(0, path.stat().st_mode & 0o066, f"{path} is open to others")
 
-    def test_the_umask_comes_back_after_a_build_that_failed(self):
-        spec = self.write_spec(
-            "bad.lua", 'IDENTITY = "local.bad@v1"\nFETCH = function() end\n'
-            'INSTALL = "exit 3"\n')
-        manifest = test_config.write_spec_manifest(self.work, [("local.bad@v1", spec)])
-        run = self.run_lua(
-            f"local r = envy.run([==['{self.envy}' --cache-root '{self.cache_root}' install"
-            f" --manifest '{manifest}']==], {{ capture = true, check = false }})\n"
-            "assert(r.exit_code == 1)\n"
-            'print(envy.run("umask", { capture = true }).stdout)\n', umask=0o077)
-        self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual(0o077, int(run.stderr.strip(), 8))
+    def test_files_outside_the_cache_are_private_under_077_while_a_package_builds(self):
+        """An archive, a vendored tree, and what a SETUP function or its script writes."""
+        out = self.make_temp_dir("out")
+        self.beside_a_build(out / "local.quick*", "export", "-o", out)
+        archives = list(out.glob("local.*"))
+        self.assertEqual(2, len(archives), archives)
+        vendored = self.work / "third_party"
+        for made in (vendored / "*quick*", self.work / "token"):
+            for path in (vendored, self.work / "token", self.work / "seen"):
+                test_config.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+            self.beside_a_build(made, "install")
+            self.assertEqual(0o077, int((self.work / "seen").read_text(), 8))
+            for path in (*archives, vendored, *vendored.iterdir(), self.work / "token"):
+                self.assertEqual(0, path.stat().st_mode & 0o077, f"{path} is open to others")
 
 
 if __name__ == "__main__":
