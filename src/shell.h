@@ -99,9 +99,15 @@ void shell_append_quoted_pwsh(std::string &out, std::string_view v);
 // powershell.exe 5.1 cannot hand a native program intact (empty, `"`, a spaced argument
 // ending in `\`), and cmd's metacharacters for a .bat/.cmd, which it hands them unquoted
 // through cmd. cmd: double quotes, `%` doubled for the batch file, backslashes doubled
-// before a closing quote, `call` before a .bat/.cmd so the script resumes; refuses `"` and
-// `!`, and `%`/`^` behind `call`. Line breaks are refused outside POSIX.
+// before a closing quote, `call` before a .bat/.cmd so the script resumes; refuses `"`,
+// and
+// `%`/`^` behind `call`. Line breaks are refused outside POSIX.
 std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice shell);
+
+// A batch file that runs `script` as if it were one; with `check`, the first line to fail
+// ends it with that errorlevel. A line that is only part of a statement goes unchecked:
+// one opening or closing a block, ending in `^` or an open quote, or within a `for` list.
+std::string shell_cmd_script(std::string_view script, bool check);
 
 // How a COMMANDS string runs: `script` in `shell` as a program named `name`, `args` the
 // shell's own ("$@", $args, a custom shell's trailing argv). PowerShell runs a script

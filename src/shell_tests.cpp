@@ -26,6 +26,41 @@ TEST_CASE("shell_command_for: an inline shell takes the script, then the caller'
   CHECK_FALSE(std::filesystem::exists(kNoScriptDir));
 }
 
+TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longer one") {
+  // {} marks where the check goes. Nothing may precede it: `set X=v ` keeps the space.
+  char const *const kScripts[]{
+    "echo a{}\nset X=v{}\n",
+    "\n  \n:label\n  :: note\nREM note\n@rem\nremove.exe{}\nexit /b 3{}\n",
+    "if exist x (\n  echo a{}\n) else (\n  if 1==1 echo b{}\n)\necho c{}\n",
+    "if exist x (\n  echo a{}\n) else echo b{}\n",
+    "for %%i in (1 2) do (\n  echo %%i{}\n)\n",
+    "for %%i in (\n  1\n  2\n) do echo %%i{}\necho c{}\n",
+    "for %%i IN (\n  1\n  2) do (\n  echo %%i{}\n)\n",
+    "(\n  echo begin (\n  echo a{}\n) > out.txt\n",
+    "tool.exe --a ^\n  --b ^\n  rem{}\necho c{}\n",
+    "echo a^^{}\necho a^({}\necho \"^\"{}\necho \"(\"{}\necho it's 5\"\n",
+  };
+  for (std::string const marked : kScripts) {
+    CAPTURE(marked);
+    std::string plain, unchecked{ "@echo off\r\n" }, checked{ unchecked };
+    for (std::size_t i{ 0 }; i < marked.size(); ++i) {
+      if (marked.compare(i, 2, "{}") == 0) {
+        checked += "|| exit /b";
+        ++i;
+        continue;
+      }
+      std::string const native{ marked[i] == '\n' ? "\r\n" : std::string{ marked[i] } };
+      plain += marked[i];
+      unchecked += native;
+      checked += native;
+    }
+    CHECK(shell_cmd_script(plain, true) == checked);
+    CHECK(shell_cmd_script(plain, false) == unchecked);
+    CHECK(shell_cmd_script(unchecked.substr(11), true) == checked);  // CRLF in, too
+  }
+  CHECK(shell_cmd_script("echo a", true) == "@echo off\r\necho a|| exit /b\r\n");
+}
+
 #ifndef _WIN32
 TEST_CASE("shell_command_for: sh and bash run -e -c the script, named $0, args as $@") {
   auto const sh{ shell_command_for(shell_choice::sh,

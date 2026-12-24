@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -184,8 +185,8 @@ std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice 
         shell_append_quoted_pwsh(out, arg);
       }
     } else {
-      if (arg.find_first_of("\"!") != std::string_view::npos) {
-        refuse(arg, "'\"' and '!' survive no cmd quoting");
+      if (arg.find('"') != std::string_view::npos) {
+        refuse(arg, "'\"' survives no cmd quoting");
       }
       if (batch && arg.find_first_of("%^") != std::string_view::npos) {
         refuse(arg, "'call' expands '%' and doubles '^' again");
@@ -201,6 +202,71 @@ std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice 
                  '\\');  // the program's parser reads `\"` as an escaped quote
       out += '"';
     }
+  }
+  return out;
+}
+
+std::string shell_cmd_script(std::string_view script, bool check) {
+  auto const past{ [](std::string_view s, std::string_view chars) {
+    return s.substr(std::min(s.find_first_not_of(chars), s.size()));
+  } };
+  // Whether `s` starts with the lowercase `word`, whole and in any case.
+  auto const leads{ [](std::string_view s, std::string_view word) {
+    return s.size() >= word.size() &&
+           std::ranges::equal(
+               s.substr(0, word.size()),
+               word,
+               {},
+               [](char c) {
+                 return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+               }) &&
+           (s.size() == word.size() || !util_ascii_is_alnum(s[word.size()]));
+  } };
+
+  std::string out{ "@echo off\r\n" };
+  bool listing{ false };    // between a `for`'s `in (` and its `)`
+  bool continued{ false };  // the line before ended in `^`
+  for (std::size_t at{ 0 }; at < script.size();) {
+    std::size_t const end{ std::min(script.find_first_of("\r\n", at), script.size()) };
+    std::string_view const line{ script.substr(at, end - at) };
+    at = end + (script.substr(end, 2) == "\r\n" ? 2 : 1);
+
+    bool quoted{ false }, escaped{ false }, closes{ false }, opens{ false };
+    std::size_t opened{ 0 };
+    for (std::size_t i{ 0 }; i < line.size(); ++i) {
+      char const c{ line[i] };
+      if (std::exchange(escaped, !escaped && !quoted && c == '^')) {
+        opens = false;
+        continue;
+      }
+      if (c == '"') { quoted = !quoted; }
+      if (!quoted && c == ')') { closes = true; }
+      if (c != ' ' && c != '\t') {
+        opens = !quoted && c == '(';
+        opened = i;
+      }
+    }
+
+    auto const text{ past(line, " \t@") };
+    bool const inert{ !continued &&
+                      (text.empty() || text.front() == ':' || leads(text, "rem")) };
+    auto const after{ past(text, ") \t") };  // `) else x` and `) do x` check their x
+    bool const closing{ text.starts_with(')') && !leads(after, "else") &&
+                        !leads(after, "do") };
+    listing = listing && !closes;
+    out += line;
+    if (check && !(inert || closing || listing || opens || quoted || escaped)) {
+      out += "|| exit /b";  // no space before it: `set X=v` would keep that
+    }
+    out += "\r\n";
+
+    if (opens) {  // a word `in` before the `(`?
+      auto const head{ line.substr(0, opened) };
+      auto const last{ head.find_last_not_of(" \t") };
+      listing = last != std::string_view::npos && last >= 2 &&
+                leads(head.substr(last - 1), "in") && !util_ascii_is_alnum(head[last - 2]);
+    }
+    continued = escaped;
   }
   return out;
 }

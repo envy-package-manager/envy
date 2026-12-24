@@ -217,6 +217,40 @@ TEST_CASE("shell_run cmd fails on nonexistent command") {
   for (auto const &line : lines) { CHECK(line != "after"); }
 }
 
+TEST_CASE("shell_run cmd runs blocks, lists and continuations as a batch file does") {
+  std::vector<std::string> lines;
+  envy::shell_run_cfg const inv{
+    .on_output_line = [&](std::string_view line) { lines.emplace_back(line); },
+    .env = envy::shell_getenv(),
+    .shell = envy::shell_choice::cmd
+  };
+  auto const run{ [&](char const *script) {
+    lines.clear();
+    return envy::shell_run(script, inv).exit_code;
+  } };
+  auto const expect{ [&](std::vector<std::string> const &expected) {
+    CHECK(lines == expected);
+  } };
+
+  CHECK(run("set X=a\necho [%X%]\necho Hi! x!X!y\necho pad ") == 0);
+  expect({ "[a]", "Hi! x!X!y", "pad " });
+  CHECK(run("if 1==1 (\n  echo yes\n  echo more\n) else (\n  echo no\n)\necho end") == 0);
+  expect({ "yes", "more", "end" });
+  CHECK(run("for %%i in (\n  1\n  2\n) do (\n  echo %%i\n)\necho a ^\n  b\n") == 0);
+  expect({ "1", "2", "a   b" });
+  CHECK(run("for /f %%i in ('ver ^| find \"no such text\"') do (\n  echo %%i\n)\necho "
+            "end") == 0);
+  expect({ "end" });
+
+  // The failing line's own errorlevel, wherever it is.
+  CHECK(run("echo a\ncmd /c exit 7\necho never") == 7);
+  expect({ "a" });
+  CHECK(run("if 1==1 (\n  cmd /c exit 8\n  echo never\n)\necho never") == 8);
+  expect({});
+  CHECK(run("call :sub\necho never\nexit /b\n:sub\ncmd /c exit 9\necho never") == 9);
+  expect({});
+}
+
 // shell_run must return when the direct child exits, not when the pipes reach EOF: `start
 // /b` hands our inherited stdout/stderr handles to a process that outlives the child, and
 // waiting for EOF would pin us for that descendant's entire lifetime.

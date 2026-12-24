@@ -177,28 +177,6 @@ std::string wstring_to_utf8(std::wstring_view input) {
   return result;
 }
 
-// Split script into lines, preserving line content but normalizing line endings.
-std::vector<std::wstring> split_script_lines(std::wstring_view script) {
-  std::vector<std::wstring> lines;
-  std::wstring current_line;
-
-  for (size_t i{ 0 }; i < script.size(); ++i) {
-    wchar_t const ch{ script[i] };
-    if (ch == L'\r') {
-      lines.push_back(std::move(current_line));
-      current_line.clear();
-      if (i + 1 < script.size() && script[i + 1] == L'\n') { ++i; }
-    } else if (ch == L'\n') {
-      lines.push_back(std::move(current_line));
-      current_line.clear();
-    } else {
-      current_line.push_back(ch);
-    }
-  }
-  if (!current_line.empty()) { lines.push_back(std::move(current_line)); }
-  return lines;
-}
-
 std::string base64(std::string_view bytes) {
   constexpr char kDigits[]{
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -272,68 +250,6 @@ std::string build_powershell_script_contents(std::string_view script,
   return out + "exit 0\r\n";
 }
 
-// Build script contents for cmd.exe with optional fail-fast behavior.
-// When check=true, appends "|| exit /b !errorlevel!" after each command line.
-std::string build_cmd_script_contents(std::string_view script, bool check) {
-  std::wstring wide_script{ utf8_to_wstring(script) };
-  auto lines{ split_script_lines(wide_script) };
-
-  std::string result;
-  result.reserve(script.size() * 2 + 64);
-
-  // Disable command echo for cleaner output
-  result.append("@echo off\r\n");
-
-  if (check) {
-    // Enable delayed expansion for !errorlevel! in fail-fast checks
-    result.append("setlocal enabledelayedexpansion\r\n");
-  }
-
-  for (auto const &wide_line : lines) {
-    std::string line{ wstring_to_utf8(wide_line) };
-
-    // Trim leading whitespace to check for empty/special lines
-    std::string_view trimmed{ line };
-    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
-      trimmed.remove_prefix(1);
-    }
-
-    // Skip empty lines, labels (:label), comments (REM/::), @echo off, and exit commands
-    bool const is_empty{ trimmed.empty() };
-    bool const is_label{ !trimmed.empty() && trimmed.front() == ':' &&
-                         (trimmed.size() == 1 || trimmed[1] != ':') };
-    bool const is_rem{ trimmed.size() >= 3 &&
-                       (trimmed.substr(0, 3) == "rem" || trimmed.substr(0, 3) == "REM" ||
-                        trimmed.substr(0, 3) == "Rem") &&
-                       (trimmed.size() == 3 || trimmed[3] == ' ' || trimmed[3] == '\t') };
-    bool const is_comment{ trimmed.size() >= 2 && trimmed.substr(0, 2) == "::" };
-    bool const is_echo_off{ trimmed.size() >= 9 && (trimmed.substr(0, 9) == "@echo off" ||
-                                                    trimmed.substr(0, 9) == "@ECHO OFF" ||
-                                                    trimmed.substr(0, 9) == "@Echo Off") };
-    bool const is_exit{
-      trimmed.size() >= 4 &&
-      (trimmed.substr(0, 4) == "exit" || trimmed.substr(0, 4) == "EXIT" ||
-       trimmed.substr(0, 4) == "Exit") &&
-      (trimmed.size() == 4 || trimmed[4] == ' ' || trimmed[4] == '\t' || trimmed[4] == '/')
-    };
-
-    if (is_empty || is_label || is_rem || is_comment || is_echo_off || is_exit) {
-      result.append(line);
-      result.append("\r\n");
-    } else {
-      result.append(line);
-      if (check) {
-        // Append fail-fast suffix: exit immediately if command fails
-        result.append(" || exit /b !errorlevel!\r\n");
-      } else {
-        result.append("\r\n");
-      }
-    }
-  }
-
-  return result;
-}
-
 std::filesystem::path create_temp_script(std::string_view script,
                                          shell_run_cfg const &inv) {
   wchar_t temp_dir[MAX_PATH + 1];
@@ -397,7 +313,7 @@ std::filesystem::path create_temp_script(std::string_view script,
       match{ [&](shell_choice const &shell_cfg) {
               return shell_cfg == shell_choice::powershell
                          ? build_powershell_script_contents(script, inv.check, false)
-                         : build_cmd_script_contents(script, inv.check);
+                         : shell_cmd_script(script, inv.check);
             },
              [&](custom_shell_file const &) { return std::string{ script }; },
              [&](custom_shell_inline const &) { return std::string{ script }; } },
@@ -467,7 +383,6 @@ struct pipe_state {
 
 void dispatch_line(std::string_view line, shell_stream stream, shell_run_cfg const &cfg) {
   if (!line.empty() && line.back() == '\r') { line.remove_suffix(1); }
-  while (!line.empty() && line.back() == ' ') { line.remove_suffix(1); }
   if (stream == shell_stream::std_out) {
     if (cfg.on_stdout_line) { cfg.on_stdout_line(line); }
   } else {
