@@ -86,12 +86,25 @@ bool run_pair_check_command(pkg *p,
   return result.exit_code == 0;
 }
 
-// Whether a pair of `p` started this process: it may hold the lock that running one takes.
-bool runs_above(pkg const *p, engine const &eng) {
+// Throws if a pair of `p` started this process, itself marked `mark` (kEnvRunHost).
+void refuse_below_itself(pkg const *p,
+                         engine const &eng,
+                         std::string const &name,
+                         std::string_view mark,
+                         std::string_view why) {
   auto const *const above{ env_get(env_pristine(), kEnvRunHost) };
   auto const *const m{ eng.get_manifest() };
-  return above && m &&
-         run_chain_running(*above, run_chain_key(m->manifest_path), p->key.canonical());
+  if (above && m &&
+      run_chain_running(*above,
+                        run_chain_key(m->manifest_path),
+                        p->key.canonical() + std::string{ mark })) {
+    throw_runtime_error({ "SETUP.",
+                          name,
+                          ": a SETUP pair of ",
+                          p->cfg->identity,
+                          " runs above this call, which would ",
+                          why });
+  }
 }
 
 // cwd for pair verbs: the project this run operates on. A subproject's entry declares its
@@ -288,17 +301,12 @@ void run_setup_pair(pkg *p,
     return;
   }
 
+  refuse_below_itself(p, eng, name, kRunChainAgain, "run again without end");
   if (run_pair_check(p, eng, name)) {
     tui::debug("setup: pair '%s' satisfied (pre-lock)", name.c_str());
     return;
   }
-  if (runs_above(p, eng)) {
-    throw_runtime_error({ "SETUP.",
-                          name,
-                          ": a SETUP pair of ",
-                          p->cfg->identity,
-                          " runs above this call, which would wait on it" });
-  }
+  refuse_below_itself(p, eng, name, "", "wait on it");
 
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is
   // never held across this acquisition (lock order: cache lock, then p->lua).

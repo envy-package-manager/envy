@@ -18,8 +18,9 @@ namespace envy {
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
 // - kEnvInstalling: [key...], the installs holding a manifest's install lock;
 // - kEnvRunHost: { key: [name...] }, the names that are the host's tools, or kRunChainAny,
-//   and the keys of the packages whose SETUP pairs run.
+//   and the keys of the packages whose SETUP pairs run, kRunChainAgain on one below itself.
 inline constexpr char kRunChainAny[]{ "*" };
+inline constexpr char kRunChainAgain[]{ "+" };
 
 // JSON from the environment, or nullopt: empty (absent), unreadable, or nested past a few
 // levels -- picojson recurses per level, so a hostile value would overflow the stack.

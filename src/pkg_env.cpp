@@ -28,15 +28,27 @@ namespace envy {
 
 namespace {
 
-// The names kEnvRunHost gives a child of `p`'s `phase`: a script would wait on the spec or
-// bootstrap member this one builds, or run this SETUP pair -- which `p`'s key marks -- again.
-std::vector<std::string> host_names(pkg *p, pkg_phase phase) {
-  if (phase == pkg_phase::spec_fetch || p->in_any_closure()) { return { kRunChainAny }; }
-  if (phase != pkg_phase::pkg_setup) { return {}; }
-  std::vector<std::string> out{ p->key.canonical() };
+// kEnvRunHost for a child of `p`'s `phase`: a script would wait on the spec or bootstrap
+// member this one builds, or run this SETUP pair, which `p`'s key marks, again.
+std::string run_host(pkg *p, pkg_phase phase, manifest const *m) {
+  auto const *const inherited{ env_get(env_pristine(), kEnvRunHost) };
+  std::string above{ inherited ? *inherited : std::string{} };
+  bool const resolving{ phase == pkg_phase::spec_fetch || p->in_any_closure() };
+  if (!m || !(resolving || phase == pkg_phase::pkg_setup)) { return above; }
+
+  std::string const key{ run_chain_key(m->manifest_path) };
+  auto const add{ [&](std::string const &name) {
+    above = run_chain_with_running(above, key, name);
+  } };
+  if (resolving) {
+    add(kRunChainAny);
+    return above;
+  }
+  std::string const pair{ p->key.canonical() };
+  add(run_chain_running(above, key, pair) ? pair + kRunChainAgain : pair);
   std::lock_guard const deps_lock(p->deps_mutex);
-  for (auto const &[name, _] : p->products) { out.push_back(name); }
-  return out;
+  for (auto const &[name, _] : p->products) { add(name); }
+  return above;
 }
 
 }  // namespace
@@ -149,12 +161,11 @@ shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path con
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
-  if (auto const names{ host_names(p, phase) }; m && !names.empty()) {
-    auto const key{ run_chain_key(m->manifest_path) };
-    auto const *const above{ env_get(env, kEnvRunHost) };
-    std::string chain{ above ? *above : std::string{} };
-    for (auto const &name : names) { chain = run_chain_with_running(chain, key, name); }
-    env_put(env, kEnvRunHost, std::move(chain));
+  // The name `envy bin` is starting is for what it loads, never for what it installs.
+  env_erase(env, kEnvRunCommands);
+  env_erase(env, kEnvRunHost);
+  if (auto host{ run_host(p, phase, m) }; !host.empty()) {
+    env_put(env, kEnvRunHost, std::move(host));
   }
 
   std::vector<std::pair<int, pkg *>> order;

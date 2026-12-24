@@ -361,7 +361,7 @@ std::optional<exec_request> plan_run(
     argv.insert(argv.end(), args.begin(), args.end());
     return exec_request{ .argv = std::move(argv), .from = live, .to = live };
   }
-  // Until the tool execs: whatever loading, resolving or installing runs may ask for `name`.
+  // Until the tool execs: Lua run to load, resolve or plan it may ask for `name`.
   std::optional<env_children_scope> starting{ std::in_place,
                                               kEnvRunHost,
                                               run_chain_with_running(host_above, key, name) };

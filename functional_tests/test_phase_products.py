@@ -914,6 +914,15 @@ class TestPhaseProducts(EnvyTestCase):
                 self.assertEqual(1, len(checks.read_text().splitlines()), "CHECKs run")
         self.assertEqual(["all"], json.loads(out.read_text("utf-8")))
 
+    @staticmethod
+    def wrap_spec() -> str:
+        """local.w@v1: `wrap` runs `uown`, so needs whatever provides it."""
+        return ('IDENTITY = "local.w@v1"\nUSER_MANAGED = true\n'
+                'DEPENDENCIES = { { product = "uown" } }\n'
+                'PRODUCTS = { wrap = { command = { "{{uown}}" } } }\n'
+                "SETUP = { main = { CHECK = function() return true end,\n"
+                "                   INSTALL = function() end } }\n")
+
     @unittest.skipIf(WINDOWS, "POSIX symlinks")
     def test_a_pair_may_run_a_linked_tool_that_needs_it(self):
         """`wrap` runs `uown`, whose pair runs `wrap`: it works once that pair's CHECK
@@ -926,21 +935,49 @@ class TestPhaseProducts(EnvyTestCase):
             f"  INSTALL = [==[wrap /dev/null 2>'{err}' || touch '{done}'\n"
             "    wrap /dev/null ok]==] } }\n",
         )
-        w = self.write_spec(
-            "w.lua",
-            'IDENTITY = "local.w@v1"\nUSER_MANAGED = true\n'
-            'DEPENDENCIES = { { product = "uown" } }\n'
-            'PRODUCTS = { wrap = { command = { "{{uown}}" } } }\n'
-            "SETUP = { main = { CHECK = function() return true end,\n"
-            "                   INSTALL = function() end } }\n",
-        )
+        w = self.write_spec("w.lua", self.wrap_spec())
         m = self.manifest(("local.u@v1", u), ("local.w@v1", w), setup=["main"])
         env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
         self.assertEqual(0, self.run_envy("install", "--sync-only", "--manifest", m,
                                           env=env).returncode)
-        r = self.install(m, env=self.linked(env, "wrap"), timeout=TIMEOUT)
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertIn("a SETUP pair of local.u@v1 runs above this call", err.read_text("utf-8"))
+        env = self.linked(env, "wrap")
+        for argv in ([self.work / "envy-bin" / "envy", "install"], ["wrap", "/dev/null"]):
+            with self.subTest(argv=argv):
+                r = test_config.run([str(a) for a in argv], capture_output=True, text=True,
+                                    env=env, cwd=self.work, timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertIn("a SETUP pair of local.u@v1 runs above this call, which would wait",
+                              err.read_text("utf-8"))
+                err.unlink()
+                done.unlink()
+
+    @unittest.skipIf(WINDOWS, "POSIX symlinks")
+    def test_a_pairs_check_may_run_a_linked_tool_that_needs_it(self):
+        """A CHECK that is its own prerequisite is false, not a fork bomb."""
+        checks = self.work / "checks"
+        u = self.write_spec(
+            "u.lua",
+            'IDENTITY = "local.u@v1"\nUSER_MANAGED = true\nPRODUCTS = { uown = "uown" }\n'
+            f"SETUP = {{ main = {{ CHECK = [==[{self.capped(checks, 'wrap /dev/null x')}]==],\n"
+            "  INSTALL = function() end } }\n",
+        )
+        w = self.write_spec("w.lua", self.wrap_spec())
+        m = self.manifest(("local.u@v1", u), ("local.w@v1", w), setup=["main"])
+        m.write_text(m.read_text("utf-8") + 'COMMANDS = { cmd = { "{{uown}}", "/dev/null" } }\n',
+                     encoding="utf-8")
+        env = {**self.host_tool("uown"), "ENVY_CACHE_ROOT": str(self.cache_root)}
+        self.assertEqual(0, self.run_envy("install", "--sync-only", "--manifest", m,
+                                          env=env).returncode)
+        env = self.linked(env, "wrap", "cmd")
+        for argv, ran in ((["envy-bin/envy", "install"], 6), (["wrap", "/dev/null"], 6),
+                          (["cmd"], 6)):
+            with self.subTest(argv=argv):
+                r = test_config.run(argv, capture_output=True, text=True, env=env,
+                                    cwd=self.work, timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertIn("CHECK is still not satisfied", r.stderr)
+                self.assertEqual(ran, len(checks.read_text().splitlines()), "CHECKs run")
+                checks.unlink()
 
     @unittest.skipIf(WINDOWS, "POSIX symlinks")
     def test_a_manifest_may_run_a_linked_tool_by_name(self):
