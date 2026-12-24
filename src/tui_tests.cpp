@@ -477,12 +477,11 @@ TEST_CASE("no frame hides the cursor a signal handler has shown") {
 
   envy::tui::run(envy::tui::level::TUI_INFO);
   auto const row{ envy::tui::section_create() };
-  envy::tui::section_set_content(
-      row,
-      { .label = "[local.a@v1]",
-        .content =
-            envy::tui::spinner_data{ .text = "busy",
-                                     .start_time = std::chrono::steady_clock::now() } });
+  envy::tui::section_set_content(row,
+                                 { .label = "[local.a@v1]",
+                                   .content = envy::tui::spinner_data{
+                                       .text = "busy",
+                                       .start_time = std::chrono::steady_clock::now() } });
   CHECK(hidden(1, std::chrono::seconds{ 3 }));
   envy::tui::pause_from_signal();
   CHECK_FALSE(hidden(2, std::chrono::milliseconds{ 200 }));

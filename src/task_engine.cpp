@@ -450,9 +450,8 @@ void task_engine::fail_task_with_current_exception(task *t) {
       throw;  // rethrow the in-flight exception to inspect it
     } catch (task_failed_error const &e) {
       return inherit(e);
-    } catch (std::exception const &e) {
-      own = e.what();
-    } catch (...) {}
+    } catch (std::exception const &e) { own = e.what(); } catch (...) {
+    }
     // A Lua call between a wait and here throws anew, around the same words.
     if (t->waited && own.find(t->waited->what()) != std::string::npos) {
       return inherit(*t->waited);

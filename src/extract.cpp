@@ -298,8 +298,8 @@ std::uint64_t archive_create_tar_zst(std::filesystem::path const &output_path,
     } else if (e.is_regular_file()) {
       auto const size{ e.file_size() };
       if (auto key{ size > 0 ? platform::hard_link_key(e.path()) : "" }; !key.empty()) {
-        auto const [first, unseen]{ linked.try_emplace(std::move(key),
-                                                       archived(e.path())) };
+        auto const [first,
+                    unseen]{ linked.try_emplace(std::move(key), archived(e.path())) };
         if (!unseen) {  // extract() counts files, not names
           plan.push_back({ e, AE_IFREG, 0, first->second });
           continue;
@@ -599,9 +599,9 @@ std::uint64_t extract(std::filesystem::path const &archive_path,
     bool const has_data{ !archive_entry_size_is_set(entry) ||
                          archive_entry_size(entry) > 0 };
     la_ssize_t bytes_read{ 0 };
-    while (has_data && (bytes_read = archive_read_data(reader.handle,
-                                                       buffer.data(),
-                                                       buffer.size())) > 0) {
+    while (has_data &&
+           (bytes_read = archive_read_data(reader.handle, buffer.data(), buffer.size())) >
+               0) {
       if (archive_write_data(writer.handle,
                              buffer.data(),
                              static_cast<size_t>(bytes_read)) < 0) {

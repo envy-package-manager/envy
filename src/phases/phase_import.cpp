@@ -61,8 +61,9 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
       take(staging / "pkg", lock.install_dir());
       return depot_import::PKG;
     }
-    if (fs::is_directory(staging / "fetch")) {        // empty when FETCH supplies nothing
-      fs::remove(staging / "fetch" / "envy-complete");  // an older envy's; verbs see fetch/
+    if (fs::is_directory(staging / "fetch")) {  // empty when FETCH supplies nothing
+      fs::remove(staging / "fetch" /
+                 "envy-complete");  // an older envy's; verbs see fetch/
       take(staging / "fetch", lock.fetch_dir());
       lock.mark_fetch_imported();
       return depot_import::FETCH;

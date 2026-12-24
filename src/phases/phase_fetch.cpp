@@ -208,8 +208,9 @@ struct fetch_spec {
   std::string sha256;
 };
 
-// Each attempt fetches into an empty fetch/. What earlier ones left waits beside it, however
-// this one ends, and only a declared file that still matches its sha256 comes back.
+// Each attempt fetches into an empty fetch/. What earlier ones left waits beside it,
+// however this one ends, and only a declared file that still matches its sha256 comes
+// back.
 void set_aside_prior_fetch(cache::scoped_entry_lock const *lock) {
   std::error_code ec;
   std::filesystem::permissions(lock->fetch_dir(),  // a verb may have made it read-only

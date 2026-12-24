@@ -357,7 +357,8 @@ void touch_file(std::filesystem::path const &path) {
   if (!::FlushFileBuffers(h)) {
     DWORD const err{ ::GetLastError() };
     ::CloseHandle(h);
-    ::DeleteFileW(path.c_str());  // the caller fails, and a marker is believed if it exists
+    ::DeleteFileW(
+        path.c_str());  // the caller fails, and a marker is believed if it exists
     throw_system_error(err,
                        std::system_category(),
                        { "Failed to flush file buffers: ", path });

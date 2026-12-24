@@ -171,10 +171,10 @@ void cmd_use::execute() {
   // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
   // no pin to write: it turns an unpublished version into an error here, not a failed
   // bootstrap.
-  auto sums_hex{ cfg_.force ? std::nullopt
-                            : std::optional{ envy_release_fetch_sums_hex(mirror,
-                                                                         cfg_.version,
-                                                                         "use") } };
+  auto sums_hex{ cfg_.force
+                     ? std::nullopt
+                     : std::optional{
+                           envy_release_fetch_sums_hex(mirror, cfg_.version, "use") } };
 
   auto const [content, meta]{ read() };  // again: an edit saved during the fetch counts
 

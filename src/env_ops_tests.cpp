@@ -260,7 +260,7 @@ TEST_CASE("env_for_children: the innermost live install names itself, then the o
     env_erase(rest, kEnvInstalling);
     auto pristine{ env_pristine() };
     env_erase(pristine, kEnvInstalling);
-    CHECK(rest == pristine);  // nothing else changes
+    CHECK(rest == pristine);                              // nothing else changes
     env_children_scope const other{ kEnvRunHost, "{}" };  // each name its own
     CHECK(env_for_children().at(kEnvRunHost) == "{}");
     CHECK(installing() == R"(["/a/envy.lua"])");

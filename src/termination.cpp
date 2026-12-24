@@ -27,7 +27,8 @@ void termination_restore_inherited() {}  // console handlers are never inherited
 
 void termination_block_signals() {}  // the console's handler has a thread to itself
 
-// Nothing here deletes these early: Windows refuses to while a download or a script is open.
+// Nothing here deletes these early: Windows refuses to while a download or a script is
+// open.
 std::filesystem::path termination_list_temp(function_ref<std::filesystem::path()> create,
                                             temp_slot *&) {
   return create();

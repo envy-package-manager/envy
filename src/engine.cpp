@@ -1705,7 +1705,8 @@ engine::weak_pass engine::resolve_weak_references() {
     pkg *provider;  // a product's, as this pass found the graph
   };
 
-  // Nothing the scope reaches has a spec_fetch in flight, so its dependencies are interned.
+  // Nothing the scope reaches has a spec_fetch in flight, so its dependencies are
+  // interned.
   for (pkg *p : std::exchange(weak_started_, {})) { follow_weak_scope(p); }
   for (std::size_t i{ 0 }; i < weak_loaded_.size(); ++i) {
     for (auto const *cfg : weak_loaded_[i]->owned_dependency_cfgs) {

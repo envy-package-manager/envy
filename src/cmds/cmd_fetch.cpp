@@ -64,17 +64,15 @@ void cmd_fetch::execute() {
   bool const replaces{ fs::is_regular_file(existing) };
   auto const dest{ replaces ? fs::canonical(cfg_.destination) : cfg_.destination };
   bool const absent{ !fs::exists(fs::symlink_status(dest, ec)) };
-  bool const tree{
-    local && fs::is_directory(cfg_.manifest_root.value_or(fs::path{}) / source.canonical)
-  };
+  bool const tree{ local && fs::is_directory(cfg_.manifest_root.value_or(fs::path{}) /
+                                             source.canonical) };
   // A clone is made inside its destination, which may be a mount point or a shell's cwd,
   // and moved up whole. The name is fixed so the next run clears what a killed one left.
   scoped_path_cleanup made{ git && absent ? dest : fs::path{} };
-  scoped_path_cleanup temp{
-    git ? dest / (std::string{ kUtilTempPrefix } + "clone")
-    : replaces || (absent && !tree && dest.has_filename()) ? util_temp_sibling(dest)
-                                                           : fs::path{}
-  };
+  scoped_path_cleanup temp{ git ? dest / (std::string{ kUtilTempPrefix } + "clone")
+                            : replaces || (absent && !tree && dest.has_filename())
+                                ? util_temp_sibling(dest)
+                                : fs::path{} };
   if (git) {
     ec = tree_remove_insisting(temp.path());
     if (ec || (!absent && !(fs::is_directory(existing) && fs::is_empty(dest, ec)))) {

@@ -55,10 +55,9 @@ void run_export_phase(pkg *p, engine &eng) {
     auto const lua_acc{ p->lua.lock() };
     sol::state_view const lua{ *lua_acc };
     sol::object obj{ lua["EXPORTABLE"] };
-    return std::pair{
-      obj.valid() && obj.get_type() == sol::type::boolean && obj.as<bool>(),
-      declares_git_source(lua["FETCH"])
-    };
+    return std::pair{ obj.valid() && obj.get_type() == sol::type::boolean &&
+                          obj.as<bool>(),
+                      declares_git_source(lua["FETCH"]) };
   }() };
 
   std::string const prefix{ exportable ? "pkg" : "fetch" };

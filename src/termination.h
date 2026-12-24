@@ -22,16 +22,16 @@ void termination_restore_inherited();
 // Keep the handler off this thread, so that it can wait for something the thread does.
 void termination_block_signals();
 
-// List what `create` makes for the handler to delete, with no moment in between: a file, or
-// a directory once empty. `slot` stays null if there is no room, or on Windows.
+// List what `create` makes for the handler to delete, with no moment in between: a file,
+// or a directory once empty. `slot` stays null if there is no room, or on Windows.
 struct temp_slot;
 std::filesystem::path termination_list_temp(function_ref<std::filesystem::path()> create,
                                             temp_slot *&slot);
 void termination_unlist_temp(temp_slot *slot);
 
 #ifndef _WIN32
-// One script envy is running, in a fixed table the signal handler reads. At most 512 run at
-// once; the next waits for one to end.
+// One script envy is running, in a fixed table the signal handler reads. At most 512 run
+// at once; the next waits for one to end.
 class live_script : unmovable {
  public:
   struct slot;

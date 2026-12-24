@@ -99,7 +99,8 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
                         .hash = text("hash") };
 }
 
-// `name` as if envy had written no script for it: what the caller's PATH holds past envy's.
+// `name` as if envy had written no script for it: what the caller's PATH holds past
+// envy's.
 std::string host_program(std::string const &name,
                          shell_env_t const &live,
                          std::string_view otherwise) {
@@ -107,13 +108,16 @@ std::string host_program(std::string const &name,
   std::error_code ec;
   auto const cwd{ std::filesystem::current_path(ec) };
   auto found{ product_util_find_program(name, { name }, cwd, path ? *path : "", cwd) };
-  if (!found) { throw_runtime_error({ "bin: '", name, "' not found on PATH", otherwise }); }
+  if (!found) {
+    throw_runtime_error({ "bin: '", name, "' not found on PATH", otherwise });
+  }
   return std::move(*found);
 }
 
 // The tool as that phase runs it, in the caller's env and cwd; nothing installs, so a
 // package mid-build runs its own products without re-entering its lock. A name the phase
-// may not run is the host's tool -- unless `product_only`: asked for the product, it fails.
+// may not run is the host's tool -- unless `product_only`: asked for the product, it
+// fails.
 tool_plan plan_phase_tool(engine &eng,
                           manifest const &m,
                           calling_phase const &at,
@@ -362,16 +366,16 @@ std::optional<exec_request> plan_run(
     return exec_request{ .argv = std::move(argv), .from = live, .to = live };
   }
   // Until the tool execs: Lua run to load, resolve or plan it may ask for `name`.
-  std::optional<env_children_scope> starting{ std::in_place,
-                                              kEnvRunHost,
-                                              run_chain_with_running(host_above, key, name) };
-  auto const [m, c]{ cmd_startup_load("bin",
-                                      found,
-                                      cmd_resolve("bin",
-                                                  found,
-                                                  cli_cache_root,
-                                                  cmd_load::MUTATE),
-                                      cmd_load::MUTATE) };
+  std::optional<env_children_scope> starting{
+    std::in_place,
+    kEnvRunHost,
+    run_chain_with_running(host_above, key, name)
+  };
+  auto const [m, c]{ cmd_startup_load(
+      "bin",
+      found,
+      cmd_resolve("bin", found, cli_cache_root, cmd_load::MUTATE),
+      cmd_load::MUTATE) };
 
   std::string const digest{ marker_digest(*m, *c) };
   std::string const installed_above{ env_text(live, kEnvRunInstalled) };
