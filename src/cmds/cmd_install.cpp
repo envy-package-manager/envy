@@ -18,6 +18,7 @@
 #include "cli_parse.h"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <iterator>
 #include <memory>
@@ -175,7 +176,11 @@ bool install_project(cmd_install::cfg const &cfg,
   eng.set_quiet_idle_outcomes(for_run);
   if (cfg.ignore_depot) { eng.set_ignore_depot(true); }
 
-  update_luarc_types_path(manifest_dir, m.meta);
+  try {
+    update_luarc_types_path(manifest_dir, m.meta);
+  } catch (std::exception const &e) {  // an editor's completion; packages don't need it
+    tui::warn("install: cannot update .luarc.json: %s", e.what());
+  }
   // Prune only from envy.lua's whole graph: '--manifest ci.lua' shares its bin dir.
   bool const whole{ cfg.queries.empty() && m.manifest_path.filename() == "envy.lua" };
   auto const all_products{ [&] {

@@ -551,7 +551,7 @@ Option B: Accept per-machine paths (simpler)
 
 ## .luarc.json Updates
 
-`envy init` writes `.luarc.json` only if absent, else prints the `workspace.library` entries to add; a stamping `install` then rewrites only envy's types paths.
+`envy init` writes `.luarc.json` only if absent, else prints the `workspace.library` entries to add; a stamping `install` then rewrites only envy's types paths. A `.luarc.json` or `.gitignore` envy can't write is a warning.
 
 ---
 

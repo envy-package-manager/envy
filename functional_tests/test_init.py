@@ -112,15 +112,15 @@ class TestEnvyInit(EnvyTestCase):
 
     def test_a_failed_init_leaves_no_manifest(self) -> None:
         """envy.lua is written last, so an init that fails can be rerun, not refused."""
-        (self._project_dir / ".git").mkdir(parents=True)
-        (self._project_dir / ".gitignore").mkdir()  # appending to it fails
+        launcher = self._bin_dir / ("envy.bat" if sys.platform == "win32" else "envy")
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("theirs\n")
         result = self._run_init()
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("is a directory", result.stderr)
-        self.assertIn(".gitignore", result.stderr)
+        self.assertIn("not envy-managed", result.stderr)
         self.assertFalse((self._project_dir / "envy.lua").exists())
 
-        (self._project_dir / ".gitignore").rmdir()
+        launcher.unlink()
         result = self._run_init()
         self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
 
@@ -687,6 +687,21 @@ class TestEnvyInitGitignore(EnvyTestCase):
         self._init()
         self.assertTrue(self._gitignore.is_symlink(), "the link became a file")
         self.assertEqual(["out/", *self._ENTRIES], shared.read_text().splitlines())
+
+    @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0, "root writes anywhere")
+    def test_a_link_into_a_read_only_directory_only_warns(self) -> None:
+        """The project is complete without it."""
+        shared = self._temp_dir / "ro" / "ignores"
+        shared.parent.mkdir()
+        shared.write_text("out/\n")
+        self._gitignore.symlink_to(shared)
+        shared.parent.chmod(0o555)
+        self.addCleanup(shared.parent.chmod, 0o755)
+        result = self._init()
+        self.assertIn(".gitignore", result.stderr)
+        self.assertIn("Permission denied", result.stderr)
+        self.assertEqual("out/\n", shared.read_text())
+        self.assertTrue((self._project_dir / "envy.lua").exists())
 
     def test_leaves_the_file_alone_when_already_ignored(self) -> None:
         original = ".envy/\n.envy-cache-*\nout/\n"

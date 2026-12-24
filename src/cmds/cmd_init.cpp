@@ -15,6 +15,7 @@
 #include "cli_parse.h"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -343,7 +344,11 @@ void cmd_init::execute() {
   }
 
   write_luarc(cfg_.project_dir, envy_meta{});
-  ensure_gitignore_entries(cfg_.project_dir);
+  try {
+    ensure_gitignore_entries(cfg_.project_dir);
+  } catch (std::exception const &e) {  // the project works without it
+    tui::warn("init: cannot update .gitignore: %s", e.what());
+  }
   // Last: a failed init leaves no envy.lua for the one-shot check to refuse a rerun on.
   write_manifest(cfg_.project_dir,
                  relative_bin,
