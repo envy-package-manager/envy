@@ -1016,5 +1016,72 @@ class TestLocalBundleSha256(EnvyTestCase):
                 self.assertIn("is a directory; sha256 pins an archive", run.stderr)
 
 
+class TestTwoProjectsOneCache(EnvyTestCase):
+    """Two projects may give one bundle identity different bytes, from the same place in
+    each: neither may be served the other's. Checkouts of one project still share."""
+
+    def project(self, spec: str, bundle: str) -> Path:
+        """A project whose bundle, `bundle`, is to hold local.<spec>@v1 alone."""
+        root = self.make_temp_dir("project")
+        (root / "specs").mkdir()
+        (root / "specs" / "envy-bundle.lua").write_text(self.index(spec))
+        (root / "specs" / "s.lua").write_text(self.body(spec))
+        with tarfile.open(root / "specs.tar", "w") as tar:
+            for f in ("envy-bundle.lua", "s.lua"):
+                info = tarfile.TarInfo(f)  # no times: checkouts agree on the bytes
+                info.size = (root / "specs" / f).stat().st_size
+                tar.addfile(info, (root / "specs" / f).open("rb"))
+        return self.write_manifest(
+            f'BUNDLES = {{ b = {{ identity = "local.b@v1", source = {bundle} }} }}\n'
+            f'PACKAGES = {{ {{ spec = "local.{spec}@v1", bundle = "b", setup = {{ "main" }} }},\n'
+            f'  {{ spec = "local.dep@v1", source = "{self.lua_path(self.dep)}" }} }}\n', root)
+
+    def setUp(self):
+        super().setUp()
+        self.dep = self.write_spec("dep.lua", self.body("dep") + "OPTIONS = { v = {} }\n")
+
+    @staticmethod
+    def index(spec: str) -> str:
+        return f'BUNDLE = "local.b@v1"\nSPECS = {{ ["local.{spec}@v1"] = "s.lua" }}\n'
+
+    @staticmethod
+    def body(spec: str) -> str:
+        return (f'IDENTITY = "local.{spec}@v1"\nUSER_MANAGED = true\nSETUP = {{ main = {{'
+                " CHECK = function() return false end, INSTALL = function() end } }\n")
+
+    def check(self, bundle, entries: int) -> None:
+        """Projects x, x again and y all get their own bundle, in `entries` of them."""
+        for spec in ("x", "x", "y"):
+            run = self.install(self.project(spec, bundle(spec)))
+            self.assertEqual(0, run.returncode, f"{spec}: {run.stderr}")
+        self.assertEqual(entries, len(self.spec_entries("local.b@v1")))
+
+    def fetch(self, body: str, dependencies: str = "") -> str:
+        return (f"{{ dependencies = {{ {dependencies} }}, fetch = function(tmp)\n{body}\n"
+                'envy.commit_fetch({ "envy-bundle.lua", "s.lua" }) end }')
+
+    def test_an_archive_at_one_place(self):
+        self.check(lambda _: '"specs.tar"', 2)
+
+    def test_a_fetch_function_in_one_place(self):
+        self.check(lambda spec: self.fetch(
+            f"envy.write(tmp .. '/envy-bundle.lua', [==[{self.index(spec)}]==])\n"
+            f"envy.write(tmp .. '/s.lua', [==[{self.body(spec)}]==])"), 2)
+
+    def test_a_fetch_function_reading_its_project(self):
+        self.check(lambda _: self.fetch(
+            "envy.copy(envy.PROJECT_ROOT .. '/specs/envy-bundle.lua', tmp .. '/envy-bundle.lua')\n"
+            "envy.copy(envy.PROJECT_ROOT .. '/specs/s.lua', tmp .. '/s.lua')"), 3)
+
+    def test_a_fetch_functions_dependencies(self):
+        dep = f'{{ spec = "local.dep@v1", source = "{self.lua_path(self.dep)}", options = {{ v = "%s" }} }}'
+        body = (f"envy.write(tmp .. '/envy-bundle.lua', [==[{self.index('x')}]==])\n"
+                f"envy.write(tmp .. '/s.lua', [==[{self.body('x')}]==])")
+        for v in "112":
+            run = self.install(self.project("x", self.fetch(body, dep % v)))
+            self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(2, len(self.spec_entries("local.b@v1")))
+
+
 if __name__ == "__main__":
     unittest.main()

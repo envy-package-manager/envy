@@ -205,26 +205,27 @@ SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }
     # -- a retry starts from nothing -----------------------------------------
 
     def test_a_retry_keeps_nothing_the_failed_fetch_committed(self):
-        """An edited fetch function lands on the same entry. What the failed one committed
-        neither blocks the retry (a directory) nor joins the spec directory (stale.lua)."""
-
-        def entry(names: str, tail: str) -> str:
-            return f"""  {{ spec = "local.cf_child@v1", source = {{
+        """What the failed fetch committed neither blocks the next (a directory) nor joins
+        the spec directory (stale.lua)."""
+        better = self.work / "better"
+        entry = f"""  {{ spec = "local.cf_child@v1", source = {{
     fetch = function(tmp_dir, options)
       envy.write(tmp_dir .. "/stale.lua", "-- an earlier attempt's")
       envy.write(tmp_dir .. "/lib/helper.lua", "return 1")
       envy.write(tmp_dir .. "/spec.lua", {CHILD_SPEC_LUA})
-      envy.commit_fetch({{ {names} }})
-      {tail}
+      envy.commit_fetch({{ "spec.lua", "lib" }})
+      if not io.open("{self.lua_path(better)}") then
+        envy.commit_fetch("stale.lua")
+        error("hiccup")
+      end
     end }} }},"""
 
-        run = self.run_parent(
-            self.parent_spec(entry('"spec.lua", "lib", "stale.lua"', 'error("hiccup")'))
-        )
+        run = self.run_parent(self.parent_spec(entry))
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn("hiccup", run.stderr)
 
-        run = self.run_parent(self.parent_spec(entry('"spec.lua", "lib"', "")))
+        better.touch()
+        run = self.run_parent(self.parent_spec(entry))
         self.assertEqual(0, run.returncode, run.stderr)
         pkg = self.spec_entries("local.cf_child@v1")[0] / "pkg"
         self.assertEqual(["lib", "spec.lua"], sorted(p.name for p in pkg.iterdir()))
@@ -236,26 +237,28 @@ SETUP = {{ m = {{ CHECK = function() return true end, INSTALL = function() end }
             "CHECK = function() return true end, INSTALL = function() end } }"
         )
 
-        def manifest(names: str, tail: str):
-            return self.write_manifest(
-                f"""PACKAGES = {{ {{ spec = "{spec}", setup = {{ "m" }}, bundle = {{
+        better = self.work / "better"
+        manifest = self.write_manifest(
+            f"""PACKAGES = {{ {{ spec = "{spec}", setup = {{ "m" }}, bundle = {{
   identity = "{bundle}", source = {{ fetch = function(tmp_dir)
     envy.write(tmp_dir .. "/stale.lua", "-- an earlier attempt's")
     envy.write(tmp_dir .. "/specs/s.lua", [[{spec_lua}]])
     envy.write(tmp_dir .. "/envy-bundle.lua",
       [[BUNDLE = "{bundle}" SPECS = {{ ["{spec}"] = "specs/s.lua" }}]])
-    envy.commit_fetch({{ {names} }})
-    {tail}
+    envy.commit_fetch({{ "envy-bundle.lua", "specs" }})
+    if not io.open("{self.lua_path(better)}") then
+      envy.commit_fetch("stale.lua")
+      error("hiccup")
+    end
   end }} }} }} }}
 """
-            )
-
-        names = '"envy-bundle.lua", "specs"'
-        run = self.install(manifest(names + ', "stale.lua"', 'error("hiccup")'))
+        )
+        run = self.install(manifest)
         self.assertNotEqual(0, run.returncode, run.stderr)
         self.assertIn("hiccup", run.stderr)
 
-        run = self.install(manifest(names, ""))
+        better.touch()
+        run = self.install(manifest)
         self.assertEqual(0, run.returncode, run.stderr)
         pkg = self.spec_entries(bundle)[0] / "pkg"
         self.assertEqual(["envy-bundle.lua", "specs"], sorted(p.name for p in pkg.iterdir()))

@@ -93,6 +93,7 @@ struct pkg_cfg : unmovable {
   struct local_source {
     std::filesystem::path file_path;   // Can be file or directory
     std::filesystem::path declared{};  // key form: project-relative, or canonical absolute
+    std::string sha256{};  // of a project's own archive: another's has the same `declared`
   };
 
   struct git_source {
@@ -102,7 +103,9 @@ struct pkg_cfg : unmovable {
     std::optional<glob_filter> submodules;  // none when unset, all when empty
   };
 
-  struct fetch_function {};  // Spec defines custom fetch()
+  struct fetch_function {     // Spec defines custom fetch()
+    std::string fingerprint;  // sol_util_fingerprint's
+  };
 
   struct weak_ref {};  // Reference-only or weak dependency (no source)
 
@@ -112,6 +115,7 @@ struct pkg_cfg : unmovable {
     // Which parsed declaration this is. Copies of one `source = { fetch = ... }` share
     // it — one alias reached twice is one declaration — two parses never do.
     std::uint64_t decl_id{ next_custom_fetch_decl_id() };
+    std::string fingerprint;  // the function's, by sol_util_fingerprint
   };
 
   // Bundle source: spec comes from within a bundle

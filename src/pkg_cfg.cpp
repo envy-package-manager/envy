@@ -100,7 +100,10 @@ pkg_cfg::source_t parse_source_table(sol::table const &source_table,
           "a URL or path is written as a plain string" });
   }
 
-  return pkg_cfg::fetch_function{};  // Custom source fetch - no URL-based source
+  return pkg_cfg::fetch_function{
+    // Custom source fetch - no URL-based source
+    .fingerprint = sol_util_fingerprint(source_table["fetch"], origin.project_root())
+  };
 }
 
 // Parse source string (URI-based sources)
@@ -851,7 +854,8 @@ pkg_source_match pkg_cfg_source_compare(pkg_cfg::source_t const &lhs,
           [&](pkg_cfg::git_source const &a) {
             return same(a == std::get<pkg_cfg::git_source>(rhs));
           },
-          // A Lua closure has no fingerprint; both were written to produce this spec.
+          // Which of two functions is right no one can say; both were written to produce
+          // this spec.
           [](pkg_cfg::fetch_function const &) { return pkg_source_match::INCOMPARABLE; },
           [](pkg_cfg::weak_ref const &) { return pkg_source_match::SAME; },
           [&](pkg_cfg::bundle_source const &a) {
@@ -883,7 +887,8 @@ std::string source_key(pkg_cfg::git_source const &g) {
 }
 
 std::string source_key(pkg_cfg::local_source const &l) {
-  return "local\n" + (l.declared.empty() ? l.file_path : l.declared).generic_string();
+  return "local\n" + (l.declared.empty() ? l.file_path : l.declared).generic_string() +
+         "\n" + l.sha256;
 }
 
 std::string custom_fetch_source_key(pkg_cfg const &cfg) {
@@ -894,7 +899,14 @@ std::string custom_fetch_source_key(pkg_cfg const &cfg) {
                                      pkg_cfg::declaring_project_root(cfg)) };
     return (rel ? *rel : util_canonical_path(cfg.declaring_file_path)).generic_string();
   }() };
-  return "fetch\n" + declarer + "\n" + cfg.identity + "\n" + cfg.serialized_options;
+  auto const *const bundle{ std::get_if<pkg_cfg::bundle_source>(&cfg.source) };
+  std::string key{
+    "fetch\n" + declarer + "\n" + cfg.identity + "\n" + cfg.serialized_options + "\n" +
+    (bundle ? std::get<pkg_cfg::custom_fetch_source>(bundle->fetch_source).fingerprint
+            : std::get<pkg_cfg::fetch_function>(cfg.source).fingerprint)
+  };
+  for (auto const *dep : cfg.source_dependencies) { (key += "\n") += dep->format_key(); }
+  return key;
 }
 
 }  // namespace envy

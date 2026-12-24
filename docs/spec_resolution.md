@@ -48,9 +48,10 @@ fallback must have them too. Without `options` any variant does, and two are amb
 
 `resolve_graph` interns every root before starting any worker (so each manifest entry's
 SETUP selection is merged before a dependency thread can race it), interns and flags
-`DEFAULT_SHELL`'s `DEPENDS` (interned only — the `#default_shell` task starts them, so a run
-that needs no shell never builds the interpreter), then starts each root toward
-`spec_fetch`. `PACKAGE_DEPOTS`' `DEPENDS` join when the `#depot` task starts.
+`DEFAULT_SHELL`'s `DEPENDS` (their specs load, for the hashes that name them; the
+`#default_shell` task runs them further, so a run that needs no shell never builds the
+interpreter), then starts each root toward `spec_fetch`. `PACKAGE_DEPOTS`' `DEPENDS` join when
+the `#depot` task starts, or here under a `DEFAULT_SHELL` function (`docs/architecture.md`).
 
 Each `spec_fetch`:
 1. fetches the spec (declarative source, custom fetch, or a spec out of a bundle);
@@ -67,7 +68,7 @@ reuses. Two cfgs on one key must agree on their source (see below).
 Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution pass,
 repeat while it makes progress. The first pass with a reference to answer loads the rest of
 the manifest's host entries instead, so `install a` and a whole `install` build the same `a`;
-without one, `install a` reads no spec `a` doesn't reach. A pass answers open references one after another, each
+without one, or a `DEFAULT_SHELL` function, `install a` reads no spec `a` doesn't reach. A pass answers open references one after another, each
 seeing the fallbacks before it: of two consumers of a missing package, the first spawns its
 fallback and the second shares it. The winner is in the hash, so consumers go in package-key
 order, never in the order their specs loaded. A fallback answers a name at once but a product
@@ -174,9 +175,9 @@ because nothing could ever find the closure again to call it.
   same holds transitively — no package in the closure may hold a weak reference.
 - Sibling fetches declared in one file serialize on that file's Lua lock. It cannot be
   released around the call: the closure, its upvalues and the options all live there.
-- The cache entry is keyed on declaring file + identity + options, a closure having no
-  fingerprint. Two option variants of one entry therefore fetch separately; editing the
-  function body in place reuses the entry.
+- The cache entry is keyed on declaring file + identity + options + `source.dependencies` +
+  the function (`docs/cache.md`, Keys): two option variants of one entry fetch separately,
+  and so does an edited function.
 - `spec.lua` is required. Every other committed file survives beside it, so `require` and
   `envy.loadenv` reach the siblings.
 

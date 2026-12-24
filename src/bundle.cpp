@@ -230,8 +230,9 @@ pkg_cfg::bundle_source bundle::parse_source(std::string identity,
     }
     return { .bundle_identity = std::move(identity),
              .fetch_source = pkg_cfg::custom_fetch_source{
-                 .dependencies =
-                     pkg_cfg::parse_fetch_dependencies(fetch_table, origin) } };
+                 .dependencies = pkg_cfg::parse_fetch_dependencies(fetch_table, origin),
+                 .fingerprint =
+                     sol_util_fingerprint(fetch_table["fetch"], origin.project_root()) } };
   }
 
   if (!source.valid() || source.get_type() == sol::type::lua_nil) {
@@ -363,6 +364,9 @@ void bundle_fetch_payload(pkg_cfg::bundle_source const &src,
           },
           [&](pkg_cfg::local_source const &local) {
             extract(local.file_path, install_dir);  // a directory is read in place instead
+            if (!local.sha256.empty()) {            // still what the entry's key says
+              sha256_verify(local.sha256, sha256(local.file_path));
+            }
           },
           [&](pkg_cfg::git_source const &git) {
             fetch_one(fetch_request_git{ .source = git.url,
@@ -397,7 +401,14 @@ pkg_cfg::local_source bundle_local_source(uri_info const &info,
   std::filesystem::path const pinned{ util_canonical_path_keep_leaf(  // opened as keyed
       relative ? origin.anchor.parent_path() / written : written) };
   auto const inside{ util_path_inside(pinned, origin.project_root()) };
-  return { .file_path = pinned, .declared = inside ? *inside : pinned };
+  if (!inside) { return { .file_path = pinned, .declared = pinned }; }
+  return { .file_path = pinned, .declared = *inside, .sha256 = [&] {
+            if (std::error_code ec; !std::filesystem::is_regular_file(pinned, ec)) {
+              return std::string{};
+            }
+            auto const digest{ sha256(pinned) };
+            return util_bytes_to_hex(digest.data(), digest.size());
+          }() };
 }
 
 std::filesystem::path const *bundle_local_dir(pkg_cfg::bundle_source const &src) {

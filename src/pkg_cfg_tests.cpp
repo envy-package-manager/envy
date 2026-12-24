@@ -954,14 +954,18 @@ TEST_CASE("source_key tells an include of '!x' from an exclude of 'x'") {
 }
 
 TEST_CASE("source_key holds no checkout location") {
-  // A local path keys project-relative, so two checkouts of one project share it.
+  // A project's archive keys on its place there and its bytes, so checkouts share it.
   envy::pkg_cfg::local_source const a{ .file_path = "/a/proj/vendor/b.tar.gz",
-                                       .declared = "vendor/b.tar.gz" };
-  envy::pkg_cfg::local_source const b{ .file_path = "/b/proj/vendor/b.tar.gz",
-                                       .declared = "vendor/b.tar.gz" };
+                                       .declared = "vendor/b.tar.gz",
+                                       .sha256 = "ab" };
+  envy::pkg_cfg::local_source b{ .file_path = "/b/proj/vendor/b.tar.gz",
+                                 .declared = "vendor/b.tar.gz",
+                                 .sha256 = "ab" };
   CHECK(envy::source_key(a) == envy::source_key(b));
+  b.sha256 = "cd";
+  CHECK(envy::source_key(a) != envy::source_key(b));
   CHECK(envy::source_key(envy::pkg_cfg::local_source{ .file_path = "/x/y" }) ==
-        "local\n/x/y");
+        "local\n/x/y\n");
 
   // A file pinned by sha256 keys on the hash; a URL keeps its URL.
   envy::pkg_cfg::remote_source const pinned_a{ .url = "file:///a/s.lua", .sha256 = "ab" };
