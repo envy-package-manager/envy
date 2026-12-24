@@ -164,9 +164,11 @@ void cmd_use::execute() {
           "\"\n       to the manifest header." });
   }
 
-  auto const mirror{ cfg_.mirror
-                         ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
-                         : envy_release_mirror(std::getenv("ENVY_MIRROR"), asked.mirror) };
+  auto const mirror_of{ [this](envy_meta const &m) {
+    return cfg_.mirror ? std::string{ envy_release_strip_trailing_slashes(*cfg_.mirror) }
+                       : envy_release_mirror(std::getenv("ENVY_MIRROR"), m.mirror);
+  } };
+  auto const mirror{ mirror_of(asked) };
 
   // Network before file, so a failed fetch leaves the manifest as it was. Worth doing with
   // no pin to write: it turns an unpublished version into an error here, not a failed
@@ -177,6 +179,11 @@ void cmd_use::execute() {
                            envy_release_fetch_sums_hex(mirror, cfg_.version, "use") } };
 
   auto const [content, meta]{ read() };  // again: an edit saved during the fetch counts
+  if (!cfg_.force && mirror_of(meta) != mirror) {  // its release may be another build's
+    throw_runtime_error({ "use: '@envy mirror' changed while SHA256SUMS was fetched from ",
+                          mirror,
+                          "; the manifest is as you saved it. Run it again" });
+  }
 
   // The manifest keeps whatever it chose: gaining or losing attestation is never a side
   // effect of changing versions.

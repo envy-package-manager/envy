@@ -938,7 +938,7 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
       nullptr,
       nullptr,
       TRUE,
-      CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
           (interactive ? 0 : CREATE_NO_WINDOW),  // which would hide envy's console
       env_block.empty() ? nullptr : env_block.data(),
       cwd_ptr,
@@ -953,20 +953,29 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
                          cfg.cwd ? " in " + cfg.cwd->string() : std::string{} });
   }
 
-  // Add process to job object to ensure child dies when envy terminates
-  if (g_job_object && !::AssignProcessToJobObject(g_job_object, pi.hProcess)) {
-    // Log warning but continue - non-fatal, worst case is orphaned child on Ctrl+C
-    // (This should never fail in practice unless job was closed or process already exited)
-  }
+  handle_closer process{ pi.hProcess };
+  handle_closer thread{ pi.hThread };
 
   // Whatever a detached script starts, so that its failure can take all of it down.
   handle_closer const group{ cfg.terminal == shell_terminal::DETACHED
                                  ? ::CreateJobObjectW(nullptr, nullptr)
                                  : nullptr };
-  if (group.get()) { ::AssignProcessToJobObject(group.get(), pi.hProcess); }
 
-  handle_closer process{ pi.hProcess };
-  handle_closer thread{ pi.hThread };
+  // Both before it runs: a process it had already started would be in neither. The first
+  // ends with envy.
+  for (HANDLE const job : { g_job_object, group.get() }) {
+    if (job && !::AssignProcessToJobObject(job, process.get())) {
+      tui::warn("what this script starts may outlive it: %s",
+                std::system_category().message(::GetLastError()).c_str());
+    }
+  }
+  if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+    DWORD const err{ ::GetLastError() };
+    ::TerminateProcess(process.get(), 1);
+    throw_system_error(err,
+                       std::system_category(),
+                       { "cannot start ", wstring_to_utf8(command_line) });
+  }
 
   // Parent no longer needs these handles
   stdin_handle.reset();

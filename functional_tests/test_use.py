@@ -257,6 +257,19 @@ class UseTests(EnvyTestCase):
         self.assertNotEqual(0, run.returncode)
         self.assertNotIn("@envy version", path.read_text(encoding="utf-8"))
 
+    def test_a_mirror_changed_during_the_fetch_gets_no_pin_from_the_old_one(self):
+        header = f'-- @envy version "0.1.5"\n-- @envy sha256sums "{_STALE_PIN}"\n'
+        path = self.manifest(header + '-- @envy mirror "@old"\n')
+        old = self.saving_mirror(path, "/moved-from", "/moved-to")
+        path.write_text(path.read_text(encoding="utf-8").replace("@old", f"{old}/moved-from"),
+                        encoding="utf-8")
+
+        run = self.use(path)
+
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("'@envy mirror' changed", run.stderr)
+        self.assertIn(header, path.read_text(encoding="utf-8"))
+
     def test_subproject_edits_the_nearest_manifest(self):
         root = self.manifest('-- @envy version "0.1.5"\n-- @envy root "true"\n')
         nested = self.manifest(
