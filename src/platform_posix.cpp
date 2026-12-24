@@ -221,12 +221,20 @@ std::unique_ptr<file_lock::impl> file_lock::acquire(std::filesystem::path const 
     // open-ended — the only kind worth announcing. The mutex above serializes threads of
     // this run, which the engine already keys apart, so it stays silent.
     if (::fcntl(fd, F_SETLK, &fl) == -1) {
-      bool const held{ errno == EAGAIN || errno == EACCES };
+      bool held{ errno == EAGAIN || errno == EACCES };
       if (held && !wait) {
         ::close(fd);
         return nullptr;
       }
-      if (held && on_contended) { on_contended(); }
+      try {
+        while (held && on_contended && on_contended()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds{ 100 });
+          held = ::fcntl(fd, F_SETLK, &fl) == -1;
+        }
+      } catch (...) {
+        ::close(fd);
+        throw;
+      }
 
       // The kernel's deadlock check treats each process as one owner, so two envys can
       // hit EDEADLK on a cycle no thread is in. No waiter here holds a lock: retry.

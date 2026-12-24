@@ -25,6 +25,8 @@ void termination_handler_install() { ::SetConsoleCtrlHandler(console_ctrl_handle
 
 void termination_restore_inherited() {}  // console handlers are never inherited
 
+bool termination_in_background() { return false; }
+
 void termination_block_signals() {}  // the console's handler has a thread to itself
 
 // Nothing here deletes these early: Windows refuses to while a download or a script is
@@ -453,6 +455,12 @@ void termination_handler_install() {
 
 void termination_restore_inherited() {
   for (auto const &h : s_handled) { ::sigaction(h.sig, &h.inherited, nullptr); }
+}
+
+bool termination_in_background() {
+  return std::ranges::any_of(s_handled, [](handled_signal const &h) {
+    return h.sig == SIGINT && h.inherited.sa_handler == SIG_IGN;
+  });
 }
 
 void termination_block_signals() {

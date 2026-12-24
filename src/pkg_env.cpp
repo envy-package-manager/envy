@@ -13,6 +13,7 @@
 #include "product_expand.h"
 #include "run_chain.h"
 #include "sol_util.h"
+#include "termination.h"
 #include "tui.h"
 #include "tui_actions.h"
 #include "util.h"
@@ -20,7 +21,10 @@
 #include "picojson.h"
 #include "sol/sol.hpp"
 
+#include <chrono>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -59,10 +63,28 @@ platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
                                                   std::string_view work,
                                                   tui::section_handle section,
                                                   std::string what) {
-  if (pkg_runs_above(p, work)) {
-    what += ", which started this call: if it waits for this too, neither will end";
+  if (!pkg_runs_above(p, work)) {
+    return tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what));
   }
-  return tui_actions::lock_wait_spinner(section, p->cfg->identity, std::move(what));
+
+  auto show{ tui_actions::lock_wait_spinner(section,
+                                            p->cfg->identity,
+                                            what + ", which started this call") };
+  if (termination_in_background()) { return show; }
+
+  using clock = std::chrono::steady_clock;
+  return [show = std::move(show),
+          what = std::move(what),
+          since = std::optional<clock::time_point>{}]() mutable {
+    if (!since) {
+      since = clock::now();
+      if (show) { show(); }
+    }
+    if (clock::now() - *since < std::chrono::seconds{ 10 }) { return true; }
+    throw_runtime_error({ what,
+                          " started this call and is waiting for it, so neither can end: "
+                          "its scripts cannot use what they are still setting up" });
+  };
 }
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
@@ -176,7 +198,7 @@ shell_env_t pkg_env_for_phase(pkg *p,
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
-  if (m && (phase == pkg_phase::spec_fetch || !work.empty() || p->in_any_closure())) {
+  if (m) {
     std::string const key{ run_chain_key(m->manifest_path) };
     auto const add{ [&](std::string const &mark) {
       auto const *const above{ env_get(env, kEnvRunsAbove) };

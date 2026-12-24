@@ -136,6 +136,7 @@ install_lock_scope::install_lock_scope(char const *cmd,
         tui::info("%s: waiting for another envy installing %s",
                   cmd,
                   m.manifest_path.string().c_str());
+        return false;
       }) } {
   if (lock_) {
     installing_.emplace(run_chain_with_installing(above_, key_));

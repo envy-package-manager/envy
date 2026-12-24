@@ -968,10 +968,31 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertEqual("pinned\n", (self.work / "out").read_text())
         self.assertEqual("x\n", (self.work / "runs").read_text())
 
+    def test_waiting_for_a_call_that_waits_for_it_fails(self):
+        """bin/zz needs the pair running it done, and the pair needs bin/zz done. Neither
+        could end, so the call gives up and says why, and the pair fails with it."""
+        zz = f"& {self.work}\\envy-bin\\zz.exe" if WINDOWS else f"{self.work}/envy-bin/zz"
+        own = self.printer("own", "zz", (
+            f'SETUP = {{ main = {{ CHECK = "exit 1", INSTALL = [==[{zz}]==] }} }}\n'))
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own, ["main"])))
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("setup:main started this call and is waiting for it", r.stderr)
+
+    def test_a_build_that_asks_for_its_own_package_fails(self):
+        """The same deadlock from an ordinary build, through another command."""
+        ask = (f"{'& ' if WINDOWS else ''}'{self.envy}' --cache-root '{self.cache_root}'"
+               f" package local.own@v1 --manifest '{self.work / 'envy.lua'}'")
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\n'
+            f"BUILD = [==[{ask}]==]\n" + NOTHING_TO_INSTALL)
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own)))
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("local.own@v1 started this call and is waiting for it", r.stderr)
+
     @unittest.skipIf(WINDOWS, "POSIX shell text")
-    def test_a_wait_on_its_own_caller_says_so(self):
-        """bin/zz needs the pair running it done. If the pair waits for it too, that is a
-        hang, and the row says why; only the pair knows, and this one does not."""
+    def test_a_call_left_behind_waits_for_its_caller(self):
+        """The same call in the background is no deadlock: it runs once the pair is done."""
         err, waited = self.work / "err", self.work / "waited"
         own = self.printer("own", "zz", (
             'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'

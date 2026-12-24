@@ -566,6 +566,7 @@ platform::file_lock::contended_cb_t lock_wait_spinner(tui::section_handle sectio
                             .content = tui::spinner_data{
                                 .text = "waiting for another envy to release " + what,
                                 .start_time = std::chrono::steady_clock::now() } });
+    return false;
   };
 }
 

@@ -40,9 +40,10 @@ namespace envy::platform {
 
 class file_lock : uncopyable {
  public:
-  // Called once before blocking, when the lock is already held. That wait is unbounded —
-  // another envy owns the entry — so a caller can draw a row instead of looking hung.
-  using contended_cb_t = std::function<void()>;
+  // Called when another envy already holds the lock, so a caller can draw a row instead of
+  // looking hung. False blocks for however long that takes; true asks again in a moment,
+  // for one that may yet give up, by throwing.
+  using contended_cb_t = std::function<bool()>;
 
   explicit file_lock(std::filesystem::path const &path, contended_cb_t on_contended = {});
   ~file_lock();

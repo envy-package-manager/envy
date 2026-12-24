@@ -19,6 +19,10 @@ void termination_handler_install();
 // survives exec, so a tool behind `| head` would never die. POSIX only.
 void termination_restore_inherited();
 
+// Whether a shell left this process running and went on, which it marks by an ignored
+// SIGINT. Never on Windows, where nothing marks one.
+bool termination_in_background();
+
 // Keep the handler off this thread, so that it can wait for something the thread does.
 void termination_block_signals();
 
