@@ -34,7 +34,7 @@ function envy.warn(msg) end
 ---@param msg string
 function envy.error(msg) end
 
----Write directly to stdout (bypasses TUI)
+---Write to stdout, in order with the log lines; a failed write fails the command
 ---@param msg string
 function envy.stdout(msg) end
 
@@ -437,7 +437,8 @@ FETCH = {}
 
 ---@alias envy.stage_opts envy.extract_all_opts
 
----STAGE phase: declarative options, shell script string or function; a returned string runs as shell
+---STAGE phase: declarative options, shell script string or function; a returned string runs as shell.
+---STAGE, BUILD and INSTALL scripts all run in stage_dir and find the fetched files at ../../fetch.
 ---@type envy.stage_opts|string|fun(fetch_dir: string, stage_dir: string, tmp_dir: string, options: table): string?
 STAGE = {}
 

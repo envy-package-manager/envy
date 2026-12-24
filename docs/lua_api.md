@@ -49,7 +49,7 @@ envy.debug(msg)  -- Decision narrative (shown with --verbose)
 envy.info(msg)   -- Informational
 envy.warn(msg)   -- Warning
 envy.error(msg)  -- Error (does not throw)
-envy.stdout(msg) -- Direct stdout (bypasses TUI)
+envy.stdout(msg) -- Stdout, in order with the log lines; a failed write fails the command
 ```
 
 `bin`, `activate`, `package`, `product` and `export` keep stdout for the tool or the value
@@ -136,7 +136,8 @@ if res.exit_code ~= 0 then error("foo not installed") end
 
 **Default cwd by phase:**
 - FETCH: tmp_dir
-- STAGE/BUILD/INSTALL: stage_dir
+- STAGE/BUILD/INSTALL: stage_dir (`work/stage/`), whatever the spec defines; string verbs
+  too, and they find the fetched files at `../../fetch`
 - SETUP pair CHECK/INSTALL: project_root
 
 **Backgrounded processes:** `envy.run` returns when the shell exits, not when its
