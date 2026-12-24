@@ -29,16 +29,26 @@ constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
   { "INSTALL", pkg_phase::pkg_install },
 };
 
+using hash_memo = std::vector<std::pair<pkg const *, std::string>>;  // spares diamonds
+
+std::string cache_hash(pkg const &p, hash_memo &memo);  // memo: then p and all below it
+
 // Waits for what a miss may need that builds other packages: the depot index, a verb's
 // shell. Before the entry's lock: another envy may hold theirs while waiting for this one.
 void await_other_builds(pkg *p,
                         engine &eng,
+                        hash_memo const &closure,
                         std::string const &platform,
                         std::string const &arch,
                         std::string const &hash_prefix) {
   p->depot = eng.depot_index_for(p);  // null for a depot-bootstrap member
   bool const hit{ p->depot &&
                   p->depot->find(p->cfg->identity, platform, arch, hash_prefix) };
+  // p waits for its dependencies' pairs with its lock held, and one may run a script.
+  bool const pair_below{ std::ranges::any_of(closure, [p](auto const &member) {
+    std::lock_guard const deps_lock(member.first->deps_mutex);
+    return member.first != p && !member.first->setup_selected.empty();
+  }) };
   auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };
     sol::state_view lua{ *lua_acc };
@@ -51,7 +61,7 @@ void await_other_builds(pkg *p,
       });
     } };
     return std::pair{ any(sol::type::string),
-                      any(sol::type::function) ||
+                      any(sol::type::function) || pair_below ||
                           lua["FETCH"].get_type() == sol::type::function };
   }() };
   if (runs_text) {
@@ -66,7 +76,8 @@ void await_other_builds(pkg *p,
 // entry's file lock, and holding p->lua across that would invert the lock order
 // taken by later phases (cache lock, then p->lua).
 cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
-  p->canonical_identity_hash = pkg_cache_hash(*p);
+  hash_memo closure;
+  p->canonical_identity_hash = cache_hash(*p, closure);
   std::string const hash_prefix{ p->canonical_identity_hash.substr(0, 16) };
 
   auto const [platform, arch]{ [&] {
@@ -81,7 +92,7 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
     c.compute_pkg_path(p->cfg->identity, p->display, platform, arch, hash_prefix)
   };
   if (!c.read_only() && !cache::is_entry_complete(pkg_path.parent_path())) {
-    await_other_builds(p, eng, platform, arch, hash_prefix);
+    await_other_builds(p, eng, closure, platform, arch, hash_prefix);
   }
 
   return c.ensure_pkg(
@@ -92,10 +103,6 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
       hash_prefix,
       tui_actions::lock_wait_spinner(p->tui_section, p->cfg->identity, p->cfg->identity));
 }
-
-using hash_memo = std::vector<std::pair<pkg const *, std::string>>;  // spares diamonds
-
-std::string cache_hash(pkg const &p, hash_memo &memo);
 
 // p's dependencies' hashes, a bundle's own dependencies in its place: it carries specs and
 // is none of their inputs, so a bundle bump alone moves no entry.

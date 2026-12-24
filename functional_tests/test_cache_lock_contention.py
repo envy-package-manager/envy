@@ -220,7 +220,8 @@ class TestCacheLockContention(EnvyTestCase):
         self.assertIsNotNone(released, "the failed package never released its lock")
         self.assertLess(released, seq_of("pkg_outcome", "local.slow@v1"))
 
-    def crossed(self, header, verbs='BUILD = "true"\nINSTALL = function() end', more="") -> None:
+    def crossed(self, header, verbs='BUILD = "true"\nINSTALL = function() end', more="",
+                rows="") -> None:
         """Two projects on one cold cache: a installs aws and its bootstrap needs jf, b the
         reverse. Each holds its spec long enough that both reach their entry's lock."""
         procs = []
@@ -242,7 +243,7 @@ class TestCacheLockContention(EnvyTestCase):
                     f'{{ spec = "local.{t}@v1", source = "{t}.lua"{more} }}'
                     for t in ("aws", "jf")
                 )
-                + " }\n",
+                + f"{rows} }}\n",
                 directory=root,
             )
             procs.append(test_config.popen(
@@ -318,6 +319,30 @@ class TestCacheLockContention(EnvyTestCase):
             f'    envy.write("{done}/" .. IDENTITY, "")\n'
             "  end } }",
             ', setup = { "main" }',
+        )
+
+    def test_crossed_shell_tools_whose_dependency_has_a_pair_do_not_deadlock(self):
+        """Neither payload runs a script; the pair each waits for, lock in hand, does."""
+        done = self.make_temp_dir("done").as_posix()
+        for tool in ("aws", "jf"):
+            self.write_spec(
+                f"{tool}_dep.lua",
+                f'IDENTITY = "local.{tool}_dep@v1"\nUSER_MANAGED = true\n'
+                f'SETUP = {{ main = {{ CHECK = "test -f {done}/{tool}",'
+                f' INSTALL = "touch {done}/{tool}" }} }}\n',
+            )
+        work = self.lua_path(self.work)
+        self.crossed(
+            self.shell_from,
+            f'FETCH = {{ source = "{self.lua_path(self.archive)}" }}\n'
+            'local dep = IDENTITY:match("%.(%a+)") .. "_dep"\n'
+            'DEPENDENCIES = { { spec = "local." .. dep .. "@v1",'
+            f' source = "{work}/" .. dep .. ".lua" }} }}',
+            rows="".join(
+                f', {{ spec = "local.{t}_dep@v1", source = "{work}/{t}_dep.lua",'
+                ' setup = { "main" } }'
+                for t in ("aws", "jf")
+            ),
         )
 
 
