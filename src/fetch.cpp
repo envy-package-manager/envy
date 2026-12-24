@@ -65,22 +65,24 @@ std::filesystem::path resolve_file_path(
 fetch_result fetch_local_file(std::string const &canonical_path,
                               std::filesystem::path const &destination,
                               std::optional<std::filesystem::path> const &file_root) {
-  auto const source{ resolve_file_path(canonical_path, file_root) };
+  auto const named{ resolve_file_path(canonical_path, file_root) };
 
   // Validate source exists
   std::error_code ec;
-  if (!std::filesystem::exists(source, ec)) {
-    throw_runtime_error({ "fetch: source file does not exist: ", source });
+  if (!std::filesystem::exists(named, ec)) {
+    throw_runtime_error({ "fetch: source file does not exist: ", named });
   }
   if (ec) {
-    throw_runtime_error({ "fetch: failed to check source: ", source, ": ", ec.message() });
+    throw_runtime_error({ "fetch: failed to check source: ", named, ": ", ec.message() });
   }
 
-  bool const is_directory{ std::filesystem::is_directory(source, ec) };
+  bool const is_directory{ std::filesystem::is_directory(named, ec) };
   if (ec) {
     throw_runtime_error(
-        { "fetch: failed to check if source is directory: ", source, ": ", ec.message() });
+        { "fetch: failed to check if source is directory: ", named, ": ", ec.message() });
   }
+  // A directory named through a link is the one it names; links inside it stay links.
+  auto const source{ is_directory ? util_canonical_path(named) : named };
   if (is_directory && util_path_inside(util_canonical_path(destination), source)) {
     throw_runtime_error({ "fetch: destination ", destination, " is inside its source" });
   }

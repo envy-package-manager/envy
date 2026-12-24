@@ -140,6 +140,32 @@ class FetchCommandFunctionalTest(unittest.TestCase):
                 {n: os.readlink(destination / n) for n in links},
             )
 
+    def test_a_directory_named_through_a_link_is_copied(self) -> None:
+        """`sdk-current -> sdk-1.2` names the sdk; only the links inside it stay links."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            real = root / "sdk-1.2"
+            real.mkdir()
+            (real / "a.txt").write_text("a")
+            try:
+                (real / "inner").symlink_to("a.txt")
+                (root / "relative").symlink_to("sdk-1.2", target_is_directory=True)
+                (root / "absolute").symlink_to(real, target_is_directory=True)
+            except OSError as e:
+                self.skipTest(f"this account cannot create symlinks: {e}")
+
+            for link in ("relative", "absolute"):
+                for existing in (False, True):
+                    with self.subTest(link=link, existing=existing):
+                        destination = root / f"out-{link}-{existing}"
+                        if existing:
+                            destination.mkdir()
+                        result = self._fetch(root / link, destination)
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertFalse(destination.is_symlink())
+                        self.assertEqual("a", (destination / "a.txt").read_text())
+                        self.assertEqual("a.txt", os.readlink(destination / "inner"))
+
     def test_a_failed_download_keeps_the_file_it_would_replace(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             served, mine = Path(temp_dir) / "served", Path(temp_dir) / "mine"
