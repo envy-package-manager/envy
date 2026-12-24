@@ -274,6 +274,98 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         self.assertEqual(0, proc.wait(timeout=20), "SIGHUP ended envy")
 
 
+@unittest.skipUnless(sys.platform == "darwin", "Linux and Windows end scripts with envy")
+class TestNothingOutlivesAKill(ScriptProcessCase):
+    """No handler runs on SIGKILL, which is how CI timeouts end envy: its watcher does it."""
+
+    def assertNoEnvys(self):
+        """Nothing is left that runs as this test's envy, the watcher included."""
+        def running() -> list[str]:
+            ps = test_config.run(["ps", "-axo", "command"], capture_output=True)
+            return [c for c in ps.stdout.splitlines()
+                    if c.startswith(str(self.envy)) and str(self.cache_root) in c]
+        self.await_condition(lambda: not running(), "the watcher end with envy")
+
+    def test_whatever_kind_of_script(self):
+        wait = self.lingering("wait")
+        for name, manifest in (
+            ("phase", lambda: self.manifest(f"INSTALL = [==[{wait}]==]")),
+            ("setup", lambda: self.pair(wait)),
+            ("interactive", lambda: self.manifest(
+                f"INSTALL = function() envy.run([==[{wait}]==], {{ interactive = true }}) end")),
+        ):
+            with self.subTest(kind=name):
+                code, stderr, _ = self.signal_mid_script(manifest(), "SIGKILL")
+                self.assertEqual(-signal.SIGKILL, code, stderr)
+                self.assertNoEnvys()
+
+    def test_whatever_group_it_is_in_and_however_fast_it_forks(self):
+        for name, work in STUBBORN.items():
+            with self.subTest(work=name):
+                self.signal_mid_script(
+                    self.manifest(f"INSTALL = [==[{self.held(work)}wait]==]"), "SIGKILL")
+                self.assertReleased()
+
+    def test_when_its_whole_group_is_killed(self):
+        manifest = self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]")
+        proc = subprocess.Popen(self.argv(manifest), env=self.env(), cwd=self.work,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(proc.kill)
+        self.await_condition(self.started.exists, "the script start")
+        pids = self.recorded()
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        self.assertGone(pids)
+
+    def test_spares_whatever_shares_envys_session(self):
+        """A SETUP script is in the session and group of the shell that ran envy."""
+        for name, session in (("group", ""), ("session", "set -m; ")):
+            with self.subTest(shares=name):
+                self.started.unlink(missing_ok=True)
+                self.pids.unlink(missing_ok=True)
+                beside = self.work / "beside"
+                proc = subprocess.Popen(
+                    [BASH, "-c", f'{session}sleep 900 & echo $! > "{beside}"; set +m; exec "$@"',
+                     "sh", *self.argv(self.pair(self.lingering("wait")))],
+                    env=self.env(), cwd=self.work, stderr=subprocess.DEVNULL,
+                    start_new_session=True)
+                self.addCleanup(proc.kill)
+                self.await_condition(self.started.exists, "the script start")
+                neighbour = int(beside.read_text())
+                self.addCleanup(self._reap, [neighbour])
+                pids = self.recorded()
+                proc.kill()
+                proc.wait(timeout=20)
+                self.assertGone(pids)
+                self.assertNoEnvys()
+                self.assertTrue(alive(neighbour), "killed with the script")
+
+    def test_the_watcher_ends_with_envy_and_spares_a_daemon(self):
+        run = self.install(self.manifest(f"INSTALL = [==[{self.lingering('echo x > f')}]==]"),
+                           env=self.env())
+        daemon = self.recorded()[0]
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertNoEnvys()
+        self.assertTrue(alive(daemon))
+
+    def test_the_watcher_ends_when_envy_becomes_a_tool(self):
+        """`envy bin` installs, then execs: the watcher has nothing left to watch."""
+        go, seen = self.work / "go", self.work / "seen"
+        tool = f"echo $$ > '{seen}'; while [ ! -e '{go}' ]; do sleep 0.05; done"
+        manifest = self.manifest(
+            f'INSTALL = "echo x > f"\nPRODUCTS = {{ t = {{ command = {{ "{BASH}", "-c", '
+            f"[==[{tool}]==] }} }} }}")
+        proc = subprocess.Popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), "bin", "--product", "t",
+             "--manifest", str(manifest)], env=self.env(), cwd=self.work)
+        self.addCleanup(proc.kill)
+        self.await_condition(lambda: seen.exists() and seen.read_text(), "the tool start")
+        self.assertEqual(proc.pid, int(seen.read_text()), "not an exec")
+        self.assertNoEnvys()
+        go.touch()
+        self.assertEqual(0, proc.wait(timeout=20))
+
+
 class TestAFailedScript(ScriptProcessCase):
     def test_takes_what_it_backgrounded_with_it(self):
         lingering = self.lingering("exit 3")

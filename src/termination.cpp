@@ -63,6 +63,9 @@ void termination_unlist_temp(temp_slot *) {}
 
 #if defined(__APPLE__)
 #include <libproc.h>
+#include <mach/vm_inherit.h>
+#include <sys/event.h>
+#include <sys/mman.h>
 #include <sys/proc_info.h>
 #elif defined(__linux__)
 #include <sys/prctl.h>
@@ -99,7 +102,11 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 static_assert(std::atomic<temp_state>::is_always_lock_free);
 
 using slot = live_script::slot;
-constinit std::array<slot, kMaxLiveScripts> s_slots{};
+struct alignas(16384) slot_pages {  // whole pages: macOS's watcher shares them
+  std::array<slot, kMaxLiveScripts> slots;
+};
+constinit slot_pages s_pages{};
+constinit auto &s_slots{ s_pages.slots };
 constinit std::array<temp_slot, kMaxTemps> s_temps{};
 constinit std::atomic<bool> s_dying{ false };  // set once, by the thread that ends envy
 
@@ -234,6 +241,11 @@ struct pid_set {
   }
 };
 
+struct kin {
+  pid_t session, group;
+};
+constinit kin s_watched{};  // envy's, in the watcher, which is in neither
+
 // Scripts envy means to end, with all they started. A process is found by descent; once a
 // parent's death has cut that, by the session or group it leads or was put in.
 struct script_tree {
@@ -246,7 +258,9 @@ struct script_tree {
   }
 
   bool find(process_table const &table) {  // true if anything is new
-    pid_t const envy{ ::getpid() }, session{ ::getsid(0) }, group{ ::getpgrp() };
+    pid_t const envy{ ::getpid() };
+    auto const [session, group]{ s_watched.session ? s_watched
+                                                   : kin{ ::getsid(0), ::getpgrp() } };
     bool grew{ false };
     for (bool again{ true }; again; grew = grew || again) {
       again = false;
@@ -435,6 +449,53 @@ void end_tree(script_tree &tree, process_table &table) {
   for (long const end{ now_ms() + kKilledMs }; tree.kill(table) && now_ms() < end;) {}
 }
 
+#if defined(__APPLE__)
+// SIGKILL runs no handler, and macOS can't tie a script's life to envy's. So a process of
+// its own, all signals blocked, waits for envy to end, then kills what the slots name.
+[[noreturn]] void watch(pid_t envy) {
+  s_watched = { ::getsid(0), ::getpgrp() };  // not a script's, though one may share them
+  ::setsid();  // a kill of envy's group or session misses it
+  ::chdir("/");
+  proc_fdinfo fds[1024];  // envy's: a reader of its output waits for every copy to close
+  for (int i{ 0 }, bytes{ 1 }; i < 64 && bytes > 0; ++i) {
+    bytes = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, fds, sizeof(fds));
+    for (int n{ 0 }; n < bytes / static_cast<int>(sizeof(*fds)); ++n) {
+      ::close(fds[n].proc_fd);
+    }
+  }
+
+  int const queue{ ::kqueue() };
+  struct kevent end;  // NOTE_EXEC: a tool envy became, which left no script
+  EV_SET(&end, envy, EVFILT_PROC, EV_ADD, NOTE_EXIT | NOTE_EXEC, 0, nullptr);
+  int got{ 0 };
+  do {
+    got = ::kevent(queue, &end, 1, &end, 1, nullptr);
+  } while (got == -1 && errno == EINTR);
+  if (got != 1 || ((end.flags & EV_ERROR) && end.data != ESRCH)) { ::_exit(1); }
+
+  for (auto const &s : s_slots) {
+    if (!s.used.load()) { continue; }
+    if (pid_t const child{ settled(s.child, kForking) }; child > 0) {
+      s_phases.add(s, child);
+    }
+  }
+  end_tree(s_phases, s_table);
+  ::_exit(0);
+}
+
+bool start_watcher() {
+  ::minherit(&s_pages, sizeof(s_pages), VM_INHERIT_SHARE);
+  pid_t const envy{ ::getpid() };
+  pid_t const between{ ::fork() };
+  if (between == 0) {  // so that the watcher is no child of a tool envy becomes
+    if (::fork() == 0) { watch(envy); }
+    ::_exit(0);
+  }
+  while (between > 0 && ::waitpid(between, nullptr, 0) == -1 && errno == EINTR) {}
+  return between > 0;
+}
+#endif
+
 slot &claim_slot() {
   for (;; sleep_ms(kStepMs)) {
     for (auto &s : s_slots) {
@@ -529,6 +590,9 @@ live_script::~live_script() {
 
 pid_t live_script::fork(bool detached) {
   signals_blocked const quiet;  // until it is recorded
+#if defined(__APPLE__)
+  [[maybe_unused]] static bool const watched{ start_watcher() };
+#endif
   slot_.detached.store(detached);
   slot_.child.store(kForking);
   if (s_dying.load()) {
@@ -542,9 +606,10 @@ pid_t live_script::fork(bool detached) {
     termination_restore_inherited();  // before any signal: envy's handler is not for here
     ::signal(SIGINT, SIG_DFL);  // or termination_in_background sees envy's own `&` below
 #if defined(__linux__)
-    // Reaches a script when envy is SIGKILLed; nothing does on macOS.
-    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);  // reaches it when envy is SIGKILLed
     if (::getppid() != envy) { ::_exit(127); }  // it died before the line above
+#elif defined(__APPLE__)
+    slot_.child.store(::getpid());  // for the watcher, should envy die before it does
 #endif
     if (detached) { ::setsid(); }
     return 0;
