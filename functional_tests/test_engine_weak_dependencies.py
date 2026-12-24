@@ -720,9 +720,9 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                             for e in run.events("spec_registered", f"local.node@{rev}")}
                     self.assertEqual(1, len(keys), keys)
 
-    def test_a_by_name_reference_shares_a_products_fallback(self):
-        """Its fallback answers a name at once, a product only when loaded, so the product
-        goes first: neither consumer's key nor its row makes a second copy."""
+    def test_by_name_and_by_product_share_one_fallback(self):
+        """A fallback answers a name at once, a product only when loaded: neither
+        consumer's key nor its row makes a second copy."""
         self.spec("node", 'PRODUCTS = { node = "/bin/sh" }')
         weak = lambda v: self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
         for by_name, by_product in (("lint", "yarn"), ("yarn", "lint")):
@@ -740,13 +740,39 @@ class TestWeakResolutionIsAFunctionOfTheGraph(EnvyTestCase):
                     self.assertEqual(0, run.returncode, run.stderr)
                     keys = [e.raw["key"]
                             for e in run.events("spec_registered", "local.node@v1")]
-                    self.assertEqual(['local.node@v1{["v"]="product"}'], keys)
+                    first = "name" if by_name < by_product else "product"
+                    self.assertEqual([f'local.node@v1{{["v"]="{first}"}}'], keys)
+
+    def test_products_that_depend_on_options_each_get_their_variant(self):
+        """`local.x` makes the product its option names, so one variant does not answer for
+        another, and the reference by name takes the first, whichever row or key it has."""
+        self.spec("x", "PRODUCTS = function(o) return { [o.c] = '/bin/sh' } end")
+        weak = lambda c: self.entry("x")[:-2] + f', options = {{ c = "{c}" }} }}'
+        for by_name in ("a", "z"):
+            self.spec(by_name, f'DEPENDENCIES = {{ {{ spec = "local.x", weak = {weak("n")} }} }}')
+            for user, c in (("b", "p"), ("c", "q")):
+                self.spec(user, f'DEPENDENCIES = {{ {{ product = "{c}", weak = {weak(c)} }} }}')
+            for rows in ((by_name, "b", "c"), ("c", "b", by_name)):
+                with self.subTest(rows=rows):
+                    run = self.install(self.manifest(*rows))
+                    self.assertEqual(0, run.returncode, run.stderr)
+
+    def test_two_products_of_one_missing_spec_share_its_fallback(self):
+        """The same product from two variants of one spec: the first variant serves both."""
+        self.spec("node", 'PRODUCTS = { node = "/bin/sh", npm = "/bin/sh" }')
+        for user, product, v in (("a", "node", "a"), ("b", "npm", "b")):
+            fb = self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
+            self.spec(user, f'DEPENDENCIES = {{ {{ product = "{product}", weak = {fb} }} }}')
+        run = self.install(self.manifest("b", "a"))
+        self.assertEqual(0, run.returncode, run.stderr)
+        keys = [e.raw["key"] for e in run.events("spec_registered", "local.node@v1")]
+        self.assertEqual(['local.node@v1{["v"]="a"}'], keys)
 
     def test_colliding_variants_of_one_spec_are_told_apart(self):
         self.spec("node", 'PRODUCTS = { node = "/bin/sh" }')
         for user, v in (("yarn", "a"), ("npm", "b")):
-            fb = self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
-            self.spec(user, f'DEPENDENCIES = {{ {{ product = "node", weak = {fb} }} }}')
+            dep = self.entry("node")[:-2] + f', options = {{ v = "{v}" }} }}'
+            self.spec(user, f"DEPENDENCIES = {{ {dep} }}")
         run = self.install(self.manifest("yarn", "npm"))
         self.assertNotEqual(0, run.returncode)
         self.assertIn(

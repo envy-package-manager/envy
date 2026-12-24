@@ -65,10 +65,10 @@ Then the loop: wait until no `spec_fetch` is in flight, run one weak resolution 
 repeat while it makes progress. A pass answers open references one after another, each
 seeing the fallbacks before it: of two consumers of a missing package, the first spawns its
 fallback and the second shares it. The winner is in the hash, so consumers go in package-key
-order, never in the order their specs loaded, and references by product before those by name:
-a product's fallback answers a name at once, but its product only once loaded. Two references
-by product in one pass therefore collide if both fallbacks provide it. A reference never matches
-its own package, a bundle where a spec or its fallback answers, or a package only a depot's
+order, never in the order their specs loaded. A fallback answers a name at once but a product
+only once loaded, so a reference by product whose fallback is a spec this pass started, in any
+variant, waits for the next. Fallbacks of two specs that provide one product collide. A
+reference never matches its own package, a bundle where a spec or its fallback answers, or a package only a depot's
 `DEPENDS` brought in: whether those load is up to the cache. Progress is "something resolved
 or a fallback was spawned"; no progress with references left is an error listing them.
 Finally `validate_product_fallbacks`, `validate_product_commands` and
@@ -77,8 +77,8 @@ Finally `validate_product_fallbacks`, `validate_product_commands` and
 Another platform's graph (`engine_visit_foreign`, for its products' scripts) is a guess: its
 specs load as this host's. It leaves out `DEFAULT_SHELL`'s `DEPENDS`, skips the validators,
 and fails nothing: a spec that will not load is a warning. It fetches under
-`fetch_once_scope`: a server is asked once for all such graphs, with 5s to connect and 10s
-of silence, so one that only other platforms need cannot hold up this host.
+`fetch_once_scope`: 5s to connect, 10s of silence, no retry, and a server out of reach is not
+asked again by any such graph, so one that only other platforms need cannot hold up this host.
 
 `run_full` adds the rest: extend every task to completion, join, then throw
 `run_failures` with *all* failures, deduplicated and sorted (a dependent stores its
