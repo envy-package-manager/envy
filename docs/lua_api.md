@@ -36,7 +36,7 @@ Platform-incompatible shells throw at runtime; all constants exist on all platfo
 `CMD` runs a script as the batch file it reads like: `%%i` in `for`, delayed expansion only
 after `setlocal enabledelayedexpansion`. With `check`, the first line to fail ends it with
 that errorlevel—inside blocks too, though not a line that only closes one (`)`), continues
-(`^`) or leaves a quote open.
+(`^`), leaves a quote open or ends in an `exit`. Give that a code: `tool || exit /b` ends with 0.
 
 A manifest `DEFAULT_SHELL` overrides which shell every string verb and bare `envy.run`
 uses (see `docs/architecture.md`). Bootstrap code always gets the platform built-in

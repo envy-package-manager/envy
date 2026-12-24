@@ -242,6 +242,17 @@ TEST_CASE("shell_run cmd runs blocks, lists and continuations as a batch file do
             "end") == 0);
   expect({ "end" });
 
+  // An exit's own code, and never 0 for a failure: `goto` after an exit would make it so.
+  CHECK(run("exit /b 3\necho never") == 3);
+  CHECK(run("exit 4\necho never") == 4);
+  CHECK(run("if 1==1 exit /b 5\necho never") == 5);
+  CHECK(run("cmd /c exit 6 || (echo bad & exit /b 7)\necho never") == 7);
+  expect({ "bad " });
+  CHECK(run("if 1==1 (exit /b 8) else echo no\necho never") != 0);
+  CHECK(run("cmd /c exit 6 || (exit /b 9) > nul\necho never") == 1);
+  CHECK(run("cmd /c exit 6 || echo handled\ncmd /c exit 6 && exit /b 0\necho end") == 0);
+  expect({ "handled", "end" });
+
   // The failing line's own errorlevel, wherever it is.
   CHECK(run("echo a\ncmd /c exit 7\necho never") == 7);
   expect({ "a" });
@@ -249,6 +260,10 @@ TEST_CASE("shell_run cmd runs blocks, lists and continuations as a batch file do
   expect({});
   CHECK(run("call :sub\necho never\nexit /b\n:sub\ncmd /c exit 9\necho never") == 9);
   expect({});
+  CHECK(run("for %%i in (1 2) do (\n  echo %%i\n  cmd /c exit 10\n)\necho never") == 10);
+  expect({ "1" });
+  CHECK(run("call :sub\necho end\nexit /b\n:sub\necho sub") == 0);
+  expect({ "sub", "end" });
 }
 
 // shell_run must return when the direct child exits, not when the pipes reach EOF: `start

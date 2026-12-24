@@ -206,23 +206,44 @@ std::string shell_quote_argv(std::vector<std::string> const &argv, shell_choice 
   return out;
 }
 
-std::string shell_cmd_script(std::string_view script, bool check) {
-  auto const past{ [](std::string_view s, std::string_view chars) {
-    return s.substr(std::min(s.find_first_not_of(chars), s.size()));
-  } };
-  // Whether `s` starts with the lowercase `word`, whole and in any case.
-  auto const leads{ [](std::string_view s, std::string_view word) {
-    return s.size() >= word.size() &&
-           std::ranges::equal(
-               s.substr(0, word.size()),
-               word,
-               {},
-               [](char c) {
-                 return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-               }) &&
-           (s.size() == word.size() || !util_ascii_is_alnum(s[word.size()]));
-  } };
+namespace {
 
+std::string_view cmd_past(std::string_view s, std::string_view chars) {
+  return s.substr(std::min(s.find_first_not_of(chars), s.size()));
+}
+
+// Whether `s` starts with the lowercase `word`, whole and in any case.
+bool cmd_leads(std::string_view s, std::string_view word) {
+  return s.size() >= word.size() &&
+         std::ranges::equal(
+             s.substr(0, word.size()),
+             word,
+             {},
+             [](char c) {
+               return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+             }) &&
+         (s.size() == word.size() || !util_ascii_is_alnum(s[word.size()]));
+}
+
+// Whether `command` is an `exit`, or an `if`, `else` or `do` with one: not `cmd /c exit`.
+bool cmd_exits(std::string_view command) {
+  std::string_view before;  // the word before this one
+  for (auto rest{ command }; !rest.empty();) {
+    auto const word{ rest.substr(0, rest.find_first_of(" \t")) };
+    if (cmd_leads(word, "exit") && (word.size() == 4 || word[4] == '/')) {
+      return before.empty() || (before.front() != '/' &&
+                                (cmd_leads(command, "if") || cmd_leads(command, "else") ||
+                                 cmd_leads(command, "do")));
+    }
+    before = word;
+    rest = cmd_past(rest.substr(word.size()), " \t");
+  }
+  return false;
+}
+
+}  // namespace
+
+std::string shell_cmd_script(std::string_view script, bool check) {
   // A bare `exit /b` ends `cmd /c` with 0, and %errorlevel% on the failing line itself
   // would be the one before it: a line of its own reads the right one.
   std::string out{ "@echo off\r\n" };
@@ -238,11 +259,20 @@ std::string shell_cmd_script(std::string_view script, bool check) {
     std::string_view const line{ script.substr(at, end - at) };
     at = end + (script.substr(end, 2) == "\r\n" ? 2 : 1);
 
-    auto const text{ past(line, " \t@") };
+    auto const text{ cmd_past(line, " \t@") };
     bool const inert{ !continued &&
-                      (text.empty() || text.front() == ':' || leads(text, "rem")) };
+                      (text.empty() || text.front() == ':' || cmd_leads(text, "rem")) };
 
     bool quoted{ false }, escaped{ false }, opens{ false }, chained{ false };
+    bool exits{ false }, exits_last{ false };  // a command of the line's; its last one
+    std::size_t begins{ 0 };                   // the command being read
+    auto const command_ends{ [&](std::size_t i) {
+      auto const command{ cmd_past(line.substr(begins, i - begins), " \t@") };
+      begins = i + 1;
+      if (command.empty()) { return; }
+      exits_last = cmd_exits(command);
+      exits = exits || exits_last;
+    } };
     for (std::size_t i{ 0 }; i < line.size() && !inert; ++i) {
       char const c{ line[i] };
       if (std::exchange(escaped, !escaped && !quoted && c == '^')) {
@@ -252,22 +282,27 @@ std::string shell_cmd_script(std::string_view script, bool check) {
       if (c == '"') { quoted = !quoted; }
       if (c != ' ' && c != '\t') { opens = !quoted && c == '('; }
       if (quoted) { continue; }
-      chained = chained || c == '&' || c == '|';
+      bool const chains{ c == '|' || (c == '&' && (i == 0 || line[i - 1] != '>')) };
+      chained = chained || chains;
+      if (chains || c == '(' || c == ')') { command_ends(i); }
       if (c == ')') { listing = false; }
       if (c != '(') { continue; }
       auto const head{ line.substr(0, i) };  // does a word `in` come before the `(`?
       auto const last{ head.find_last_not_of(" \t") };
       listing = listing || (last != std::string_view::npos && last >= 2 &&
-                            leads(head.substr(last - 1), "in") &&
+                            cmd_leads(head.substr(last - 1), "in") &&
                             !util_ascii_is_alnum(head[last - 2]));
     }
+    if (!inert) { command_ends(line.size()); }
 
-    auto const after{ past(text, ") \t") };  // `) else x` and `) do x` check their x
-    bool const closing{ text.starts_with(')') && !chained && !leads(after, "else") &&
-                        !leads(after, "do") };
+    auto const after{ cmd_past(text, ") \t") };  // `) else x` and `) do x` check their x
+    bool const closing{ text.starts_with(')') && !chained && !cmd_leads(after, "else") &&
+                        !cmd_leads(after, "do") };
     out += line;
-    if (check && !(inert || closing || listing || opens || quoted || escaped)) {
-      out += "|| goto :__envy_failed";  // no space first: `set X=v` would keep it
+    if (check &&
+        !(inert || closing || listing || opens || quoted || escaped || exits_last)) {
+      // No space first: `set X=v` would keep it. After an `exit`, a `goto` ends with 0.
+      out += exits ? "|| exit /b 1" : "|| goto :__envy_failed";
     }
     out += "\r\n";
     continued = escaped;

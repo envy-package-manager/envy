@@ -27,10 +27,11 @@ TEST_CASE("shell_command_for: an inline shell takes the script, then the caller'
 }
 
 TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longer one") {
-  // {} marks where the check goes. Nothing may precede it: `set X=v ` keeps the space.
+  // {} marks where the check goes, {1} one that can only end with 1. Nothing may precede
+  // it: `set X=v ` keeps the space.
   char const *const kScripts[]{
     "echo a{}\nset X=v{}\n",
-    "\n  \n:label\n  :: note\nREM note\n@rem\nremove.exe{}\nexit /b 3{}\n",
+    "\n  \n:label\n  :: note\nREM note\n@rem\nremove.exe{}\nexit /b 3\n",
     "if exist x (\n  echo a{}\n) else (\n  if 1==1 echo b{}\n)\necho c{}\n",
     "if exist x (\n  echo a{}\n) else echo b{}\n",
     "for %%i in (1 2) do (\n  echo %%i{}\n)\n",
@@ -41,6 +42,12 @@ TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longe
     "rem which to look in (\necho a{}\n",
     "if exist x (\n  echo a{}\n) & tool.exe{}\n(\n  echo \"&\"{}\n) > out.txt\n",
     "tool.exe --a ^\n  --b ^\n  rem{}\necho c{}\n",
+    "exit\nEXIT /B 1\n@exit/b 1\nif errorlevel 1 exit /b %errorlevel%\n",
+    "a.exe || exit /b 2\na.exe || (echo bad 2>&1 & exit /b 2)\nif x==y (exit 1)\n",
+    "for %%i in (1 2) do if exist %%i exit /b 1\nif x==y (exit 1) else exit /b 2\n",
+    "cmd /c exit 7{}\nif exist x cmd /c exit 7{}\nexit-now.exe{}\necho \"& exit\"{}\n",
+    "if x==y (exit 1) else a.exe{1}\na.exe || (exit /b 2) > out.txt{1}\n",
+    "if exist x (\n  exit /b 1\n) > out.txt 2>&1\necho a^& exit{}\n",
     "echo a^^{}\necho a^({}\necho \"^\"{}\necho \"(\"{}\necho it's 5\"\n",
   };
   for (std::string const marked : kScripts) {
@@ -51,6 +58,11 @@ TEST_CASE("shell_cmd_script: every whole line is checked, and no part of a longe
       if (marked.compare(i, 2, "{}") == 0) {
         checked += "|| goto :__envy_failed";
         ++i;
+        continue;
+      }
+      if (marked.compare(i, 3, "{1}") == 0) {
+        checked += "|| exit /b 1";
+        i += 2;
         continue;
       }
       std::string const native{ marked[i] == '\n' ? "\r\n" : std::string{ marked[i] } };
