@@ -355,8 +355,10 @@ void touch_file(std::filesystem::path const &path) {
   // before other processes try to read it. Critical for multi-process
   // cache synchronization on Windows.
   if (!::FlushFileBuffers(h)) {
+    DWORD const err{ ::GetLastError() };
     ::CloseHandle(h);
-    throw_system_error(::GetLastError(),
+    ::DeleteFileW(path.c_str());  // the caller fails, and a marker is believed if it exists
+    throw_system_error(err,
                        std::system_category(),
                        { "Failed to flush file buffers: ", path });
   }
