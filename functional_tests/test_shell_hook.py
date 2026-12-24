@@ -695,6 +695,25 @@ class TestBashHook(EnvyTestCase):
                          [ln for ln in result.stdout.splitlines() if ln.startswith("ec=")])
         self.assertIn("envy: entering proj-status", result.stderr)
 
+    def test_the_hook_is_no_new_failure_of_the_last_command(self) -> None:
+        """Handing on `$?` neither ends a `set -e` shell nor fires the ERR trap again."""
+        rc = self._temp_dir / "rc"
+        for setup, typed, want in (
+            ("set -e", "[[ -f /nope ]] && echo yes\necho alive\n", ["alive"]),
+            ("trap 'echo ERR $?' ERR", "false\n\n \n[[ -f /nope ]] && echo yes\nsh -c 'exit 3'\n",
+             ["ERR 1", "ERR 3"]),
+        ):
+            for theirs in ("", "PROMPT_COMMAND=:\n"):
+                with self.subTest(setup=setup, theirs=theirs):
+                    rc.write_text(f'unset HISTFILE\nPS1=\n{theirs}source "{self._hook_path}"\n'
+                                  f"{setup}\n")
+                    result = test_config.run(
+                        ["bash", "--rcfile", str(rc), "-i"], input=f"{typed}exit 0\n",
+                        capture_output=True, text=True, timeout=10, env=self._hook_test_env(),
+                    )
+                    self.assertEqual(want, result.stdout.splitlines(), result.stderr)
+                    self.assertEqual(0, result.returncode, result.stderr)
+
     def test_a_cd_that_prints_does_not_reach_path(self) -> None:
         """`cd() { builtin cd "$@" && ls; }` is a common .bashrc line."""
         project = self._temp_dir / "proj-cd"
@@ -2113,6 +2132,16 @@ class TestPowerShellHook(EnvyTestCase):
         self.assertEqual("P> ", result.stdout.rstrip("\r\n"))
         self.assertEqual("", result.stderr)
 
+    def test_the_walk_ends_at_the_filesystem_root(self) -> None:
+        """Split-Path may give a root as its own parent."""
+        result = self._run_pwsh_hook_test(
+            f'. "{self._hook_path}"\n'
+            "Set-Location ([IO.Path]::GetPathRoot((Get-Location).Path))\n"
+            '_envy_hook\nWrite-Output "key=$env:ENVY_ACTIVATE_KEY"\n'
+        )
+        self.assertEqual(0, result.returncode, f"stderr: {result.stderr}")
+        self.assertEqual("key=", result.stdout.strip())
+
     def test_the_icon_is_a_raccoon(self) -> None:
         project = self._make_envy_project("ps-icon")
         result = self._run_pwsh_hook_test(
@@ -2178,6 +2207,25 @@ class TestWindowsPowerShellHook(EnvyTestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("\U0001f99d ", result.stdout)
         self.assertNotIn("u{", result.stdout + result.stderr)
+
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
+    def test_strict_mode_activates(self) -> None:
+        """5.1 has no $IsWindows, and strict, reading a variable nobody set is an error."""
+        project = self.work.resolve() / "ps5strict"
+        env = _init_project(project, self.cache_root)
+        result = test_config.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command",
+             "Set-StrictMode -Version Latest\n"
+             f". '{self.cache_root / 'shell' / 'hook.ps1'}'\n"
+             f"Set-Location -LiteralPath '{project}'\nprompt | Out-Null\n"
+             "Write-Output $env:ENVY_ACTIVATE_KEY\n"],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(project), result.stdout.strip(), result.stderr)
+        self.assertNotIn("IsWindows", result.stderr)
 
 
 class TestHookUpdateAnnouncement(EnvyTestCase):

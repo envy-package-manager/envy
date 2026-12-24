@@ -176,8 +176,9 @@ _envy_hook() {  # leaves $? as it was, for the prompt and the PROMPT_COMMANDs af
   return "$ENVY_HOOK_STATUS"
 }
 
+# `&& :`: the status it hands on is no failure of its own to `set -e` or an ERR trap.
 if [[ "${PROMPT_COMMAND:-}" != *"_envy_hook"* ]]; then
-  PROMPT_COMMAND="_envy_hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+  PROMPT_COMMAND="_envy_hook && :${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 fi
 
 _envy_hook
