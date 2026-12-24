@@ -8,6 +8,7 @@ Tests use structured trace events, not timing, to assert phase ordering.
 import hashlib
 import io
 import os
+import subprocess
 import tarfile
 import unittest
 from pathlib import Path
@@ -154,8 +155,9 @@ STAGE = {{strip = 1}}
     def test_dependency_does_not_wait_for_export(self):
         """Package B (depends on A) waits for A's payload and setup, never its export.
 
-        Proven by the edges, not the order: a loaded host may run all of A first.
+        Proven by the edges, not the order: A installs only once B's build waits on it.
         """
+        release = self.test_dir / "release"
         archive_lua = self.lua_path(self.archive_path)
 
         # Package A: exportable, dependency of B
@@ -168,6 +170,7 @@ FETCH = {{
 }}
 
 STAGE = {{strip = 1}}
+INSTALL = [[{self.wait_for_file_cmd(release)}; echo x > installed]]
 """
         spec_a_path = self.test_dir / "dep_a.lua"
         spec_a_path.write_text(spec_a, encoding="utf-8")
@@ -197,30 +200,42 @@ STAGE = {{strip = 1}}
         )
 
         trace_file = self.cache_root / "trace.jsonl"
-        result = self.run_envy(
-            "export",
-            "-o",
-            str(self.output_dir),
-            "--ignore-depot",
-            "--manifest",
-            str(manifest),
-            trace_file=trace_file,
-        )
-        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
 
-        parser = TraceParser(trace_file)
+        def build_waits() -> list:
+            """B's waits on A once past its CHECK."""
+            try:
+                waits = TraceParser(trace_file).filter_by_spec_and_event(
+                    "local.dep_b@v1", "phase_blocked"
+                )
+            except (OSError, ValueError):  # envy is still writing it
+                return []
+            return [w for w in waits if w.raw["waiting_for"] == "local.dep_a@v1"
+                    and w.phase > PkgPhase.PKG_CHECK]
+
+        proc = test_config.popen(
+            [str(self.envy), "--cache-root", str(self.cache_root),
+             f"--trace=file:{trace_file}", "export", "-o", str(self.output_dir),
+             "--ignore-depot", "--manifest", str(manifest)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            self.await_condition(build_waits, "B's build wait on A", proc)
+        finally:
+            release.touch()
+            stdout, stderr = proc.communicate(timeout=test_config.floored_timeout(30))
+        self.assertEqual(proc.returncode, 0, f"stderr: {stderr}")
 
         # Both export, so A has an export B could wrongly wait on.
+        parser = TraceParser(trace_file)
         self.assertIn(PkgPhase.PKG_EXPORT, parser.get_phase_sequence("local.dep_a@v1"))
         self.assertIn(PkgPhase.PKG_EXPORT, parser.get_phase_sequence("local.dep_b@v1"))
 
-        for wait in parser.filter_by_spec_and_event("local.dep_b@v1", "phase_blocked"):
-            if wait.raw["waiting_for"] == "local.dep_a@v1":
-                last_needed = parse_phase(wait.raw["target_phase"])
-                self.assertLessEqual(last_needed, PkgPhase.PKG_SETUP, wait.raw)
+        for wait in build_waits():
+            last_needed = parse_phase(wait.raw["target_phase"])
+            self.assertLessEqual(last_needed, PkgPhase.PKG_SETUP, wait.raw)
 
         # Both packages should have produced export output
-        lines = [l for l in result.stdout.strip().split("\n") if l.strip()]
+        lines = [l for l in stdout.strip().split("\n") if l.strip()]
         self.assertEqual(len(lines), 2, f"Expected 2 export lines, got: {lines}")
 
     def test_export_produces_valid_archive(self):
