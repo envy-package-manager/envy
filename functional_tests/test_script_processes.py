@@ -306,7 +306,7 @@ class TestAFailedScript(ScriptProcessCase):
 
 
 class TestWhatAScriptInherits(ScriptProcessCase):
-    def lua(self, script: str, opts: str = "") -> list[str]:
+    def lua(self, script: str) -> list[str]:
         """exit code, stdout and stderr of `script` under envy.run."""
         run = self.run_lua(
             f"local r = envy.run([==[{script}]==], {{ capture = true, check = false }})\n"
@@ -379,19 +379,17 @@ class TestOnATerminal(ScriptProcessCase):
         self.assertEqual("int\n", heard.read_text())
 
     def test_interactive_reads_envys_stdin_and_shows_an_unfinished_line(self):
-        manifest = self.pair("").parent / "s.lua"
+        manifest = self.pair("")
         self.write_spec("s.lua", (
             'IDENTITY = "local.s@v1"\nUSER_MANAGED = true\n'
             "SETUP = { main = { CHECK = function() return false end, INSTALL = function()\n"
             f"  envy.run([==[touch '{self.started}'; [ -t 0 ] && printf 'Accept? [y/N] '\n"
             f"read -r x; echo \"SAW:$x\"]==], {{ interactive = true }})\n"
             "end } }\n"))
-        manifest = self.work / "envy.lua"
         seen = b""
 
         def answer(fd):
             nonlocal seen
-            import select
             deadline = time.monotonic() + 10
             while b"Accept? [y/N] " not in seen and time.monotonic() < deadline:
                 if select.select([fd], [], [], 0.05)[0]:
