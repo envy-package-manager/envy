@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import locale
 import os
 import subprocess
 import sys
@@ -207,15 +206,10 @@ class EnvyLuaTests(unittest.TestCase):
 
     def test_output_does_not_depend_on_the_users_locale(self) -> None:
         """Payload bytes are keyed without the locale, so nothing Lua computes may read it."""
-        saved = locale.setlocale(locale.LC_ALL)
-        self.addCleanup(locale.setlocale, locale.LC_ALL, saved)
-
-        def available(name: str) -> bool:
-            try:
-                locale.setlocale(locale.LC_ALL, name)
-                return True
-            except locale.Error:
-                return False
+        def available(name: str) -> bool:  # asked of a child: a locale is process-wide
+            probe = "import locale, sys; locale.setlocale(locale.LC_ALL, sys.argv[1])"
+            return not test_config.run([sys.executable, "-c", probe, name],
+                                       capture_output=True).returncode
 
         with tempfile.TemporaryDirectory() as tmpdir:
             script = Path(tmpdir) / "locale.lua"
