@@ -509,7 +509,9 @@ void start_watcher() {
   while ((got = ::read(ready[0], &byte, 1)) == -1 && errno == EINTR) {}  // 0: none is left
   ::close(ready[0]);
   while (between > 0 && ::waitpid(between, nullptr, 0) == -1 && errno == EINTR) {}
-  if (got != 1) { throw_runtime_error({ "can't start the process that watches scripts" }); }
+  if (got != 1) {
+    throw_runtime_error({ "can't start the process that watches scripts" });
+  }
 }
 #endif
 
