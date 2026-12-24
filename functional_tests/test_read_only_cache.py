@@ -131,7 +131,13 @@ class TestReadOnlyCache(EnvyTestCase):
         manifest.write_text(text + 'VENDOR_ROOT = "third_party"\n', encoding="utf-8")
         self.assertQuietSuccess(
             self.run_envy("vendor", "--all", "--manifest", manifest, timeout=TIMEOUT))
-        self.assertTrue(list((self.work / "third_party").rglob("tool")))
+        dest, = (self.work / "third_party").iterdir()
+        self.assertTrue((dest / "tool").is_file())
+        (dest / "stray").write_text("x")  # the copy's directory is the project's to write
+        dest.chmod(0o555)  # as one an earlier envy made is
+        self.assertQuietSuccess(
+            self.run_envy("vendor", "--all", "--manifest", manifest, timeout=TIMEOUT))
+        self.assertEqual(["tool"], [p.name for p in dest.iterdir()])
 
     def test_a_missing_package_is_named(self):
         self.filled(self.manifest())
@@ -222,7 +228,6 @@ class TestReadOnlyCache(EnvyTestCase):
                         if state == "absent":
                             test_config.rmtree(dest)
                         else:
-                            dest.chmod(0o755)  # as the cache's own is, a copy is read-only
                             (dest / "stray").write_text("x")
                         for code, err in self.at_once(3, manifest, *args):
                             self.assertEqual(0, code, err)

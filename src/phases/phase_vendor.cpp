@@ -67,6 +67,15 @@ void bar(pkg *p,
           .terminal = terminal });
 }
 
+// macOS 15 renames no directory its owner can't write, as a read-only cache's payload is.
+void rename_tree(fs::path const &from, fs::path const &to) {
+  std::error_code ec;
+  if (fs::symlink_status(from, ec).type() == fs::file_type::directory) {
+    fs::permissions(from, fs::perms::owner_write, fs::perm_options::add, ec);
+  }
+  platform::atomic_rename(from, to);
+}
+
 }  // namespace
 
 void run_vendor_phase(pkg *p, engine &eng) {
@@ -198,7 +207,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
       thread_budget const budget{ plan->threads };
       clear_staged();
       if (kind == outcome::REVENDORED) {
-        platform::atomic_rename(dest, staged);
+        rename_tree(dest, staged);
         // The listed delete is the fast path, clear_staged the backstop -- and alone for a
         // symlink, whose listing names files of a target the package does not own.
         std::error_code link_ec;
@@ -236,7 +245,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
                       std::to_string(done) + "/" + std::to_string(total) + " files",
                       false);
                 });
-      platform::atomic_rename(staged, dest);
+      rename_tree(staged, dest);
     }
 
     // The last word names the cause: a wipe-and-recopy over someone's edited tree is
