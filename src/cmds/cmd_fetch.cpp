@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -36,6 +37,38 @@ cli_cmd &cmd_fetch::register_cli(cli_cmd &app, cfg &c) {
       "Recurse into submodules matching this path selector ('!' excludes); repeatable");
   return sub;
 }
+
+namespace {
+
+// Holds a git destination, new or empty but for `clone*`, against other envy fetches.
+platform::file_lock claim_clone_dest(std::filesystem::path const &dest,
+                                     std::string const &clone) {
+  auto const require_vacant{ [&] {
+    std::error_code ec;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(dest, ec))) { return; }
+    bool vacant{ std::filesystem::is_directory(dest, ec) };
+    if (vacant) {
+      for (auto const &entry : std::filesystem::directory_iterator{ dest }) {
+        vacant &= util_path_to_utf8(entry.path().filename()).starts_with(clone);
+      }
+    }
+    if (!vacant) {
+      throw_runtime_error(
+          { "fetch: git destination exists and is not an empty directory: ", dest });
+    }
+  } };
+
+  require_vacant();  // first, so that a refusal changes nothing
+  std::filesystem::create_directories(dest);
+  auto lock{ platform::file_lock::try_acquire(dest / (clone + ".lock")) };
+  if (!lock) {
+    throw_runtime_error({ "fetch: another envy fetch is cloning into ", dest });
+  }
+  require_vacant();  // it may have finished meanwhile
+  return lock;
+}
+
+}  // namespace
 
 cmd_fetch::cmd_fetch(cmd_fetch::cfg cfg,
                      std::optional<std::filesystem::path> const & /*cli_cache_root*/)
@@ -68,17 +101,22 @@ void cmd_fetch::execute() {
                                              source.canonical) };
   // A clone is made inside its destination, which may be a mount point or a shell's cwd,
   // and moved up whole. The name is fixed so the next run clears what a killed one left.
-  scoped_path_cleanup made{ git && absent ? dest : fs::path{} };
-  scoped_path_cleanup temp{ git ? dest / (std::string{ kUtilTempPrefix } + "clone")
+  std::string const clone{ std::string{ kUtilTempPrefix } + "clone" };
+  struct made_dir {
+    fs::path path;
+    ~made_dir() {  // gone again if a failure leaves it empty
+      std::error_code ignored;
+      fs::remove(path, ignored);
+    }
+  } const made{ git && absent ? dest : fs::path{} };
+  std::optional<platform::file_lock> claim;
+  if (git) { claim.emplace(claim_clone_dest(dest, clone)); }
+  scoped_path_cleanup temp{ git ? dest / clone
                             : replaces || (absent && !tree && dest.has_filename())
                                 ? util_temp_sibling(dest)
                                 : fs::path{} };
-  if (git) {
-    ec = tree_remove_insisting(temp.path());
-    if (ec || (!absent && !(fs::is_directory(existing) && fs::is_empty(dest, ec)))) {
-      throw_runtime_error(
-          { "fetch: git destination exists and is not an empty directory: ", dest });
-    }
+  if (git && (ec = tree_remove_insisting(temp.path()))) {
+    throw_runtime_error({ "fetch: cannot clear ", temp.path(), ": ", ec.message() });
   }
 
   auto req{ url_to_fetch_request(
@@ -114,7 +152,6 @@ void cmd_fetch::execute() {
     for (auto const &entry : cloned) {
       platform::atomic_rename(entry.path(), dest / entry.path().filename());
     }
-    made.release();
   } else if (!temp.path().empty()) {
     if (replaces && !local) { fs::permissions(temp.path(), existing.permissions(), ec); }
     fetch_await_release(temp.path(), [](fetch_release_progress const &) {}, {});

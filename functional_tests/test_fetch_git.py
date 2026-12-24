@@ -18,6 +18,20 @@ import unittest
 
 from . import test_config
 from .env import EnvyTestCase
+from .git_server import GitServer
+
+
+class HeldGitServer(GitServer):
+    """Answers nobody until `go` is set; `asked` once somebody has connected."""
+
+    def __init__(self, root: Path):
+        self.asked, self.go = threading.Event(), threading.Event()
+        super().__init__(root)
+
+    def _serve(self, conn: socket.socket) -> None:
+        self.asked.set()
+        self.go.wait(test_config.floored_timeout(30))
+        super()._serve(conn)
 
 
 def _is_macos_ci_sanitizer_build() -> bool:
@@ -389,6 +403,49 @@ class TestFetchGit(EnvyTestCase):
         result = self.fetch_into(empty, repo, "main")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("from git", (empty / "g.txt").read_text())
+
+    def test_a_second_clone_into_one_place_leaves_the_first_alone(self):
+        """Two `make -j` targets, say: the second once deleted the first's clone, and the
+        first then deleted the second's."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        for name, was_there in (("empty", True), ("new", False)):
+            with self.subTest(was_there=was_there):
+                dest = self.work / name
+                if was_there:
+                    dest.mkdir()
+                server = HeldGitServer(repo.parent)
+                self.addCleanup(server.close)
+                self.addCleanup(server.go.set)
+                first = subprocess.Popen(
+                    [str(self.envy), "fetch", f"git://127.0.0.1:{server.port}/{repo.name}",
+                     str(dest), "--ref", "main"], stderr=subprocess.PIPE, text=True)
+                self.addCleanup(first.communicate)
+                self.addCleanup(first.kill)
+                self.assertTrue(server.asked.wait(test_config.floored_timeout(20)))
+                second = self.fetch_into(dest, repo, "main")
+                self.assertNotEqual(0, second.returncode, "the first already has it")
+                self.assertIn("another envy fetch is cloning into", second.stderr)
+                server.go.set()
+                stderr = first.communicate(timeout=test_config.floored_timeout(20))[1]
+                self.assertEqual(0, first.returncode, stderr)
+                self.assertEqual({".git", "g.txt"}, {p.name for p in dest.iterdir()})
+
+    def test_a_refused_clone_deletes_nothing(self):
+        """Not even what an interrupted one left, which only a clone that may go ahead clears."""
+        repo = self.make_git_repo({"g.txt": "from git"})
+        dest = self.make_temp_dir("mine")
+        left = dest / ".envy-tmp-clone" / "half"
+        left.parent.mkdir()
+        left.write_text("a clone")
+        (dest / "n.txt").write_text("precious")
+        self.assertNotEqual(0, self.fetch_into(dest, repo, "main").returncode)
+        self.assertEqual({".envy-tmp-clone", "n.txt"}, {p.name for p in dest.iterdir()})
+        self.assertEqual("a clone", left.read_text())
+
+        (dest / "n.txt").unlink()
+        result = self.fetch_into(dest, repo, "main")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({".git", "g.txt"}, {p.name for p in dest.iterdir()})
 
     # ========================================================================
     # Edge Cases
