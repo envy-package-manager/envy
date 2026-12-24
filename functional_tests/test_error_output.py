@@ -709,6 +709,33 @@ class TestFailureReports(EnvyTestCase):
             run.stderr,
         )
 
+    def test_a_failed_shell_fails_only_what_runs_in_it(self):
+        """A function might run a shell, so it waits for the project's; none does here."""
+        done = self.work / "done"
+        specs = {
+            "sh": 'BUILD = "exit 3"',
+            "code": 'INSTALL = function(dir) envy.write(dir .. "/x", "x") end\n'
+            "SETUP = { main = {"
+            f' CHECK = function() return envy.exists("{self.lua_path(done)}") end,'
+            f' INSTALL = function() envy.write("{self.lua_path(done)}", "") end }} }}',
+            "user": 'DEPENDENCIES = { { spec = "local.code@v1", setup = { "main" } } }\n'
+            'INSTALL = function(dir) envy.write(dir .. "/x", "x") end',
+        }
+        m = self.write_project(
+            specs,
+            header='DEFAULT_SHELL = { DEPENDS = { "local.sh@v1" }, SHELL = function()\n'
+            '  return { inline = { "sh", "-c" } }\nend }',
+        )
+        run = self.run_envy("package", "local.user@v1", "--manifest", m)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue(done.exists())
+        done.unlink()
+        test_config.rmtree(self.cache_root / "packages")
+        run = self.fail_install(m)
+        self.assertIn("error: failed: local.sh@v1 (BUILD)\n", run.stderr)
+        self.assertIn("[local.user@v1] installed", run.stderr)
+        self.assertTrue(done.exists())
+
     def test_a_string_verb_failure_shows_its_command(self):
         run = self.fail_install(self.write_project({"quiet": 'BUILD = "exit 7"'}))
         self.assertIn("Command: exit 7", run.stderr)

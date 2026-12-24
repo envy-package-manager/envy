@@ -1165,6 +1165,14 @@ resolved_shell engine::default_shell(pkg *p) {
   return shell_resolve_default(&default_shell_);
 }
 
+void engine::settle_default_shell(pkg *p) {
+  try {
+    default_shell(p);
+  } catch (task_failed_error const &e) {
+    if (e.origin.empty()) { throw; }  // cancelled, and so is p
+  }
+}
+
 void engine::intern_default_shell_deps() {
   if (!default_shell_decl_.is_function || default_shell_decl_.depends.empty()) { return; }
   if (!default_shell_deps_.empty()) { return; }  // the identities never change

@@ -29,26 +29,37 @@ constexpr std::pair<char const *, pkg_phase> kPayloadVerbs[]{
   { "INSTALL", pkg_phase::pkg_install },
 };
 
-// Waits for what a miss needs that builds other packages: the depot index, then, unless
-// it has this entry, the shell of a string verb. Before the entry's lock: another envy may
-// hold those packages' locks while it waits for this one.
+// Waits for what a miss may need that builds other packages: the depot index, then the
+// shell its verbs run in. Before the entry's lock: another envy may hold those packages'
+// locks while it waits for this one.
 void await_other_builds(pkg *p,
                         engine &eng,
                         std::string const &platform,
                         std::string const &arch,
                         std::string const &hash_prefix) {
   p->depot = eng.depot_index_for(p);  // null for a depot-bootstrap member
-  if (p->depot && p->depot->find(p->cfg->identity, platform, arch, hash_prefix)) {
-    return;
-  }
-  bool const runs_text{ [&] {
+  bool const hit{ p->depot &&
+                  p->depot->find(p->cfg->identity, platform, arch, hash_prefix) };
+  auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };
     sol::state_view lua{ *lua_acc };
-    return std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
-      return lua[verb.first].get_type() == sol::type::string;
-    });
+    if (hit && lua["EXPORTABLE"] == true) {  // the archive is the payload
+      return std::pair{ false, false };
+    }
+    auto const any{ [&](sol::type type) {
+      return std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
+        return lua[verb.first].get_type() == type;
+      });
+    } };
+    return std::pair{ any(sol::type::string),
+                      any(sol::type::function) ||
+                          lua["FETCH"].get_type() == sol::type::function };
   }() };
-  if (runs_text) { eng.default_shell(p); }
+  if (runs_text) {
+    eng.default_shell(p);
+  } else if (runs_code) {
+    eng.settle_default_shell(p);
+  }
 }
 
 // Compute hash and perform cache lookup. The Lua state is locked only to read

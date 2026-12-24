@@ -308,6 +308,8 @@ void run_setup_pair(pkg *p,
   }
   refuse_below_itself(p, eng, name, "", "wait on it");
 
+  eng.settle_default_shell(p);  // INSTALL's, before the lock as phase_check says
+
   // Serialize concurrent envy processes on this (package, pair). The Lua lock is
   // never held across this acquisition (lock order: cache lock, then p->lua).
   std::string const lock_key{ p->cfg->format_key() + "|setup:" + name };

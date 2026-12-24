@@ -220,7 +220,7 @@ class TestCacheLockContention(EnvyTestCase):
         self.assertIsNotNone(released, "the failed package never released its lock")
         self.assertLess(released, seq_of("pkg_outcome", "local.slow@v1"))
 
-    def crossed(self, header) -> None:
+    def crossed(self, header, verbs='BUILD = "true"\nINSTALL = function() end', more="") -> None:
         """Two projects on one cold cache: a installs aws and its bootstrap needs jf, b the
         reverse. Each holds its spec long enough that both reach their entry's lock."""
         procs = []
@@ -230,15 +230,17 @@ class TestCacheLockContention(EnvyTestCase):
                 slow = "local t0 = os.clock()\nwhile os.clock() - t0 < 0.4 do end\n"
                 (root / f"{tool}.lua").write_text(
                     (slow if tool == needs else "")
-                    + f'IDENTITY = "local.{tool}@v1"\nFETCH = function() end\n'
-                    'BUILD = "true"\nINSTALL = function() end\n',
+                    + f'IDENTITY = "local.{tool}@v1"\n{verbs}\n'
+                    + ("" if "FETCH" in verbs or "USER_MANAGED" in verbs
+                       else "FETCH = function() end\n"),
                     encoding="utf-8",
                 )
             m = self.write_manifest(
                 header(needs)
                 + "\nPACKAGES = { "
                 + ", ".join(
-                    f'{{ spec = "local.{t}@v1", source = "{t}.lua" }}' for t in ("aws", "jf")
+                    f'{{ spec = "local.{t}@v1", source = "{t}.lua"{more} }}'
+                    for t in ("aws", "jf")
                 )
                 + " }\n",
                 directory=root,
@@ -267,10 +269,55 @@ class TestCacheLockContention(EnvyTestCase):
             " FETCH = function(ctx) return {} end } }"
         )
 
+    @staticmethod
+    def shell_from(tool: str) -> str:
+        return (f'DEFAULT_SHELL = {{ DEPENDS = {{ "local.{tool}@v1" }},'
+                " SHELL = function() return ENVY_SHELL.SH end }")
+
     def test_crossed_default_shell_tools_do_not_deadlock(self):
+        """Whatever may yet ask for the shell: a string, or a function that runs one."""
+        for verbs in (
+            'BUILD = "true"\nINSTALL = function() end',
+            'BUILD = function() envy.run("true") end\nINSTALL = function() end',
+            'INSTALL = function() return "true" end',
+        ):
+            with self.subTest(verbs=verbs):
+                test_config.rmtree(self.cache_root / "packages")
+                self.crossed(self.shell_from, verbs)
+
+    def test_crossed_shell_tools_from_a_fetch_only_depot_do_not_deadlock(self):
+        """An imported fetch/ still builds, so its string BUILD still needs the shell."""
+        verbs = ('FETCH = function(tmp) envy.write(tmp .. "/s", "s");'
+                 ' envy.commit_fetch("s") end\n'
+                 'BUILD = "true"\nINSTALL = function() end')
+        for tool in ("aws", "jf"):
+            self.write_spec(f"{tool}.lua", f'IDENTITY = "local.{tool}@v1"\n{verbs}\n')
+        m = self.write_manifest(
+            'PACKAGES = { { spec = "local.aws@v1", source = "aws.lua" },'
+            ' { spec = "local.jf@v1", source = "jf.lua" } }\n')
+        out = self.make_temp_dir("depot")
+        exported = self.run_envy("export", "-o", out, "--manifest", m)
+        self.assertEqual(0, exported.returncode, exported.stderr)
+        (out / "depot.txt").write_text(exported.stdout, encoding="utf-8")
+        test_config.rmtree(self.cache_root / "packages")
         self.crossed(
-            lambda tool: f'DEFAULT_SHELL = {{ DEPENDS = {{ "local.{tool}@v1" }},'
-            " SHELL = function() return ENVY_SHELL.SH end }"
+            lambda tool: self.shell_from(tool)
+            + f'\nPACKAGE_DEPOTS = {{ "{(out / "depot.txt").as_posix()}" }}',
+            verbs,
+        )
+
+    def test_crossed_shell_tools_with_setup_pairs_do_not_deadlock(self):
+        """A pair holds a lock of its own while its script waits for the shell."""
+        done = self.make_temp_dir("done").as_posix()
+        self.crossed(
+            self.shell_from,
+            "USER_MANAGED = true\nSETUP = { main = {\n"
+            f'  CHECK = function() return envy.exists("{done}/" .. IDENTITY) end,\n'
+            "  INSTALL = function()\n"
+            '    envy.run("true")\n'
+            f'    envy.write("{done}/" .. IDENTITY, "")\n'
+            "  end } }",
+            ', setup = { "main" }',
         )
 
 
