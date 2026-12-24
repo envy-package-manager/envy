@@ -418,12 +418,14 @@ std::optional<exec_request> plan_run(
   eng.set_quiet_idle_outcomes(true);  // a cache hit is no news on the tool's stderr
   auto plan{ [&] {
     if (at) {
-      std::vector<pkg_cfg const *> roots;
-      for (auto const *cfg_entry : m->packages) {
-        if (std::ranges::find(at->roots, pkg_key{ *cfg_entry }.canonical()) !=
-            at->roots.end()) {
-          roots.push_back(cfg_entry);
-        }
+      auto const entries{ engine_filter_host_platform(
+          { m->packages.begin(), m->packages.end() }) };
+      std::vector<pkg_cfg const *> roots;  // in the build's order: the same fallbacks win
+      for (auto const &root : at->roots) {
+        auto const it{ std::ranges::find_if(entries, [&](auto const *cfg_entry) {
+          return pkg_key{ *cfg_entry }.canonical() == root;
+        }) };
+        if (it != entries.end()) { roots.push_back(*it); }
       }
       eng.resolve_graph(roots);
       return plan_phase_tool(eng, *m, *at, name, cfg.product, std::move(live));

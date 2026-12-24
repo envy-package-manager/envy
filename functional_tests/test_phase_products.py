@@ -634,6 +634,36 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertEqual(["fb"], json.loads(braces.read_text("utf-8")))
         self.assertEqual(["fb"], json.loads(bare.read_text("utf-8")))
 
+    def test_a_bare_name_ignores_another_platforms_entry(self):
+        """The other platform's row, listed first, won the key in the bare name's process,
+        so the host's `tag` ran instead: another payload under the same hash."""
+        here = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
+        there = "linux" if WINDOWS else "windows"
+
+        def tagger(filename: str) -> Path:
+            return self.write_spec(
+                filename,
+                'IDENTITY = "local.t@v1"\nFETCH = function() end\n' + NOTHING_TO_INSTALL +
+                f'PRODUCTS = {{ tag = {{ command = {{ "{PY.as_posix()}", "-c",'
+                f' "import json, sys; json.dump([\'t\'], open(sys.argv[1], \'w\'))" }} }} }}\n')
+        t, other = tagger("t.lua"), tagger("t-elsewhere.lua")
+        env = self.host_tool("tag")
+        for i, foreign in enumerate((t, other)):
+            with self.subTest(source=foreign.name):
+                out = self.work / f"tag{i}.json"
+                c = self.consumer(f'BUILD = "tag {out.as_posix()} host"\n' + NOTHING_TO_INSTALL,
+                                  deps='{ spec = "local.t@v1" }')
+                rows = "\n".join(
+                    f'  {{ spec = "local.t@v1", source = "{self.lua_path(src)}",'
+                    f' platforms = {{ "{on}" }} }},'
+                    for src, on in ((foreign, there), (t, here)))
+                m = test_config.write_spec_manifest(
+                    self.work, [rows, test_config.spec_entry("local.c@v1", c)])
+                test_config.rmtree(self.cache_root / "packages")
+                r = self.install(m, env=env, timeout=TIMEOUT)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertEqual(["t"], json.loads(out.read_text("utf-8")))
+
     def test_own_product_runs_by_bare_name(self):
         """No nested install: the package is mid-build, holding its own lock."""
         c = self.consumer('BUILD = "own out.json k"\n'
