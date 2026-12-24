@@ -323,6 +323,30 @@ class TestWhatAScriptInherits(ScriptProcessCase):
                  """ print "y\\n" while 1' | head -1""")
         self.assertFalse(spun.exists(), "spun until its alarm")
 
+    def test_an_interrupt_reaches_a_script_though_envy_was_started_with_it_ignored(self):
+        """As under `envy install &`: only a script's own `&` may make a call ignore it."""
+        script = f"kill -INT $$\ntouch '{self.work / 'survived'}'; echo x > f"
+        for kind, manifest in (
+            ("phase", lambda: self.manifest(f"INSTALL = [==[{script}]==]")),
+            ("envy.run", lambda: self.manifest(
+                f"INSTALL = function() envy.run([==[{script}]==]) end")),
+            ("setup", lambda: self.pair(script)),
+        ):
+            with self.subTest(kind=kind):
+                run = test_config.run(
+                    test_config.after_sh("trap '' INT", self.argv(manifest())),
+                    capture_output=True, env=self.env(), cwd=self.work)
+                self.assertEqual(1, run.returncode, run.stderr)
+                self.assertFalse((self.work / "survived").exists(), "SIGINT was ignored")
+
+    def test_a_hangup_envy_ignores_stays_ignored_in_its_scripts(self):
+        """`nohup envy install`: the build has to survive the terminal too."""
+        run = test_config.run(
+            test_config.after_sh("trap '' HUP", self.argv(
+                self.manifest("INSTALL = [==[kill -HUP $$; echo x > f]==]"))),
+            capture_output=True, env=self.env(), cwd=self.work)
+        self.assertEqual(0, run.returncode, run.stderr)
+
     def test_the_callers_descriptor_limit(self):
         script = self.work / "s.lua"
         script.write_text('print(envy.run("ulimit -S -n", { capture = true }).stdout)\n')

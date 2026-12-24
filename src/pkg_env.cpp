@@ -40,7 +40,9 @@ std::string runs_above_key(manifest const &m, std::filesystem::path const &cache
   return run_chain_key(cache_root) + '\n' + run_chain_key(m.manifest_path);
 }
 
-bool runs_above(engine const *eng, std::string const &mark) {
+bool runs_above(engine const *eng,
+                std::string const &mark,
+                decltype(run_chain_running) &is = run_chain_running) {
   // As inherited: env_pristine throws on another envy's activation, which this outlives.
   static std::string const above{ [] {
     auto const live{ shell_getenv() };
@@ -48,8 +50,7 @@ bool runs_above(engine const *eng, std::string const &mark) {
     return v ? *v : std::string{};
   }() };
   manifest const *const m{ eng ? eng->get_manifest() : nullptr };
-  return m && !above.empty() &&
-         run_chain_running(above, runs_above_key(*m, eng->cache_root()), mark);
+  return m && !above.empty() && is(above, runs_above_key(*m, eng->cache_root()), mark);
 }
 
 }  // namespace
@@ -75,7 +76,10 @@ platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
   auto show{ tui_actions::lock_wait_spinner(section,
                                             p->cfg->identity,
                                             what + ", which started this call") };
-  if (termination_in_background()) { return show; }
+  if (termination_in_background() ||
+      runs_above(p->eng, p->key.canonical() + std::string{ work }, run_chain_left)) {
+    return show;
+  }
 
   using clock = std::chrono::steady_clock;
   return [show = std::move(show),
@@ -205,6 +209,10 @@ shell_env_t pkg_env_for_phase(pkg *p,
   }
   if (m) {
     std::string const key{ runs_above_key(*m, p->cache_ptr->root()) };
+    if (auto const *const above{ env_get(env, kEnvRunsAbove) };
+        above && termination_in_background()) {
+      env_put(env, kEnvRunsAbove, run_chain_with_left(*above));
+    }
     auto const add{ [&](std::string const &mark) {
       auto const *const above{ env_get(env, kEnvRunsAbove) };
       env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));

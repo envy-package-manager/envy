@@ -5,6 +5,7 @@
 #include "extract.h"
 #include "fetch.h"
 #include "package_depot.h"
+#include "phase_check.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "platform.h"
@@ -87,13 +88,15 @@ depot_import depot_import_archive(std::filesystem::path const &archive,
   }
 }
 
-void run_import_phase(pkg *p, engine &) {
+void run_import_phase(pkg *p, engine &eng) {
   phase_trace_scope const phase_scope{ p->cfg->identity,
                                        pkg_phase::pkg_import,
                                        std::chrono::steady_clock::now() };
 
-  if (!p->lock) { return; }  // Cache hit or user-managed (never locks) — no work
-  if (p->lock->is_fetch_imported()) { return; }  // `envy import <archive>` already did it
+  if (!p->lock) { return; }            // Cache hit or user-managed (never locks) — no work
+  if (p->lock->is_fetch_imported()) {  // `envy import <archive>` already did it
+    return check_again_to_build(p, eng);
+  }
 
   auto const *depot{ p->depot };
   if (!depot || depot->empty()) { return; }  // No depot configured / exempt
@@ -198,7 +201,7 @@ void run_import_phase(pkg *p, engine &) {
       return std::nullopt;
     }
   }() };
-  if (!imported) { return; }
+  if (!imported) { return check_again_to_build(p, eng); }
 
   std::string const label{ "[" + p->cfg->identity + "]" };
   switch (*imported) {
@@ -219,11 +222,11 @@ void run_import_phase(pkg *p, engine &) {
                                                    .content = tui::static_text_data{
                                                        .text = "imported (fetch)" } });
       tui::debug("import: depot fetch-only import — build phases continue");
-      return;
+      return check_again_to_build(p, eng);
     case depot_import::NOTHING:
       tui::warn("depot: archive %s did not populate pkg/ or fetch/ directories",
                 location->url.c_str());
-      return;
+      return check_again_to_build(p, eng);
   }
 }
 

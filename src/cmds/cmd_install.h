@@ -38,15 +38,17 @@ class cmd_install : public cmd {
 };
 
 // Holds `m`'s install lock, naming it to children (ENVY_INSTALLING). Empty, or throws if
-// `required`, when a caller of this envy holds it, since that wait would never end.
+// `required`, when a caller of this envy holds it, since that wait would never end. In a
+// read-only cache there is no lock, and only the environment says who is above.
 class install_lock_scope : unmovable {
  public:
   install_lock_scope(char const *cmd, cache &c, manifest const &m, bool required);
-  explicit operator bool() const { return static_cast<bool>(lock_); }
+  explicit operator bool() const { return installing_.has_value(); }
 
  private:
   std::string key_, above_;  // this manifest; the installs above this call
-  platform::file_lock lock_;
+  bool below_;               // one of those is this manifest's
+  std::optional<platform::file_lock> lock_;
   std::optional<env_installing_scope> installing_;  // ends before the lock does
 };
 

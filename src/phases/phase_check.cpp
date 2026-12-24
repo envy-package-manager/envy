@@ -29,14 +29,16 @@ std::string cache_hash(pkg const &p, hash_memo &memo);  // memo: then p and all 
 
 // Waits for what a miss may need that builds other packages: the depot index, a verb's
 // shell. Before the entry's lock: another envy may hold theirs while waiting for this one.
+// `build`: the depot's archive turned out to be no payload.
 void await_other_builds(pkg *p,
                         engine &eng,
                         hash_memo const &closure,
                         std::string const &platform,
                         std::string const &arch,
-                        std::string const &hash_prefix) {
+                        std::string const &hash_prefix,
+                        bool build) {
   p->depot = eng.depot_index_for(p);  // null for a depot-bootstrap member
-  bool const hit{ p->depot &&
+  bool const hit{ !build && p->depot &&
                   p->depot->find(p->cfg->identity, platform, arch, hash_prefix) };
   // p waits for its dependencies' pairs with its lock held, and one may run a script here.
   bool const pair_below{ std::ranges::any_of(closure, [p](auto const &member) {
@@ -55,11 +57,17 @@ void await_other_builds(pkg *p,
       return runs(runs, name);
     });
   }) };
+  bool const edge_first{ [p] {  // p waits for it, and its pairs, before the import
+    std::lock_guard const deps_lock(p->deps_mutex);
+    return std::ranges::any_of(p->dependencies, [](auto const &dep) {
+      return dep.second.needed_by == pkg_phase::pkg_import;
+    });
+  }() };
   auto const [runs_text, runs_code]{ [&] {
     auto const lua_acc{ p->lua.lock() };
     sol::state_view lua{ *lua_acc };
-    if (hit && lua["EXPORTABLE"] == true) {  // the archive is the payload
-      return std::pair{ false, false };
+    if (hit && lua["EXPORTABLE"] == true) {  // the archive is the payload: no verb runs
+      return std::pair{ false, edge_first && pair_below };
     }
     auto const any{ [&](sol::type type) {
       return std::ranges::any_of(kPayloadVerbs, [&](auto const &verb) {
@@ -81,7 +89,9 @@ void await_other_builds(pkg *p,
 // PLATFORM/ARCH and released before ensure_pkg: ensure_pkg acquires the cache
 // entry's file lock, and holding p->lua across that would invert the lock order
 // taken by later phases (cache lock, then p->lua).
-cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
+cache::ensure_result compute_hash_and_lookup_cache(pkg *p,
+                                                   engine &eng,
+                                                   bool build = false) {
   hash_memo closure;
   p->canonical_identity_hash = cache_hash(*p, closure);
   std::string const hash_prefix{ p->canonical_identity_hash.substr(0, 16) };
@@ -98,7 +108,7 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
     c.compute_pkg_path(p->cfg->identity, p->display, platform, arch, hash_prefix)
   };
   if (!c.read_only() && !cache::is_entry_complete(pkg_path.parent_path())) {
-    await_other_builds(p, eng, closure, platform, arch, hash_prefix);
+    await_other_builds(p, eng, closure, platform, arch, hash_prefix, build);
   }
 
   return c.ensure_pkg(p->cfg->identity,
@@ -182,6 +192,21 @@ void check_verb_products(pkg *p) {
 }
 
 }  // namespace
+
+void check_again_to_build(pkg *p, engine &eng) {
+  if (eng.default_shell_known(p)) { return; }  // no wait for it builds anything
+  auto const date{ p->lock->source_date() };
+  p->lock.reset();  // an imported fetch/ stays
+  auto again{ compute_hash_and_lookup_cache(p, eng, true) };
+  if (again.lock) {
+    p->lock = std::move(again.lock);
+    p->lock->source_date() = date;
+  } else {
+    p->pkg_path = again.pkg_path;
+    p->was_cache_hit = true;
+    tui::debug("check: another envy finished %s", again.pkg_path.string().c_str());
+  }
+}
 
 void run_check_phase(pkg *p, engine &eng) {
   phase_trace_scope const phase_scope{ p->cfg->identity,

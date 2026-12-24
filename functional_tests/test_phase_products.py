@@ -929,10 +929,15 @@ class TestPhaseProducts(EnvyTestCase):
             + f'PRODUCTS = {{ {tool} = "{tool}" }}\n' + "".join(lines),
         )
 
-    def install_with_scripts(self, manifest: Path):
+    def install_with_scripts(self, manifest: Path, *, background: bool = False):
         """Installs where bin-dir scripts find this cache, and so this envy."""
         env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
-        return self.install(manifest, env=env, timeout=TIMEOUT)
+        if not background:
+            return self.install(manifest, env=env, timeout=TIMEOUT)
+        return test_config.run(  # as a CI step does: `&` with no job control ignores SIGINT
+            ["/bin/sh", "-c", '"$@" & wait $!', "sh", str(self.envy), "--cache-root",
+             str(self.cache_root), "install", "--manifest", str(manifest)],
+            env=env, timeout=TIMEOUT, cwd=self.project_root, capture_output=True, text=True)
 
     @staticmethod
     def shell_from(*names: str) -> str:
@@ -991,6 +996,19 @@ class TestPhaseProducts(EnvyTestCase):
         self.assertIn("local.own@v1 started this call and is waiting for it", r.stderr)
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_build_that_asks_for_its_own_package_fails_under_a_background_install(self):
+        """`envy install &` leaves its scripts nothing that says who waits for whom."""
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\n'
+            f"BUILD = [==['{self.envy}' --cache-root '{self.cache_root}'"
+            f" package local.own@v1 --manifest '{self.work / 'envy.lua'}']==]\n"
+            + NOTHING_TO_INSTALL)
+        r = self.install_with_scripts(self.manifest(("local.own@v1", own)), background=True)
+        self.assertNotEqual(0, r.returncode, r.stderr)
+        self.assertIn("local.own@v1 started this call and is waiting for it", r.stderr)
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_the_same_package_in_another_cache_is_no_caller(self):
         """Another envy building local.own in another cache ends, so waiting for it is fine."""
         other, err = self.make_temp_dir("other"), self.work / "err"
@@ -1016,7 +1034,7 @@ class TestPhaseProducts(EnvyTestCase):
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_call_left_behind_waits_for_its_caller(self):
         """The same call in the background is no deadlock: it runs once the pair is done."""
-        err, waited = self.work / "err", self.work / "waited"
+        err, out, waited = (self.work / name for name in ("err", "out", "waited"))
         own = self.printer("own", "zz", (
             'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'
             "  envy-bin/zz >out 2>err &\n"
@@ -1025,10 +1043,41 @@ class TestPhaseProducts(EnvyTestCase):
             "    sleep 0.05\n"
             "  done\n"
             "  touch done]==] } }\n"))
-        r = self.install_with_scripts(self.manifest(("local.own@v1", own, ["main"])))
+        for background in (False, True):
+            with self.subTest(background=background):
+                for made in (err, out, waited, self.work / "done"):
+                    made.unlink(missing_ok=True)
+                r = self.install_with_scripts(
+                    self.manifest(("local.own@v1", own, ["main"])), background=background)
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertTrue(waited.exists(), err.read_text("utf-8"))
+                self.await_condition(lambda: out.read_text() == "pinned\n", "zz")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_what_a_call_left_behind_builds_waits_for_the_caller_too(self):
+        """The pair waits for nothing below its `&`, however deep, past the ten seconds."""
+        ask = f"'{self.envy}' --cache-root '{self.cache_root}' package"
+        at = f"--manifest '{self.work / 'envy.lua'}'"
+        err, out = self.work / "err", self.work / "out"
+        other = self.write_spec(
+            "other.lua",
+            'IDENTITY = "local.other@v1"\nFETCH = function() end\n'
+            f"INSTALL = [==[{ask} local.own@v1 {at} > own 2>> '{err}']==]\n")
+        own = self.printer("own", "zz", (
+            'SETUP = { main = { CHECK = "test -e done", INSTALL = [==[\n'
+            f"  {ask} local.other@v1 {at} > '{out}' 2>> '{err}' &\n"
+            f"  for i in $(seq 200); do grep -q 'started this call' '{err}' && break\n"
+            "    sleep 0.05; done\n"
+            "  sleep 11; touch done]==] } }\n"))
+        m = self.manifest(("local.own@v1", own, ["main"]), ("local.other@v1", other))
+        r = self.run_envy("install", "local.own@v1", "--manifest", m, timeout=TIMEOUT,
+                          env={**test_config.get_test_env(),
+                               "ENVY_CACHE_ROOT": str(self.cache_root)})
         self.assertEqual(0, r.returncode, r.stderr)
-        self.assertTrue(waited.exists(), err.read_text("utf-8"))
-        self.await_condition(lambda: (self.work / "out").read_text() == "pinned\n", "zz")
+        self.await_condition(lambda: out.read_text() or "neither can end" in err.read_text(),
+                             "local.other")
+        self.assertNotIn("neither can end", err.read_text("utf-8"))
+        self.assertIn("local.other@v1", out.read_text())
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_what_supplies_the_shell_runs_a_tool_that_needs_none(self):

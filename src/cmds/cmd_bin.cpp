@@ -300,9 +300,17 @@ tool_plan plan_command(engine &eng,
                                                  .held = nullptr,
                                                  .project = owner,
                                                  .project_command = c.name }) };
-    auto command{
-      shell_command_for(*shell, expanded, c.name, args, eng.cache_root() / "commands", to)
-    };
+    auto const in{ [&](std::filesystem::path const &dir) {
+      return shell_command_for(*shell, expanded, c.name, args, dir / "commands", to);
+    } };
+    auto command{ [&] {
+      try {
+        return in(eng.cache_root());
+      } catch (std::system_error const &e) {
+        if (!cache_write_refused(e.code())) { throw; }
+        return in(anchor.root / ".envy");
+      }
+    }() };
     for (auto &[k, v] : command.env) { env_put(to, k, std::move(v)); }
     argv = std::move(command.argv);
   } else {

@@ -6,6 +6,7 @@
 #include "trace.h"
 #include "tree_hash.h"
 #include "tui.h"
+#include "tui_actions.h"
 #include "util.h"
 #include "vendor.h"
 
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -65,6 +67,15 @@ void bar(pkg *p,
           .terminal = terminal });
 }
 
+// macOS 15 renames no directory its owner can't write, as a read-only cache's payload is.
+void rename_tree(fs::path const &from, fs::path const &to) {
+  std::error_code ec;
+  if (fs::symlink_status(from, ec).type() == fs::file_type::directory) {
+    fs::permissions(from, fs::perms::owner_write, fs::perm_options::add, ec);
+  }
+  platform::atomic_rename(from, to);
+}
+
 }  // namespace
 
 void run_vendor_phase(pkg *p, engine &eng) {
@@ -106,13 +117,12 @@ void run_vendor_phase(pkg *p, engine &eng) {
   std::string const shown{ dest.lexically_relative(plan->project_root).generic_string() };
   auto const &filter{ p->vendor_filter };
 
-  auto const hash_start{ std::chrono::steady_clock::now() };
-
   // What the drift check found in the destination. The wipe below deletes exactly this,
   // rather than walking the same tree a second time to rediscover it.
   std::vector<tree_entry> present;
 
-  auto const chosen{ [&] {
+  auto const decide{ [&] {
+    present.clear();
     std::error_code ec;
     auto const type{ fs::symlink_status(dest, ec).type() };
     if (type == fs::file_type::not_found) { return kAbsent; }
@@ -129,18 +139,46 @@ void run_vendor_phase(pkg *p, engine &eng) {
       return kCurrent;
     }
     return destination->auto_sync ? kMismatch : kKept;
+  } };
+
+  // Renames empty and fill the destination, so an interrupted copy never reads as the
+  // project's own edit.
+  fs::path const staged{ vendor_staging_path(dest) };
+
+  // An install on another cache, or a read-only one, may be replacing it: what isn't in
+  // place, or left something behind, is looked at again under the destination's own lock.
+  fs::path const lock_path{ vendor_lock_path(dest) };
+  std::optional<platform::file_lock> lock;
+  auto const chosen{ [&] {
+    auto hash_start{ std::chrono::steady_clock::now() };
+    if (!dry) {
+      try {
+        auto const first{ decide() };
+        std::error_code ec;
+        if (first.kind != outcome::COPIED && first.kind != outcome::REVENDORED &&
+            !fs::exists(staged, ec) && !fs::exists(lock_path, ec)) {
+          hash_ms = elapsed_ms(hash_start);
+          return first;
+        }
+      } catch (std::exception const &) {}  // moved while read, or the next one throws too
+      fs::create_directories(dest.parent_path());
+      lock.emplace(lock_path,
+                   tui_actions::lock_wait_spinner(p->tui_section,
+                                                  p->cfg->identity,
+                                                  "vendor:" + shown));
+      hash_start = std::chrono::steady_clock::now();
+    }
+    auto const settled{ decide() };
+    hash_ms = elapsed_ms(hash_start);
+    return settled;
   }() };
-  hash_ms = elapsed_ms(hash_start);
   auto const &[kind, action, reason]{ chosen };
   // Only a write counts: KEPT leaves the mismatch alone and a dry run touches nothing.
   p->vendor_wrote = !dry && (kind == outcome::COPIED || kind == outcome::REVENDORED);
 
   std::uint64_t files{ 0 }, bytes{ 0 };
 
-  // Renames empty and fill the destination, so an interrupted copy never reads as the
-  // project's own edit.
-  fs::path const staged{ vendor_staging_path(dest) };
-  scoped_path_cleanup const unfinished{ dry ? fs::path{} : staged };
+  scoped_path_cleanup const unfinished{ lock ? staged : fs::path{} };
 
   if (kind == outcome::KEPT) {
     // Exempted by `auto_sync = false`: say so and leave it. A warning, not a log line --
@@ -169,7 +207,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
       thread_budget const budget{ plan->threads };
       clear_staged();
       if (kind == outcome::REVENDORED) {
-        platform::atomic_rename(dest, staged);
+        rename_tree(dest, staged);
         // The listed delete is the fast path, clear_staged the backstop -- and alone for a
         // symlink, whose listing names files of a target the package does not own.
         std::error_code link_ec;
@@ -207,7 +245,7 @@ void run_vendor_phase(pkg *p, engine &eng) {
                       std::to_string(done) + "/" + std::to_string(total) + " files",
                       false);
                 });
-      platform::atomic_rename(staged, dest);
+      rename_tree(staged, dest);
     }
 
     // The last word names the cause: a wipe-and-recopy over someone's edited tree is

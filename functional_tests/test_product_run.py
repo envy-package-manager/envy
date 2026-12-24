@@ -717,6 +717,103 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
+    def test_a_link_beside_its_own_launcher_runs(self) -> None:
+        """An alias in the bin dir, a bin dir linked whole, and one linked file by file."""
+        tools = self.a / "tools"
+        (tools / "alias").symlink_to("tool")
+        (tools / "alias2").symlink_to(tools / "alias")
+        (self.tree / "linked").symlink_to(tools)
+        farm = self.tree / "a farm"
+        farm.mkdir()
+        (farm / "tool").symlink_to(tools / "tool")
+        (farm / "envy").symlink_to(os.path.relpath(tools / "envy", farm))
+        for argv, cwd in (([tools / "alias"], self.tree), (["./alias"], tools),
+                          (["bash", "alias"], tools), ([tools / "alias2"], self.tree),
+                          ([self.tree / "linked" / "tool"], self.tree),
+                          ([farm / "tool"], self.tree), (["./tool"], farm)):
+            with self.subTest(argv=argv):
+                self.assertRanA(self.call([*argv, "x y"], cwd=cwd), ["x y"])
+
+    def test_a_link_away_from_its_launcher_says_what_to_run(self) -> None:
+        """~/bin/tool finds no launcher, or, in another project's bin dir, that project's."""
+        b = self.simple("b", "B", _env_a())
+        real = self.wrapper(self.a).resolve()
+        links = self.tree / "my links"
+        links.mkdir()
+        (links / "abs").symlink_to(real)
+        (links / "rel").symlink_to(os.path.relpath(real, links))
+        (links / "chain").symlink_to("abs")
+        (b / "tools" / "theirs").symlink_to(real)
+        path = dict(self.env, PATH=f"{links}{os.pathsep}{self.env['PATH']}")
+        for argv, cwd, env in (([links / "abs"], self.tree, None), (["./rel"], links, None),
+                               (["bash", "rel"], links, None),
+                               ([links / "chain"], self.tree, None),
+                               (["bash", "-c", "abs x"], self.tree, path),
+                               ([b / "tools" / "theirs"], self.tree, None)):
+            with self.subTest(argv=argv):
+                r = self.call([*argv, "x"], cwd=cwd, env=env)
+                self.assertEqual((1, ""), (r.returncode, r.stdout), r.stderr)
+                self.assertIn("is a link", r.stderr)
+                self.assertIn(str(real), r.stderr)
+                self.assertNotIn("No such file", r.stderr)
+        self.assertRanA(self.call([real, "x"]), ["x"])
+
+        # `cp -l` gives b a launcher that is a's file, and still finds b's manifest.
+        (b / "tools" / "envy").unlink()
+        os.link(self.launcher(self.a).resolve(), b / "tools" / "envy")
+        r = self.call([b / "tools" / "theirs", "x"])
+        self.assertEqual((1, ""), (r.returncode, r.stdout), r.stderr)
+        self.assertIn(str(real), r.stderr)
+
+    def test_a_link_named_for_what_resolves_links_ends(self) -> None:
+        """With the bin dir first on PATH, `readlink` there is a tool of envy's own."""
+        tools = self.a / "tools"
+        (tools / "readlink").symlink_to("tool")
+        away = self.tree / "bin"
+        away.mkdir()
+        (away / "readlink").symlink_to(tools / "tool")
+        (away / "other").symlink_to(tools / "tool")
+        cap = self.tree / "cap.sh"
+        cap.write_text('[ "$SHLVL" -lt 30 ] || { echo runaway >&2; exit 9; }\n')
+        for link in (tools / "readlink", away / "readlink", away / "other"):
+            with self.subTest(link=link):
+                env = dict(self.env, BASH_ENV=str(cap), SHLVL="1",
+                           PATH=f"{link.parent}{os.pathsep}{self.env['PATH']}")
+                r = self.call([link, "x"], env=env, timeout=30)
+                self.assertNotIn("runaway", r.stderr)
+                if link.parent == tools:
+                    self.assertRanA(r, ["x"])
+                else:
+                    self.assertEqual(1, r.returncode, r.stderr)
+                    self.assertIn(str(tools.resolve() / "tool"), r.stderr)
+
+    def test_an_alias_without_its_launcher_names_the_launcher(self) -> None:
+        tools = self.a / "tools"
+        (tools / "alias").symlink_to("tool")
+        (tools / "envy").unlink()
+        r = self.call([tools / "alias", "x"])
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("tools/envy: No such file", r.stderr)
+
+    def test_an_install_replaces_a_link_to_another_projects_script(self) -> None:
+        """The two scripts' bytes are one another's; whose launcher is beside them is not."""
+        b = self.simple("b", "B", _env_a())
+        tool = b / "tools" / "tool"
+        mine = self.tree / "mine.sh"
+        mine.write_text("#!/bin/sh\necho mine\n")
+        for target in (self.wrapper(self.a), mine, self.tree / "nothing"):
+            with self.subTest(target=target.name):
+                tool.unlink()
+                tool.symlink_to(target)
+                run = self.run_envy("install", "--manifest", b / "envy.lua", env=self.env)
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertIn("(0 created, 1 updated", run.stderr)
+                self.assertEqual(target == mine, "which envy did not write" in run.stderr)
+                self.assertFalse(tool.is_symlink())
+                self.assertEqual("B", json.loads(self.call([tool, "x"]).stdout)["marker"])
+        self.assertRanA(self.call([self.wrapper(self.a), "x"]), ["x"])
+        self.assertEqual("#!/bin/sh\necho mine\n", mine.read_text())
+
     def test_the_launcher_hands_envy_the_callers_path(self) -> None:
         """It drops its own directory for the programs it runs, and only for those."""
         mine = str(self.a / "tools")
@@ -912,8 +1009,11 @@ class TestWrapperExecsOnlyEnvy(_ProductRunBase):
     def test_a_pinned_project_under_cache_root(self) -> None:
         proj = self.simple("pinned", "pinned", "nil")
         self.install(proj)
-        seen = self.tool(proj, "arg", env=self.bash_only(self.env))
-        self.assertEqual(["arg"], seen["argv"])
+        env = self.bash_only(self.env)
+        self.assertEqual(["arg"], self.tool(proj, "arg", env=env)["argv"])
+        (proj / "tools" / "alias").symlink_to("tool")
+        r = self.call([proj / "tools" / "alias", "x"], env=env)
+        self.assertEqual(0, r.returncode, r.stderr)
 
     def test_an_unpinned_project_in_the_user_wide_cache(self) -> None:
         # No ENVY_CACHE_ROOT and no pin: the launcher finds the platform's cache dir and
