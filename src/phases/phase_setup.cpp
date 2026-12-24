@@ -3,17 +3,14 @@
 #include "blake3_util.h"
 #include "cache.h"
 #include "engine.h"
-#include "env_ops.h"
 #include "lua_ctx/lua_phase_context.h"
 #include "lua_envy.h"
 #include "lua_error_formatter.h"
-#include "manifest.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
 #include "pkg_env.h"
 #include "platform.h"
 #include "product_expand.h"
-#include "run_chain.h"
 #include "shell.h"
 #include "trace.h"
 #include "tree_hash.h"
@@ -45,13 +42,12 @@ sol::object make_pkg_dir_arg(sol::state_view lua, pkg *p) {
 // Run a pair CHECK shell command; exit 0 = satisfied. Non-zero is normal flow
 // (work needed), not an error.
 bool run_pair_check_command(pkg *p,
-                            std::string_view name,
                             std::string_view cmd,
                             std::string const &context,
                             std::filesystem::path const &project_root,
                             std::filesystem::path const &env_root) {
   shell_run_cfg cfg;
-  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root, name);
+  cfg.env = pkg_env_for_phase(p, pkg_phase::pkg_setup, env_root);
   std::string output;
   cfg.on_stdout_line = [&output](std::string_view line) {
     output.append("\n  ").append(line);
@@ -85,21 +81,6 @@ bool run_pair_check_command(pkg *p,
              result.exit_code == 0 ? "satisfied" : "not satisfied",
              result.exit_code == 0 ? "" : output.c_str());  // why, if it says
   return result.exit_code == 0;
-}
-
-// Throws if this very pair started this process, itself marked `mark` (kEnvRunHost).
-void refuse_below_itself(pkg const *p,
-                         std::string const &name,
-                         std::string_view mark,
-                         std::string_view why) {
-  if (pkg_runs_above(p, name + std::string{ mark })) {
-    throw_runtime_error({ "SETUP.",
-                          name,
-                          ": a SETUP pair of ",
-                          p->cfg->identity,
-                          " runs above this call, which would ",
-                          why });
-  }
 }
 
 // cwd for pair verbs: the project this run operates on. A subproject's entry declares its
@@ -152,8 +133,7 @@ bool run_pair_check(pkg *p, engine &eng, std::string const &name) {
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
       phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path(),
-                                     name };
+                                     project_root, nullptr, env_root.path() };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -175,12 +155,7 @@ bool run_pair_check(pkg *p, engine &eng, std::string const &name) {
   }
 
   return verdict ? *verdict
-                 : run_pair_check_command(p,
-                                          name,
-                                          *cmd,
-                                          context,
-                                          project_root,
-                                          env_root.path());
+                 : run_pair_check_command(p, *cmd, context, project_root, env_root.path());
 }
 
 // Run a pair's INSTALL verb against the host (cwd = project_root). Shell output
@@ -209,8 +184,7 @@ void run_pair_install(pkg *p,
           { context, " must be a function or string for ", p->cfg->identity });
     } else {
       phase_context_guard ctx_guard{ &eng,         p,       lua.lua_state(),
-                                     project_root, nullptr, env_root.path(),
-                                     name };
+                                     project_root, nullptr, env_root.path() };
       sol::object opts{ lua.registry()[ENVY_OPTIONS_RIDX] };
 
       sol::object result_obj{ call_lua_function_with_enriched_errors(p, context, [&]() {
@@ -241,8 +215,7 @@ void run_pair_install(pkg *p,
                              env_root.path(),
                              nullptr,
                              section,
-                             eng.cache_root(),
-                             name);
+                             eng.cache_root());
   }
 }
 
@@ -304,12 +277,10 @@ void run_setup_pair(pkg *p,
     return;
   }
 
-  refuse_below_itself(p, name, kRunChainAgain, "run again without end");
   if (run_pair_check(p, eng, name)) {
     tui::debug("setup: pair '%s' satisfied (pre-lock)", name.c_str());
     return;
   }
-  refuse_below_itself(p, name, "", "wait on it");
 
   eng.settle_default_shell(p);  // INSTALL's, before the lock as phase_check says
 
@@ -361,7 +332,7 @@ void run_setup_phase(pkg *p, engine &eng) {
 
   if (p->type != pkg_type::CACHE_MANAGED && p->type != pkg_type::USER_MANAGED) { return; }
 
-  auto selected{ compute_selected_pairs(p) };
+  auto const selected{ compute_selected_pairs(p) };
   if (selected.empty()) { return; }  // Explicit-only: no selection, nothing to do
 
   // Check selected, on-platform pairs' {{ }} before any pair runs.
@@ -387,14 +358,6 @@ void run_setup_phase(pkg *p, engine &eng) {
       }
     }
   }
-
-  // Pairs above this call go first: one refused here fails before a sibling waits on a lock
-  // whose holder may be waiting on this call.
-  std::erase_if(selected, [&](std::string const &name) {
-    if (!pkg_runs_above(p, name)) { return false; }
-    run_setup_pair(p, eng, name, p->tui_section);
-    return true;
-  });
 
   // Selected pairs become single-step engine tasks: unrelated pairs run in
   // parallel, DEPENDS sequences siblings via edges. The engine waits for every

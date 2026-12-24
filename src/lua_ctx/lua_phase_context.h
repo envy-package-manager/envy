@@ -35,8 +35,6 @@ struct phase_context {
   // `root` for dependencies' ENV in this phase: the package's tmp dir. Unset falls back to
   // lock's tmp dir; with neither, only the pre-activation env applies.
   std::optional<std::filesystem::path> env_root;
-
-  std::string_view pair;  // the SETUP pair running, if one is
 };
 
 // Get phase context from Lua registry (returns nullptr if not in phase execution)
@@ -76,8 +74,7 @@ class phase_context_guard : unmovable {
                       lua_State *L,
                       std::optional<std::filesystem::path> run_dir = std::nullopt,
                       cache::scoped_entry_lock const *lock = nullptr,
-                      std::optional<std::filesystem::path> env_root = std::nullopt,
-                      std::string_view pair = {});
+                      std::optional<std::filesystem::path> env_root = std::nullopt);
   ~phase_context_guard();
 
  private:

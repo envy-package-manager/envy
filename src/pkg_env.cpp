@@ -11,7 +11,6 @@
 #include "pkg_state.h"
 #include "platform.h"
 #include "product_expand.h"
-#include "run_chain.h"
 #include "sol_util.h"
 #include "tui.h"
 #include "util.h"
@@ -25,40 +24,6 @@
 #include <vector>
 
 namespace envy {
-
-namespace {
-
-// The kEnvRunHost mark of a SETUP pair of `p`, or of `p`'s build.
-std::string run_mark(pkg const *p, std::string_view pair) {
-  std::string mark{ p->key.canonical() };
-  if (!pair.empty()) { mark.append("#setup:").append(pair); }
-  return mark;
-}
-
-// kEnvRunHost for a child of `p`'s `phase`: what a script it runs must not wait on.
-std::string run_host(pkg *p, pkg_phase phase, std::string_view pair, manifest const *m) {
-  auto const *const inherited{ env_get(env_pristine(), kEnvRunHost) };
-  std::string const above{ inherited ? *inherited : std::string{} };
-  std::string const mark{ [&]() -> std::string {
-    if (phase == pkg_phase::spec_fetch) { return kRunChainAny; }  // no graph to run it from
-    if (!pair.empty()) {
-      return run_mark(p, pair) + (pkg_runs_above(p, pair) ? kRunChainAgain : "");
-    }
-    return p->in_any_closure() ? run_mark(p, {}) : std::string{};
-  }() };
-  return !m || mark.empty()
-             ? above
-             : run_chain_with_running(above, run_chain_key(m->manifest_path), mark);
-}
-
-}  // namespace
-
-bool pkg_runs_above(pkg const *p, std::string_view pair) {
-  auto const *const above{ env_get(env_pristine(), kEnvRunHost) };
-  manifest const *const m{ p->eng ? p->eng->get_manifest() : nullptr };
-  return above && m &&
-         run_chain_running(*above, run_chain_key(m->manifest_path), run_mark(p, pair));
-}
 
 std::filesystem::path pkg_predicted_path(pkg *p) {
   return p->cache_ptr->compute_pkg_path(p->cfg->identity,
@@ -115,10 +80,7 @@ std::optional<env_ops> pkg_env_eval(pkg *p,
   return env_ops_parse(result, context);
 }
 
-shell_env_t pkg_env_for_phase(pkg *p,
-                              pkg_phase phase,
-                              std::filesystem::path const &root,
-                              std::string_view pair) {
+shell_env_t pkg_env_for_phase(pkg *p, pkg_phase phase, std::filesystem::path const &root) {
   shell_env_t env{ env_for_children() };
 
   // Breadth-first from the edges this phase waits on, each package at its nearest depth.
@@ -171,12 +133,6 @@ shell_env_t pkg_env_for_phase(pkg *p,
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
-  // The name `envy bin` is starting is for what it loads, never for what it installs.
-  env_erase(env, kEnvRunCommands);
-  env_erase(env, kEnvRunHost);
-  if (auto host{ run_host(p, phase, pair, m) }; !host.empty()) {
-    env_put(env, kEnvRunHost, std::move(host));
-  }
 
   std::vector<std::pair<int, pkg *>> order;
   for (auto const &[q, d] : depth) {
@@ -204,7 +160,7 @@ shell_env_t pkg_env_for_phase(pkg *p,
 
 shell_env_t pkg_env_for_context(phase_context const *ctx) {
   auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, ctx->pair)
+  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root)
               : env_for_children();
 }
 

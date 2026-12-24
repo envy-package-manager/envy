@@ -6,7 +6,6 @@
 #include "package_depot.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
-#include "pkg_env.h"
 #include "product_expand.h"
 #include "trace.h"
 #include "tui.h"
@@ -93,10 +92,6 @@ cache::ensure_result compute_hash_and_lookup_cache(pkg *p, engine &eng) {
     c.compute_pkg_path(p->cfg->identity, p->display, platform, arch, hash_prefix)
   };
   if (!c.read_only() && !cache::is_entry_complete(pkg_path.parent_path())) {
-    if (pkg_runs_above(p)) {
-      throw_runtime_error({ p->cfg->identity,
-                            " is being built above this call, which would wait on it" });
-    }
     await_other_builds(p, eng, closure, platform, arch, hash_prefix);
   }
 

@@ -14,7 +14,7 @@ namespace envy {
 class engine;
 struct product_info;
 
-inline constexpr int kProductScriptVersion = 10;  // in each stamp; bump with the template
+inline constexpr int kProductScriptVersion = 9;  // in each stamp; bump with the template
 
 // The shim's own: its stamp line pairs this with a digest of product_shim.c, so a POSIX
 // script's bump leaves Windows bin dirs alone. Bump it to restamp shims of one source.

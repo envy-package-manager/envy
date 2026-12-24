@@ -717,39 +717,6 @@ class TestWrapperCallForms(_ProductRunBase):
                 r = self.call([*argv, "bin", "tool", "--", "x"], cwd=cwd)
                 self.assertRanA(r, ["x"])
 
-    def test_a_symlinked_script_runs_its_own_projects_tool(self) -> None:
-        """A link in ~/bin, even beside another project's launcher."""
-        links = self.tree / "links"
-        links.mkdir()
-        script = self.wrapper(self.a)
-        (links / "abs").symlink_to(script)
-        (links / "rel").symlink_to(os.path.relpath(script, links))
-        (links / "chain").symlink_to("rel")
-        calls = (([links / "abs"], self.tree), (["./rel"], links), (["bash", "rel"], links),
-                 ([links / "chain"], self.tree))
-        b = self.simple("b", "B", "nil")
-        for launcher in (None, self.launcher(b)):
-            if launcher:
-                (links / "envy").symlink_to(launcher)
-            for argv, cwd in calls:
-                with self.subTest(argv=argv, launcher=launcher):
-                    self.assertRanA(self.call([*argv, "x"], cwd=cwd), ["x"])
-
-    def test_a_linked_readlink_product_resolves_no_link(self) -> None:
-        """A link is read by the system's readlink: a product's own, itself a linked script,
-        would have to read a link to start."""
-        links, ran = self.tree / "links", self.tree / "ran"
-        links.mkdir()
-        (links / "tool").symlink_to(self.wrapper(self.a))
-        (links / "envy").symlink_to(self.launcher(self.a))
-        (links / "readlink").write_text(f'#!/bin/sh\necho x >> "{ran}"\nexit 1\n')
-        (links / "readlink").chmod(0o755)
-        env = dict(self.env, PATH=f"{links}:{self.env['PATH']}")
-        for argv in ([links / "tool"], [links / "envy", "bin", "tool", "--"]):
-            with self.subTest(argv=argv):
-                self.assertRanA(self.call([*argv, "x"], env=env, cwd=self.tree), ["x"])
-                self.assertFalse(ran.exists(), "readlink came from the links")
-
     def test_the_launcher_hands_envy_the_callers_path(self) -> None:
         """It drops its own directory for the programs it runs, and only for those."""
         mine = str(self.a / "tools")

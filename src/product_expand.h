@@ -93,8 +93,7 @@ std::optional<std::vector<std::string>> product_phase_argv(
     std::string const &path,
     std::filesystem::path const &cwd);
 
-// Expands and runs a phase's shell text in `p`'s shell and phase environment; `pair` is
-// the SETUP pair it belongs to, if any.
+// Expands and runs a phase's shell text in `p`'s shell and phase environment.
 void product_run_phase_script(pkg *p,
                               pkg_phase phase,
                               std::string_view verb,
@@ -104,7 +103,6 @@ void product_run_phase_script(pkg *p,
                               std::filesystem::path const &state_root,
                               lua_State *held,
                               tui::section_handle section,
-                              std::filesystem::path const &cache_root,
-                              std::string_view pair = {});
+                              std::filesystem::path const &cache_root);
 
 }  // namespace envy

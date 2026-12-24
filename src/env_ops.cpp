@@ -327,8 +327,8 @@ bool is_bin_dir(std::string_view entry) {
          bootstrap_is_envy_managed(launcher);
 }
 
-// `command -v tool` in a CHECK would find the tool's script in a bin dir `envy run` or CI
-// put on PATH, and take a missing tool for an installed one.
+// A CHECK probing its tool by name would find that tool's script in a bin dir `envy run`
+// or CI put on PATH, which installs -- and checks -- again.
 void drop_bin_dirs(shell_env_t &env) {
   auto const *const path{ env_get(env, "PATH") };
   if (!path) { return; }
@@ -360,34 +360,28 @@ shell_env_t const &env_pristine() {
 
 namespace {
 
-// What env_children_scopes set; read by workers building a phase's env.
-std::mutex g_children_mutex;
-shell_env_t g_children;
+// Set while an install holds its lock; read by workers building a phase's env.
+std::mutex g_installing_mutex;
+std::optional<std::string> g_installing;
 
 }  // namespace
 
 shell_env_t env_for_children() {
   shell_env_t env{ env_pristine() };
   drop_bin_dirs(env);  // again: this process's own install may have written one since
-  std::lock_guard const lock{ g_children_mutex };
-  for (auto const &[name, value] : g_children) { env_put(env, name, value); }
+  std::lock_guard const lock{ g_installing_mutex };
+  if (g_installing) { env_put(env, kEnvInstalling, *g_installing); }
   return env;
 }
 
-env_children_scope::env_children_scope(char const *name, std::string value)
-    : name_{ name } {
-  std::lock_guard const lock{ g_children_mutex };
-  if (auto const *cur{ env_get(g_children, name) }) { prev_ = *cur; }
-  env_put(g_children, name, std::move(value));
+env_installing_scope::env_installing_scope(std::string value) {
+  std::lock_guard const lock{ g_installing_mutex };
+  prev_ = std::exchange(g_installing, std::move(value));
 }
 
-env_children_scope::~env_children_scope() {
-  std::lock_guard const lock{ g_children_mutex };
-  if (prev_) {
-    env_put(g_children, name_, std::move(*prev_));
-  } else {
-    env_erase(g_children, name_);
-  }
+env_installing_scope::~env_installing_scope() {
+  std::lock_guard const lock{ g_installing_mutex };
+  g_installing = std::move(prev_);
 }
 
 std::vector<std::string> env_changed_names(shell_env_t const &a, shell_env_t const &b) {

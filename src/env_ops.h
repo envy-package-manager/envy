@@ -44,11 +44,8 @@ inline constexpr char kEnvRunInstalled[]{ "ENVY_RUN_INSTALLED" };
 inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 // The manifests whose installs hold their install lock above a process. An install names
 // its own to the children it starts meanwhile, so a command they run skips its install
-// pass rather than wait on that lock.
+// pass rather than wait on that lock. All three are JSON (run_chain.h).
 inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
-// What a bin-dir script must not start again or wait on, per manifest: the names only the
-// host can answer (cmd_bin), SETUP pairs, builds. All four are JSON (run_chain.h).
-inline constexpr char kEnvRunHost[]{ "ENVY_RUN_HOST" };
 
 char env_path_sep();  // ':' on POSIX, ';' on Windows
 
@@ -89,17 +86,16 @@ void env_write_process(shell_env_t const &from, shell_env_t const &to);
 // dirs off PATH, no ENVY_PROJECT_ROOT. What phases and Lua see.
 shell_env_t const &env_pristine();
 
-// env_pristine() as a child this process starts gets it: with what the live
-// env_children_scopes set, the innermost of a name.
+// env_pristine() as a child this process starts gets it: kEnvInstalling as the innermost
+// live env_installing_scope sets it, if any.
 shell_env_t env_for_children();
 
-class env_children_scope : unmovable {
+class env_installing_scope : unmovable {
  public:
-  env_children_scope(char const *name, std::string value);
-  ~env_children_scope();
+  explicit env_installing_scope(std::string value);
+  ~env_installing_scope();
 
  private:
-  char const *name_;
   std::optional<std::string> prev_;
 };
 

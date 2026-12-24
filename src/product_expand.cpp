@@ -860,10 +860,9 @@ void product_run_phase_script(pkg *p,
                               std::filesystem::path const &state_root,
                               lua_State *held,
                               tui::section_handle section,
-                              std::filesystem::path const &cache_root,
-                              std::string_view pair) {
+                              std::filesystem::path const &cache_root) {
   resolved_shell const shell{ pkg_default_shell(p) };
-  shell_env_t env{ pkg_env_for_phase(p, phase, state_root, pair) };
+  shell_env_t env{ pkg_env_for_phase(p, phase, state_root) };
   std::string const what{ p->cfg->identity + " " + std::string{ verb } };
   std::string const text{ product_expand(script,
                                          { .p = p,

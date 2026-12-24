@@ -2,7 +2,6 @@
 
 #include "activation.h"
 #include "blake3_util.h"
-#include "cache.h"
 #include "cli.h"
 #include "cmd_install.h"
 #include "deploy.h"
@@ -12,7 +11,6 @@
 #include "phases/phase_check.h"
 #include "pkg.h"
 #include "pkg_cfg.h"
-#include "pkg_env.h"
 #include "pkg_key.h"
 #include "pkg_phase.h"
 #include "platform.h"
@@ -101,25 +99,10 @@ std::optional<calling_phase> calling_phase_of(cmd_bin::cfg const &cfg,
                         .hash = text("hash") };
 }
 
-// `name` as if envy had written no script for it: what the caller's PATH holds past
-// envy's.
-std::string host_program(std::string const &name,
-                         shell_env_t const &live,
-                         std::string_view otherwise) {
-  std::string const *const path{ env_get(live, "PATH") };
-  std::error_code ec;
-  auto const cwd{ std::filesystem::current_path(ec) };
-  auto found{ product_util_find_program(name, { name }, cwd, path ? *path : "", cwd) };
-  if (!found) {
-    throw_runtime_error({ "bin: '", name, "' not found on PATH", otherwise });
-  }
-  return std::move(*found);
-}
-
 // The tool as that phase runs it, in the caller's env and cwd; nothing installs, so a
 // package mid-build runs its own products without re-entering its lock. A name the phase
-// may not run is the host's tool -- unless `product_only`: asked for the product, it
-// fails.
+// may not run is whatever PATH holds past the bin dir, as if the script weren't there --
+// unless `product_only`: asked for the product, it fails.
 tool_plan plan_phase_tool(engine &eng,
                           manifest const &m,
                           calling_phase const &at,
@@ -137,9 +120,6 @@ tool_plan plan_phase_tool(engine &eng,
   }() };
   std::error_code ec;
   auto const cwd{ std::filesystem::current_path(ec) };
-  char const *const command{ m.find_command(name)
-                                 ? "; it is a COMMANDS entry, which a phase never runs"
-                                 : "" };
   auto argv{ [&] {
     if (auto own{ product_phase_argv(p, at.phase, name, at.root, path, cwd) }) {
       return std::move(*own);
@@ -154,21 +134,18 @@ tool_plan plan_phase_tool(engine &eng,
                             "': it runs its dependencies' products, and its own once "
                             "installed" });
     }
-    return std::vector<std::string>{ host_program(name, live, command) };
+    auto found{ product_util_find_program(name, { name }, at.root, path, cwd) };
+    return std::vector<std::string>{ found ? std::move(*found) : name };
   }() };
   if (!util_path_from_utf8(argv.front()).has_parent_path()) {  // bare: this script again
-    throw_runtime_error({ "bin: '", argv.front(), "' not found on PATH", command });
+    throw_runtime_error({ "bin: '",
+                          argv.front(),
+                          "' not found on PATH",
+                          m.find_command(name)
+                              ? "; it is a COMMANDS entry, which a phase never runs"
+                              : "" });
   }
   return { .argv = std::move(argv), .live = live, .to = std::move(live) };
-}
-
-// Whether a SETUP pair of `p`, whose payload is in place, started this process.
-bool setup_pair_above(pkg &p) {
-  return std::ranges::any_of(p.setup_pairs, [&](auto const &pair) {
-           return pkg_runs_above(&p, pair.first);
-         }) &&
-         (p.type == pkg_type::USER_MANAGED ||
-          cache::is_entry_complete(pkg_predicted_path(&p).parent_path()));
 }
 
 // `envy install [query...]` as typed here, env defaults and all, anchored where this run
@@ -349,47 +326,26 @@ tool_plan plan_command(engine &eng,
 // one runs above this call, then its product; else the product. --product skips COMMANDS;
 // --command fails where the unqualified name would run a product. A command's `install`
 // goes first, once per call chain while the manifest is unchanged. Under a phase, that
-// phase's roots and its products alone: commands never reach a cache entry. Under a spec
-// fetch, or the Lua of its own load (kEnvRunHost), no graph can say: the host's tool runs.
+// phase's roots and its products alone: commands never reach a cache entry.
 std::optional<exec_request> plan_run(
     cmd_bin::cfg const &cfg,
     std::optional<std::filesystem::path> const &cli_cache_root) {
   shell_env_t live{ shell_getenv() };
   auto const at{ calling_phase_of(cfg, live) };
-  auto const found{ manifest::find_and_discover(
-      at ? std::optional{ at->manifest } : cfg.manifest_path,
-      false,
-      cfg.project_dir) };
+  auto const manifest_path{ at ? std::optional{ at->manifest } : cfg.manifest_path };
+  auto const [m, c]{ cmd_startup_load("bin",
+                                      manifest_path,
+                                      cli_cache_root,
+                                      false,
+                                      cfg.project_dir,
+                                      cmd_load::MUTATE) };
   std::vector<std::string> args;
   for (auto const &arg : cfg.args) {  // main's argv is the native encoding
     args.push_back(util_path_to_utf8(std::filesystem::path{ arg }));
   }
   std::string const &name{ cfg.name };
-  std::string const key{ run_chain_key(found.path) };
 
-  std::string const host_above{ env_text(live, kEnvRunHost) };
-  if (!at && (run_chain_running(host_above, key, name) ||
-              run_chain_running(host_above, key, kRunChainAny))) {
-    std::string const why{ "the project's '" + name +
-                           "' cannot run until what started this call is done" };
-    if (cfg.product || cfg.command) { throw_runtime_error({ "bin: ", why }); }
-    std::vector<std::string> argv{ host_program(name, live, ", and " + why) };
-    tui::warn("bin: running %s: %s", argv.front().c_str(), why.c_str());
-    argv.insert(argv.end(), args.begin(), args.end());
-    return exec_request{ .argv = std::move(argv), .from = live, .to = live };
-  }
-  // Until the tool execs: Lua run to load, resolve or plan it may ask for `name`.
-  std::optional<env_children_scope> starting{
-    std::in_place,
-    kEnvRunHost,
-    run_chain_with_running(host_above, key, name)
-  };
-  auto const [m, c]{ cmd_startup_load(
-      "bin",
-      found,
-      cmd_resolve("bin", found, cli_cache_root, cmd_load::MUTATE),
-      cmd_load::MUTATE) };
-
+  std::string const key{ run_chain_key(m->manifest_path) };
   std::string const digest{ marker_digest(*m, *c) };
   std::string const installed_above{ env_text(live, kEnvRunInstalled) };
   std::string const running_above{ env_text(live, kEnvRunCommands) };
@@ -414,10 +370,6 @@ std::optional<exec_request> plan_run(
                static_cast<int>(platform::os_name().size()),
                platform::os_name().data());
     return std::nullopt;
-  }
-
-  if (command) {  // its product may still run: `name` below it is that one
-    starting.emplace(kEnvRunCommands, run_chain_with_running(running_above, key, name));
   }
 
   auto marker{ run_chain_installed(installed_above, key, digest) };
@@ -471,8 +423,7 @@ std::optional<exec_request> plan_run(
                             "'",
                             cfg.product ? product_run_command_hint(*m, name) : "" });
     }
-    // Below its own SETUP pair it is installed, and runs without those pairs again.
-    if (!setup_pair_above(*provider)) { product_run_install(eng, { provider }); }
+    product_run_install(eng, { provider });
     return product_run_plan(eng, *m, provider, name, "bin");
   }() };
   if (!command) { plan.argv.insert(plan.argv.end(), args.begin(), args.end()); }

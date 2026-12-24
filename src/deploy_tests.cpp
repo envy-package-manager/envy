@@ -313,7 +313,7 @@ TEST_CASE("deploy: bin-dir scripts hand their name to `envy bin`") {
   // come from envy, so a caller inside another project's activation gets this one's.
   std::string const posix{ envy::deploy_stamp_product_script("foo",
                                                              envy::platform_id::POSIX) };
-  CHECK(posix.find("\n. \"${ENVY_SCRIPT%/*}/envy\" bin \"foo\" -- \"$@\"") !=
+  CHECK(posix.find("\n. \"$ENVY_SCRIPT_DIR/envy\" bin \"foo\" -- \"$@\"") !=
         std::string::npos);  // sourced: one bash per call
   CHECK(posix.find("export") == std::string::npos);
 
