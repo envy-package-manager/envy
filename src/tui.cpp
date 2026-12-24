@@ -1,6 +1,7 @@
 #include "tui.h"
 
 #include "platform.h"
+#include "termination.h"
 #include "util.h"
 
 #include <algorithm>
@@ -98,6 +99,8 @@ struct tui_progress_state {
   std::mutex interactive_mutex;  // held by whoever owns the terminal, renderer included
   bool enabled{ true };
   std::atomic_bool cursor_hidden{ false };
+  std::atomic_bool painting{ false };  // a frame is in flight
+  std::atomic_bool paused{ false };    // by a signal handler: start none
 } s_progress{};
 
 std::atomic_bool envy::tui::g_trace_enabled{ false };
@@ -953,8 +956,16 @@ int render_cycle(std::queue<log_entry> &pending,
   return rendered_line_count;
 }
 
+struct scoped_flag : envy::unmovable {
+  explicit scoped_flag(std::atomic_bool &f) : flag{ f } { flag = true; }
+  ~scoped_flag() { flag = false; }
+  std::atomic_bool &flag;
+};
+
 int render_once(bool final_paint = false) {
   std::lock_guard const terminal{ s_progress.interactive_mutex };
+  scoped_flag const painting{ s_progress.painting };  // first: a handler waits for it
+  if (s_progress.paused) { return 0; }
 
   std::queue<log_entry> pending;
   std::vector<section_state> sections_snapshot;
@@ -982,6 +993,7 @@ int render_once(bool final_paint = false) {
 }
 
 void worker_thread() {
+  envy::termination_block_signals();  // a handler on top of a frame would wait on itself
   auto const tick{ [](bool final_paint) {
     try {
       return render_once(final_paint);
@@ -1390,7 +1402,11 @@ bool section_has_content(section_handle h) {
   return it != s_progress.sections.end() && it->has_content;
 }
 
-void show_cursor_from_signal() noexcept {
+void pause_from_signal() noexcept {
+  s_progress.paused = true;
+  for (int i{ 0 }; i < 200 && s_progress.painting; ++i) {  // a terminal may be stuck
+    std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+  }
   if (!s_progress.cursor_hidden.exchange(false)) { return; }
   constexpr char kRestore[]{ "\x1b[?7h\x1b[?25h" };  // kAnsiEnableWrap, kAnsiShowCursor
 #ifdef _WIN32
@@ -1404,6 +1420,8 @@ void show_cursor_from_signal() noexcept {
   [[maybe_unused]] auto const n{ ::write(STDERR_FILENO, kRestore, sizeof(kRestore) - 1) };
 #endif
 }
+
+void resume_from_signal() noexcept { s_progress.paused = false; }
 
 void acquire_interactive_mode() {
   s_progress.interactive_mutex.lock();  // a frame in flight finishes; none starts after

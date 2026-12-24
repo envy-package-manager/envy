@@ -12,7 +12,7 @@ BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
   switch (ctrl_type) {
     case CTRL_C_EVENT:
     case CTRL_BREAK_EVENT:
-    case CTRL_CLOSE_EVENT: envy::tui::show_cursor_from_signal(); ::ExitProcess(130);
+    case CTRL_CLOSE_EVENT: envy::tui::pause_from_signal(); ::ExitProcess(130);
     default: return FALSE;
   }
 }
@@ -24,6 +24,8 @@ namespace envy {
 void termination_handler_install() { ::SetConsoleCtrlHandler(console_ctrl_handler, TRUE); }
 
 void termination_restore_inherited() {}  // console handlers are never inherited
+
+void termination_block_signals() {}  // the console's handler has a thread to itself
 
 }  // namespace envy
 
@@ -288,7 +290,7 @@ void end_scripts(int sig) {
 void on_ending_signal(int sig) {
   if (s_dying.exchange(true)) { park(); }  // another thread got here first
   end_scripts(sig);
-  tui::show_cursor_from_signal();
+  tui::pause_from_signal();
   ::_exit(128 + sig);
 }
 
@@ -302,7 +304,7 @@ void signal_sessions(int sig) {
 void on_terminal_stop(int sig) {
   int const saved_errno{ errno };
   signal_sessions(SIGSTOP);  // the terminal stopped only envy's own group
-  tui::show_cursor_from_signal();
+  tui::pause_from_signal();
 
   struct sigaction dfl{}, ours{};  // raised at its default, so the shell sees a plain stop
   dfl.sa_handler = SIG_DFL;
@@ -316,6 +318,7 @@ void on_terminal_stop(int sig) {
   ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
   ::sigaction(sig, &ours, nullptr);
 
+  tui::resume_from_signal();
   signal_sessions(SIGCONT);
   errno = saved_errno;
 }
@@ -357,6 +360,13 @@ void termination_handler_install() {
 
 void termination_restore_inherited() {
   for (auto const &h : s_handled) { ::sigaction(h.sig, &h.inherited, nullptr); }
+}
+
+void termination_block_signals() {
+  sigset_t handled;
+  sigemptyset(&handled);
+  for (auto const &h : s_handled) { sigaddset(&handled, h.sig); }
+  ::pthread_sigmask(SIG_BLOCK, &handled, nullptr);
 }
 
 live_script::live_script() : slot_{ claim_slot() } {}

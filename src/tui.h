@@ -144,9 +144,10 @@ void sections_clear();
 // Write every queued line now, on the caller's thread: an exec next would drop them.
 void flush();
 
-// Give the terminal back its cursor if a live region hid it; one still painting hides it
-// again. Callable from a signal handler.
-void show_cursor_from_signal() noexcept;
+// For a signal handler about to end or stop envy: let the frame in flight finish, paint no
+// more until resumed, and give the terminal back its cursor if a live region hid it.
+void pause_from_signal() noexcept;
+void resume_from_signal() noexcept;
 
 // Interactive mode API
 void acquire_interactive_mode();

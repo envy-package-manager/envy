@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 TEST_CASE("tui init can only run once") {
@@ -458,6 +459,40 @@ TEST_CASE("interactive_mode_guard RAII") {
 
   // If we can create another guard without deadlock, RAII worked
   { envy::tui::interactive_mode_guard guard2; }
+}
+
+TEST_CASE("no frame hides the cursor a signal handler has shown") {
+  bool const was_tty{ std::exchange(envy::tui::test::g_isatty, true) };
+  std::atomic<int> hides{ 0 };
+  envy::tui::set_output_handler([&](std::string_view bytes) {
+    if (bytes == "\x1b[?25l") { ++hides; }
+  });
+  auto const hidden{ [&](int times, std::chrono::milliseconds budget) {
+    auto const deadline{ std::chrono::steady_clock::now() + budget };
+    while (hides < times && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    }
+    return hides >= times;
+  } };
+
+  envy::tui::run(envy::tui::level::TUI_INFO);
+  auto const row{ envy::tui::section_create() };
+  envy::tui::section_set_content(
+      row,
+      { .label = "[local.a@v1]",
+        .content =
+            envy::tui::spinner_data{ .text = "busy",
+                                     .start_time = std::chrono::steady_clock::now() } });
+  CHECK(hidden(1, std::chrono::seconds{ 3 }));
+  envy::tui::pause_from_signal();
+  CHECK_FALSE(hidden(2, std::chrono::milliseconds{ 200 }));
+  envy::tui::resume_from_signal();
+  CHECK(hidden(2, std::chrono::seconds{ 3 }));
+
+  envy::tui::section_delete(row);
+  envy::tui::shutdown();
+  envy::tui::set_output_handler([](std::string_view) {});
+  envy::tui::test::g_isatty = was_tty;
 }
 
 TEST_CASE("interactive_mode_guard exception safety") {

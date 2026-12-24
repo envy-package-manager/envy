@@ -20,6 +20,9 @@ void termination_handler_install();
 // survives exec, so a tool behind `| head` would never die. POSIX only.
 void termination_restore_inherited();
 
+// Keep the handler off this thread, so that it can wait for something the thread does.
+void termination_block_signals();
+
 #ifndef _WIN32
 // One script envy is running: its processes and its temp file, in a fixed table the signal
 // handler reads. At most 512 run at once; the next waits for one to end.
