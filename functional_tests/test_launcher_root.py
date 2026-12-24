@@ -94,15 +94,16 @@ _LAUNCHER_DIR = Path(__file__).resolve().parent.parent / "src" / "resources"
 
 
 def _splice(text: str, anchor: str, replacement: str) -> str:
-    """Replace `anchor` in `text`, failing loudly if the shipped script no longer has it.
+    """Replace `anchor` in `text`, failing loudly unless the shipped script has it once: a
+    second copy is where the graft lands when the first is edited away.
 
     The harnesses below graft a start-directory override and a print onto the real launcher
     rather than restating its walk. A silent no-op replace would leave the 15 scenarios
     exercising a script that never reaches find_manifest, reporting green.
     """
-    if anchor not in text:
-        raise AssertionError(f"launcher no longer contains {anchor!r}; update this harness")
-    return text.replace(anchor, replacement, 1)
+    if (found := text.count(anchor)) != 1:
+        raise AssertionError(f"launcher has {anchor!r} {found} times; update this harness")
+    return text.replace(anchor, replacement)
 
 
 def _get_bash_find_manifest_script() -> str:
@@ -569,9 +570,8 @@ def _get_batch_cache_root_script() -> str:
     # otherwise make cmd print "ECHO is on." instead of a blank line.
     return _splice(
         src,
-        '\nif "!ENVY_VERSION!"=="" (\n',
-        '\necho !ENVY_CACHE!\necho.!ENVY_SHARED_CACHE!\nexit /b 0\n'
-        'if "!ENVY_VERSION!"=="" (\n',
+        "\n:cache_resolved\n",
+        "\n:cache_resolved\necho !ENVY_CACHE!\necho.!ENVY_SHARED_CACHE!\nexit /b 0\n",
     )
 
 
