@@ -148,7 +148,7 @@ The entry is finalized last, never at fetch time: `envy-complete` is trusted for
 
 2. **Concurrent package install**: waiter blocks on lock; when creator finishes, waiter rechecks `envy-complete` and returns final path without recaching.
 
-3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but what was fetched and restarts; `FETCH` reuses the files it declares whose SHA256 still matches. A power loss is no different: the entry reaches the disk before `envy-complete` does (Linux syncs the volume; macOS and Windows each file, then one barrier).
+3. **Crash recovery**: crash leaves a partial `pkg/` (and maybe `fetch/` + `work/`); next locker deletes everything but what was fetched and restarts; `FETCH` reuses the files it declares whose SHA256 still matches. A power loss is no different: the entry reaches the disk before `envy-complete` does (each file, then one barrier; past 64 files Linux syncs the volume).
 
 4. **Partial failure recovery**: partial download leaves some files in `fetch/`; next attempt verifies cached files by SHA256, reuses cache hits, only downloads missing/corrupted files.
 

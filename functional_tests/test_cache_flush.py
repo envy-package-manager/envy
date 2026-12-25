@@ -6,6 +6,7 @@ flushed first. A complete entry is never checked again, so one with bytes missin
 
 import hashlib
 import stat
+import sys
 import tarfile
 import unittest
 
@@ -51,6 +52,26 @@ class TestCacheFlush(EnvyTestCase):
         [entry] = self.pkg_entries("test.flushed@v1")
         [tool] = entry.rglob("tool.sh")
         self.assertFalse(tool.stat().st_mode & stat.S_IWUSR, "still read-only")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX modes")
+    def test_what_cannot_be_flushed_file_by_file_still_installs(self):
+        """Files their owner can't open, or too many: the volume is flushed instead."""
+        self.write_spec("odd.lua", """IDENTITY = "local.odd@v1"
+FETCH = function() end
+INSTALL = "mkdir d && echo a > d/a && echo b > b && chmod 0 b && chmod 111 d"
+""")
+        self.write_spec("many.lua", """IDENTITY = "local.many@v1"
+FETCH = function() end
+INSTALL = "for i in $(seq 100); do echo $i > $i; done"
+""")  # past what Linux flushes one by one
+        run = self.install(self.write_manifest(
+            'PACKAGES = { { spec = "local.odd@v1", source = "odd.lua" },'
+            ' { spec = "local.many@v1", source = "many.lua" } }'))
+        for path in self.cache_root.rglob("pkg/*"):
+            self.addCleanup(path.chmod, 0o755)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual({"local.odd@v1", "local.many@v1"},
+                         {e.spec for e in run.events("cache_entry_flushed")})
 
 
 if __name__ == "__main__":

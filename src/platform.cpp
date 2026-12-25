@@ -164,28 +164,30 @@ symlink_refusal symlinks_refused(std::filesystem::path const &dir) {
   return probed.emplace_back(std::move(key), symlink_probe(dir)).second;
 }
 
-#ifndef __linux__
-void flush_tree(std::filesystem::path const &dir) {
+bool flush_files(std::filesystem::path const &dir, std::size_t most) {
   namespace fs = std::filesystem;
   constexpr unsigned kFlushers{ 4 };  // macOS gets slower past it, even on 9000 files
   std::vector<fs::path> files;
   std::error_code ec;
-  fs::recursive_directory_iterator it{ dir_scan_root(fs::absolute(dir)),
-                                       fs::directory_options::skip_permission_denied,
-                                       ec };
-  for (; !ec && it != fs::recursive_directory_iterator{}; it.increment(ec)) {
-    std::error_code gone;
-    if (fs::is_regular_file(it->symlink_status(gone))) { files.push_back(it->path()); }
+  fs::recursive_directory_iterator it{ dir_scan_root(fs::absolute(dir)), ec };
+  while (!ec && it != fs::recursive_directory_iterator{}) {
+    bool const regular{ fs::is_regular_file(it->symlink_status(ec)) };
+    if (ec) { break; }
+    if (regular) {
+      if (files.size() == most) { return false; }
+      files.push_back(it->path());
+    }
+    it.increment(ec);
   }
   if (ec) { throw_system_error(ec.value(), ec.category(), { "Failed to flush: ", dir }); }
+  if (files.empty()) { return true; }
+
   parallel_for(files.size(), kFlushers, [&](std::size_t i) {
     flush_file(files[i], false);
   });
-  for (auto const &file : files) {
-    if (flush_file(file, true)) { break; }  // one speaks for them all
-  }
+  flush_file(files.front(), true);  // one speaks for them all
+  return true;
 }
-#endif
 
 void throw_symlink_unavailable(std::string_view package,
                                std::string_view entry,

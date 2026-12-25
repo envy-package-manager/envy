@@ -126,16 +126,16 @@ class GitSshCase(EnvyTestCase):
 class TestGitSsh(GitSshCase):
     def test_ssh_on_path_is_told_not_to_prompt(self):
         blob = os.urandom(3_000_000)  # more than any pipe holds
-        self.make_repo("my repo", {"blob": blob})
+        self.make_repo("my %PATH% repo", {"blob": blob})  # which cmd would expand
         bin_dir = self.stand_in_program("ssh", "path").parent
         path = str(bin_dir) + os.pathsep + self.env["PATH"]
 
-        run, out = self.fetch("ssh://git@example.test:2222/my%20repo", PATH=path)
+        run, out = self.fetch("ssh://git@example.test:2222/my%20%25PATH%25%20repo", PATH=path)
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual(blob, (out / "blob").read_bytes())
 
         call, = self.calls()
-        self.assertEqual(["-p", "2222", "git@example.test", "git-upload-pack '/my repo'"],
+        self.assertEqual(["-p", "2222", "git@example.test", "git-upload-pack '/my %PATH% repo'"],
                          call["argv"][-4:])
         self.assertIn("-oBatchMode=yes", call["argv"])
         self.assertEqual("never", call["askpass"])
@@ -167,15 +167,22 @@ class TestGitSsh(GitSshCase):
 
     def test_a_source_needs_no_dot_git(self):
         sha = self.make_repo("specs", {"spec.lua": b"""IDENTITY = "local.tool@v1"
-FETCH = { source = "ssh://git@example.test/payload", ref = "main" }
+FETCH = { { source = "ssh://git@example.test/payload", ref = "main" },
+          { source = "git@example.test:other", ref = "main" } }
+INSTALL = function(install_dir, stage_dir)
+  envy.copy(stage_dir .. "/payload/payload.txt", install_dir .. "/payload.txt")
+  envy.copy(stage_dir .. "/other/other.txt", install_dir .. "/other.txt")
+end
 """})
         self.make_repo("payload", {"payload.txt": b"payload\n"})
+        self.make_repo("other", {"other.txt": b"other\n"})
         manifest = self.write_manifest(
             'PACKAGES = { { spec = "local.tool@v1", source = "git@example.test:specs", '
             f'ref = "{sha}" }} }}')
         run = self.install(manifest, env={**self.env, "GIT_SSH_COMMAND": self.stand_in()})
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual({"git-upload-pack 'specs'", "git-upload-pack '/payload'"},
+        self.assertEqual({"git-upload-pack 'specs'", "git-upload-pack '/payload'",
+                          "git-upload-pack 'other'"},
                          {c["argv"][-1] for c in self.calls()})
 
     def test_submodules_follow_over_ssh(self):
@@ -335,6 +342,16 @@ Host box
         self.assertNotEqual(0, run.returncode)
         self.assertIn("Permission denied (publickey).", run.stderr)
         self.assertEqual([], run.events("download_retry"))
+
+    def test_the_users_config_may_trust_new_hosts(self):
+        """envy adds no policy of its own to StrictHostKeyChecking, as git doesn't."""
+        self.known.write_text("")
+        config = self.root / "ssh_config"
+        config.write_text(config.read_text() + "  StrictHostKeyChecking accept-new\n")
+        sha = self.make_repo("r", {"a.txt": b"a\n"})
+        run = self.run_envy("git-resolve", f"ssh://box{self.root}/repos/r", "main",
+                            env=self.env)
+        self.assertEqual(sha, run.stdout.strip(), run.stderr)
 
     def test_a_host_the_user_does_not_know(self):
         self.known.write_text("")

@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <io.h>
+#include <share.h>
 
 namespace envy {
 namespace {
@@ -657,9 +658,10 @@ std::wstring build_command_line_custom(custom_shell_inline const &shell,
 }
 
 // One argument as cmd reads it and as the native program a batch hands %* to parses it:
-// quotes doubled, backslashes doubled before any quote. % still expands in a /c line.
+// quotes doubled, backslashes doubled before any quote. /c has no escape for %, so each is
+// followed by a substring of %cd% that is empty, and names no variable (needs /e:on).
 std::wstring quote_arg_cmd(std::wstring_view arg) {
-  if (!arg.empty() && arg.find_first_of(L" \t\"&|<>^(),;=!") == std::wstring_view::npos) {
+  if (!arg.empty() && arg.find_first_of(L" \t\"&|<>^(),;=!%") == std::wstring_view::npos) {
     return std::wstring{ arg };
   }
   std::wstring out{ L"\"" };
@@ -672,6 +674,8 @@ std::wstring quote_arg_cmd(std::wstring_view arg) {
     }
     if (c == L'"') {
       out.append(backslashes, L'\\').append(L"\"\"");
+    } else if (c == L'%') {
+      out.append(L"%%cd:~,%");
     } else {
       out.push_back(c);
     }
@@ -701,7 +705,7 @@ launch_line make_launch_line(std::filesystem::path const &program,
   auto const quote{ [batch](std::wstring_view a) {
     return batch ? quote_arg_cmd(a) : quote_arg(a);
   } };
-  std::wstring line{ batch ? L"cmd.exe /d /v:off /s /c \"" : L"" };
+  std::wstring line{ batch ? L"cmd.exe /d /e:on /v:off /s /c \"" : L"" };
   line.append(quote(program.wstring()));
   for (size_t i{ 1 }; i < argv.size(); ++i) {
     line.push_back(L' ');
@@ -1095,12 +1099,22 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   return result;
 }
 
+namespace {
+
+// tmpfile() is documented to use the drive's root, which not every user can write.
+file_ptr_t open_temp_file() {
+  auto const path{ util_temp_sibling(std::filesystem::temp_directory_path() / "envy") };
+  return file_ptr_t{ ::_wfsopen(path.c_str(), L"w+bTD", _SH_DENYNO) };  // gone once closed
+}
+
+}  // namespace
+
 struct shell_pipe::impl {
   handle_closer process, group, in, out;  // envy's ends of the pipes
 };
 
 shell_pipe::shell_pipe(std::vector<std::string> const &argv, shell_env_t const &env)
-    : stderr_{ std::tmpfile() }, m{ std::make_unique<impl>() } {
+    : stderr_{ open_temp_file() }, m{ std::make_unique<impl>() } {
   if (!stderr_) {
     throw_system_error(errno, std::generic_category(), { "cannot create a temp file" });
   }

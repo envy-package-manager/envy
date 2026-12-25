@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -409,41 +410,44 @@ std::int64_t file_date(std::filesystem::path const &path) {
   return ticks / 10'000'000 - 11'644'473'600;  // from 100 ns ticks since 1601
 }
 
-bool flush_file(std::filesystem::path const &file, bool barrier) {
-  auto const open{ [&] {
-    return ::CreateFileW(file.c_str(),
-                         GENERIC_WRITE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         nullptr,
-                         OPEN_EXISTING,
-                         FILE_FLAG_OPEN_REPARSE_POINT,
-                         nullptr);
-  } };
-  HANDLE const h{ [&] {
-    DWORD const attrs{ ::GetFileAttributesW(file.c_str()) };
-    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_READONLY)) {
-      return open();
-    }
+void flush_file(std::filesystem::path const &file, bool barrier) {
+  auto const flush{ [&]() -> DWORD {
     // A flush needs write access, which a read-only file gives no one.
-    ::SetFileAttributesW(file.c_str(), attrs & ~DWORD{ FILE_ATTRIBUTE_READONLY });
-    HANDLE const opened{ open() };
-    ::SetFileAttributesW(file.c_str(), attrs);
-    return opened;
-  }() };
-  if (h == INVALID_HANDLE_VALUE) { return false; }
+    DWORD const attrs{ ::GetFileAttributesW(file.c_str()) };
+    bool const locked{ attrs != INVALID_FILE_ATTRIBUTES &&
+                       (attrs & FILE_ATTRIBUTE_READONLY) };
+    if (locked) {
+      ::SetFileAttributesW(file.c_str(), attrs & ~DWORD{ FILE_ATTRIBUTE_READONLY });
+    }
+    HANDLE const h{ ::CreateFileW(file.c_str(),
+                                  GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT,
+                                  nullptr) };
+    DWORD const opened{ h == INVALID_HANDLE_VALUE ? ::GetLastError()
+                                                  : DWORD{ ERROR_SUCCESS } };
+    if (locked) { ::SetFileAttributesW(file.c_str(), attrs); }
+    if (opened != ERROR_SUCCESS) { return opened; }
 
-  // FlushFileBuffers empties the disk's own cache too, which once for all files will do.
-  constexpr ULONG kNoSync{ 0x2 };  // FLUSH_FLAGS_NO_SYNC; NTFS and ReFS know it
-  IO_STATUS_BLOCK io{};
-  bool const flushed{ (!barrier &&
-                       ::NtFlushBuffersFileEx(h, kNoSync, nullptr, 0, &io) >= 0) ||
-                      ::FlushFileBuffers(h) };
-  DWORD const err{ flushed ? DWORD{ ERROR_SUCCESS } : ::GetLastError() };
-  ::CloseHandle(h);
-  if (err != ERROR_SUCCESS) {
+    // FlushFileBuffers empties the disk's own cache too, which once for all files will do.
+    constexpr ULONG kNoSync{ 0x2 };  // FLUSH_FLAGS_NO_SYNC; NTFS and ReFS know it
+    IO_STATUS_BLOCK io{};
+    bool const flushed{ (!barrier &&
+                         ::NtFlushBuffersFileEx(h, kNoSync, nullptr, 0, &io) >= 0) ||
+                        ::FlushFileBuffers(h) };
+    DWORD const err{ flushed ? DWORD{ ERROR_SUCCESS } : ::GetLastError() };
+    ::CloseHandle(h);
+    return err;
+  } };
+  if (DWORD const err{ retry_while_held(flush) }; err != ERROR_SUCCESS) {
     throw_system_error(err, std::system_category(), { "Failed to flush: ", file });
   }
-  return true;
+}
+
+void flush_tree(std::filesystem::path const &dir) {
+  flush_files(dir, std::numeric_limits<std::size_t>::max());
 }
 
 bool file_exists(std::filesystem::path const &path) {

@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -348,37 +349,59 @@ std::int64_t file_date(std::filesystem::path const &path) {
 
 namespace {
 
+[[noreturn]] void throw_flush_error(int err, std::filesystem::path const &what) {
+  throw_system_error(err, std::system_category(), { "Failed to flush: ", what });
+}
+
 // Closes `fd`. Throws if errno `err` says bytes were lost; others say that this
 // filesystem has no such flush.
 void end_flush(int fd, int err, std::filesystem::path const &what) {
-  if (fd != -1) { ::close(fd); }
-  if (err == EIO || err == ENOSPC || err == EDQUOT) {
-    throw_system_error(err, std::system_category(), { "Failed to flush: ", what });
-  }
+  ::close(fd);
+  if (err == EIO || err == ENOSPC || err == EDQUOT) { throw_flush_error(err, what); }
+}
+
+// Everything written to `dir`'s volume, by whomever.
+void flush_volume(std::filesystem::path const &dir) {
+  int const fd{ ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+  if (fd == -1) { throw_flush_error(errno, dir); }
+#ifdef __APPLE__
+  int const rc{ ::fsync_volume_np(fd, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT) };
+#else
+  int const rc{ ::syncfs(fd) };
+#endif
+  end_flush(fd, rc > 0 ? rc : rc ? errno : 0, dir);  // macOS may return the errno
 }
 
 }  // namespace
 
-#ifdef __APPLE__
-bool flush_file(std::filesystem::path const &file, bool barrier) {
+void flush_file(std::filesystem::path const &file, [[maybe_unused]] bool barrier) {
   constexpr int kFlags{ O_NOFOLLOW | O_CLOEXEC };
   int const readable{ ::open(file.c_str(), O_RDONLY | kFlags) };
   int const fd{ readable != -1 ? readable : ::open(file.c_str(), O_WRONLY | kFlags) };
-  if (fd == -1) { return false; }
+  if (fd == -1) { throw_flush_error(errno, file); }
+#ifdef __APPLE__  // whose fsync leaves the drive to order what it was given
   // A volume that knows no barrier (exFAT, a network's) may still know a full flush.
-  bool const flushed{ (barrier && (::fcntl(fd, F_BARRIERFSYNC) == 0 ||
-                                   ::fcntl(fd, F_FULLFSYNC) == 0)) ||
-                      ::fsync(fd) == 0 };
-  end_flush(fd, flushed ? 0 : errno, file);
-  return true;
-}
+  bool const ordered{ barrier && (::fcntl(fd, F_BARRIERFSYNC) == 0 ||
+                                  ::fcntl(fd, F_FULLFSYNC) == 0) };
 #else
-// The whole volume, but in one journal commit where an fsync per file is one for each.
-void flush_tree(std::filesystem::path const &dir) {
-  int const fd{ ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
-  end_flush(fd, ::syncfs(fd) == 0 ? 0 : errno, dir);
-}
+  constexpr bool ordered{ false };
 #endif
+  end_flush(fd, ordered || ::fsync(fd) == 0 ? 0 : errno, file);
+}
+
+void flush_tree(std::filesystem::path const &dir) {
+#ifdef __APPLE__
+  constexpr auto kMost{ std::numeric_limits<std::size_t>::max() };
+#else
+  constexpr std::size_t kMost{ 64 };  // each fsync may be a journal commit of its own
+#endif
+  try {
+    if (flush_files(dir, kMost)) { return; }
+  } catch (std::system_error const &e) {  // a mode, 0111 say, can keep even the owner out
+    if (e.code() != std::errc::permission_denied) { throw; }
+  }
+  flush_volume(dir);  // the second choice: it waits for everyone's writes
+}
 
 bool file_exists(std::filesystem::path const &path) {
   // On Unix, directory caching isn't an issue - std::filesystem::exists is sufficient

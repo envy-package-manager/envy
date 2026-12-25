@@ -238,6 +238,7 @@ std::string uri_extract_filename(std::string_view uri) {
       return uri_percent_decode(strip_file_scheme(uri));
     }
     if (is_url(uri)) { return uri_percent_decode(strip_query_and_fragment(uri)); }
+    if (looks_like_scp_uri(uri)) { return std::string{ uri.substr(uri.find(':') + 1) }; }
     return std::string{ uri };
   }() };
 
