@@ -464,8 +464,7 @@ void end_tree(script_tree &tree, process_table &table) {
 #if defined(__linux__)
   ::prctl(PR_SET_NAME, "script-watcher");  // so that `pkill envy` does too
 #endif
-  ::chdir("/");
-  if (::dup2(link, STDIN_FILENO) == -1) { ::_exit(1); }
+  if (::chdir("/") == -1 || ::dup2(link, STDIN_FILENO) == -1) { ::_exit(1); }
   platform::close_fds_from(
       STDOUT_FILENO);  // a reader of envy's output waits for each copy
 
