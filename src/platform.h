@@ -81,7 +81,14 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
                                         std::string_view prefix);
 // create_unique_dir under the system temp dir.
 std::filesystem::path create_unique_temp_dir(std::string_view prefix);
-void flush_directory(std::filesystem::path const &dir);
+
+// A rename made after this outlives a power loss only if every byte under `dir` does.
+void flush_tree(std::filesystem::path const &dir);
+#ifndef __linux__  // where one syncfs is flush_tree
+// Hands the disk what the system holds of `file`; false if it will not open. `barrier`: and
+// nothing written later reaches the medium before what this has handed over so far.
+bool flush_file(std::filesystem::path const &file, bool barrier);
+#endif
 bool file_exists(std::filesystem::path const &path);
 
 // Regular, non-empty, and executable where that is a concept. `exists` accepts a directory

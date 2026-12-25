@@ -346,9 +346,39 @@ std::int64_t file_date(std::filesystem::path const &path) {
   return st.st_mtime;
 }
 
-void flush_directory(std::filesystem::path const &) {
-  // No-op on Unix - directory metadata is not cached in the same way as Windows
+namespace {
+
+// Closes `fd`. Throws if errno `err` says bytes were lost; others say that this
+// filesystem has no such flush.
+void end_flush(int fd, int err, std::filesystem::path const &what) {
+  if (fd != -1) { ::close(fd); }
+  if (err == EIO || err == ENOSPC || err == EDQUOT) {
+    throw_system_error(err, std::system_category(), { "Failed to flush: ", what });
+  }
 }
+
+}  // namespace
+
+#ifdef __APPLE__
+bool flush_file(std::filesystem::path const &file, bool barrier) {
+  constexpr int kFlags{ O_NOFOLLOW | O_CLOEXEC };
+  int const readable{ ::open(file.c_str(), O_RDONLY | kFlags) };
+  int const fd{ readable != -1 ? readable : ::open(file.c_str(), O_WRONLY | kFlags) };
+  if (fd == -1) { return false; }
+  // A volume that knows no barrier (exFAT, a network's) may still know a full flush.
+  bool const flushed{ (barrier && (::fcntl(fd, F_BARRIERFSYNC) == 0 ||
+                                   ::fcntl(fd, F_FULLFSYNC) == 0)) ||
+                      ::fsync(fd) == 0 };
+  end_flush(fd, flushed ? 0 : errno, file);
+  return true;
+}
+#else
+// The whole volume, but in one journal commit where an fsync per file is one for each.
+void flush_tree(std::filesystem::path const &dir) {
+  int const fd{ ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+  end_flush(fd, ::syncfs(fd) == 0 ? 0 : errno, dir);
+}
+#endif
 
 bool file_exists(std::filesystem::path const &path) {
   // On Unix, directory caching isn't an issue - std::filesystem::exists is sufficient

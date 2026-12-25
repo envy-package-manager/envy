@@ -1,0 +1,54 @@
+"""An entry reaches the disk before `envy-complete` vouches for it.
+
+A power loss can't be staged here, so the trace stands in: every entry a run completes was
+flushed first. A complete entry is never checked again, so one with bytes missing stays.
+"""
+
+import hashlib
+import stat
+import tarfile
+import unittest
+
+from .env import EnvyTestCase
+
+_SPEC = """IDENTITY = "{identity}"
+FETCH = {{ source = "{source}", sha256 = "{sha256}" }}
+STAGE = {{ strip = 0 }}
+"""
+
+
+class TestCacheFlush(EnvyTestCase):
+    def test_every_entry_is_flushed_before_it_is_complete(self):
+        payload = self.work / "tool.sh"
+        payload.write_text("#!/bin/sh\n", encoding="utf-8")
+        payload.chmod(0o444)  # which Windows opens for no write, a flush included
+        served = self.make_temp_dir("serve")
+        with tarfile.open(served / "tool.tar.gz", "w:gz") as tf:
+            tf.add(payload, arcname="bin/deep/tool.sh")
+        payload.chmod(0o644)  # or Windows won't delete it
+        url = self.serve_directory(served)
+        spec = _SPEC.format(
+            identity="test.flushed@v1", source=f"{url}/tool.tar.gz",
+            sha256=hashlib.sha256((served / "tool.tar.gz").read_bytes()).hexdigest())
+        (served / "flushed.lua").write_text(spec, encoding="utf-8")
+        manifest = self.write_manifest(
+            f'PACKAGES = {{ {{ spec = "test.flushed@v1", source = "{url}/flushed.lua" }} }}')
+
+        run = self.install(manifest)
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        flushed = {e.raw["entry_dir"]: e.seq for e in run.events("cache_entry_flushed")}
+        done = [e for e in run.events("cache_entry_finalized")
+                if e.raw["disposition"] == "completed"]
+        self.assertEqual(2, len(done), "the spec's entry and the package's")
+        for entry in done:
+            self.assertIn(entry.raw["entry_dir"], flushed)
+            self.assertLess(flushed[entry.raw["entry_dir"]], entry.seq)
+
+        [entry] = self.pkg_entries("test.flushed@v1")
+        [tool] = entry.rglob("tool.sh")
+        self.assertFalse(tool.stat().st_mode & stat.S_IWUSR, "still read-only")
+
+
+if __name__ == "__main__":
+    unittest.main()

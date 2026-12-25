@@ -147,6 +147,10 @@ ENVY_TRACE_EVENT(deploy_script,
                  ENVY_TRACE_FIELD_STR(platform)
                  ENVY_TRACE_FIELD_STR(action))  // created | updated | unchanged | removed
 
+ENVY_TRACE_EVENT(cache_entry_flushed,  // to the disk, before it is marked complete
+                 ENVY_TRACE_FIELD_STR(entry_dir)
+                 ENVY_TRACE_FIELD_I64(duration_ms))
+
 ENVY_TRACE_EVENT(cache_entry_finalized,
                  ENVY_TRACE_FIELD_STR(entry_dir)
                  // completed | cleaned_failure | kept_partial

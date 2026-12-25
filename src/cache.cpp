@@ -629,9 +629,16 @@ void cache::scoped_entry_lock::mark_install_complete() {
                                            "envy-complete.") };
   platform::touch_file(unfinished,
                        m->source_date_ ? std::to_string(*m->source_date_) : "");
+  auto const flush_start{ std::chrono::steady_clock::now() };
+  platform::flush_tree(m->entry_dir_);  // or a power loss could keep the name alone
+  ENVY_TRACE(cache_entry_flushed,
+             m->pkg_identity_,
+             .entry_dir = m->entry_dir_.string(),
+             .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - flush_start)
+                                .count());
   platform::atomic_rename(unfinished, m->entry_dir_ / "envy-complete");
   m->completed_ = true;
-  platform::flush_directory(m->entry_dir_);
 }
 
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
