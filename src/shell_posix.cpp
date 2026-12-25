@@ -31,13 +31,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <libproc.h>
-#include <sys/proc_info.h>
-#elif defined(__linux__)
-#include <sys/syscall.h>
-#endif
-
 extern char **environ;
 
 namespace envy {
@@ -264,45 +257,6 @@ shell_result stream_until_exit(std::vector<pipe_state> &pipes,
   _exit(kChildErrorExit);
 }
 
-// Closes, in the child, every descriptor past stdio: other workers' pipes, cache locks,
-// downloads in flight. The parent allocates the fd list, since the child may not.
-class inherited_fds {
- public:
-  inherited_fds() {
-#if defined(__APPLE__)
-    int const bytes{ ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, nullptr, 0) };
-    list_.resize(static_cast<size_t>(std::max(bytes, 0)) / sizeof(proc_fdinfo) + kSlack);
-#endif
-  }
-
-  void close_all() {  // in the child
-#if defined(__APPLE__)
-    // O(open fds): with a raised ulimit the blind loop below costs milliseconds.
-    int const capacity{ static_cast<int>(list_.size() * sizeof(proc_fdinfo)) };
-    int const bytes{
-      ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, list_.data(), capacity)
-    };
-    if (bytes > 0 && bytes < capacity) {  // a full buffer may have dropped some
-      for (int i{ 0 }; i < bytes / static_cast<int>(sizeof(proc_fdinfo)); ++i) {
-        if (list_[i].proc_fd > STDERR_FILENO) { ::close(list_[i].proc_fd); }
-      }
-      return;
-    }
-#elif defined(__linux__) && defined(SYS_close_range)
-    if (::syscall(SYS_close_range, STDERR_FILENO + 1, ~0U, 0) == 0) { return; }
-#endif
-    for (int fd{ STDERR_FILENO + 1 }, n{ ::getdtablesize() }; fd < n; ++fd) {
-      ::close(fd);
-    }
-  }
-
- private:
-#if defined(__APPLE__)
-  static constexpr size_t kSlack{ 64 };  // descriptors siblings open before the fork
-  std::vector<proc_fdinfo> list_;
-#endif
-};
-
 // The child's stdio: -1 for stdin is /dev/null; the parent's own for a descriptor equal to
 // its target.
 struct child_stdio {
@@ -312,7 +266,6 @@ struct child_stdio {
 };
 
 [[noreturn]] void exec_child_process(child_stdio stdio,
-                                     inherited_fds &inherited,
                                      std::optional<std::filesystem::path> const &cwd,
                                      std::vector<char *> const &argv,
                                      std::vector<char *> const &envp) {
@@ -326,7 +279,8 @@ struct child_stdio {
     if (src != dst && ::dup2(src, dst) == -1) { child_fail("cannot redirect", "stdio"); }
   }
 
-  inherited.close_all();  // the originals just duplicated go with the rest
+  // Other workers' pipes, cache locks, downloads in flight, and the originals of these.
+  platform::close_fds_from(STDERR_FILENO + 1);
 
   if (cwd && ::chdir(cwd->c_str()) == -1) { child_fail("cannot enter", cwd->c_str()); }
 
@@ -372,7 +326,7 @@ int shell_exec(std::vector<std::string> const &argv) {
   args.reserve(argv.size() + 1);
   for (auto const &a : argv) { args.push_back(const_cast<char *>(a.c_str())); }
   args.push_back(nullptr);
-  termination_restore_inherited();
+  termination_before_exec();
   platform::restore_open_file_limit();
   ::execvp(args[0], args.data());
   throw_runtime_error({ "exec ", argv[0], ": ", std::strerror(errno) });
@@ -454,7 +408,6 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   argv.reserve(argv_strings.size() + 1);
   for (auto &arg : argv_strings) { argv.push_back(arg.data()); }
   argv.push_back(nullptr);
-  inherited_fds inherited;
 
   pid_t const pid{ child.fork(cfg.terminal == shell_terminal::DETACHED) };
   if (pid == -1) { throw_system_error(errno, std::generic_category(), { "fork failed" }); }
@@ -462,7 +415,6 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
     exec_child_process({ .in = interactive ? STDIN_FILENO : -1,
                          .out = piped ? out->write_end.get() : STDERR_FILENO,
                          .err = piped ? err->write_end.get() : STDERR_FILENO },
-                       inherited,
                        cfg.cwd,
                        argv,
                        envp);

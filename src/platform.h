@@ -253,6 +253,9 @@ int get_process_id();
 void raise_open_file_limit();
 void restore_open_file_limit() noexcept;
 
+// Closes every descriptor from `first` up. Allocates nothing: safe after fork. POSIX only.
+void close_fds_from(int first) noexcept;
+
 // Execute a child process with explicit environment.
 int exec_process(std::filesystem::path const &binary,
                  char **argv,

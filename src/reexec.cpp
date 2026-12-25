@@ -141,7 +141,7 @@ int reexec_exec(reexec_request const &request, char **argv) {
   tui::sections_clear();
   tui::trace_file_handoff();
   tui::interactive_mode_guard const terminal_handoff;
-  termination_restore_inherited();  // else the child records envy's SIGPIPE as inherited
+  termination_before_exec();  // else the child records envy's SIGPIPE as inherited
 
   try {
     return platform::exec_process(request.binary, child_argv.data(), build_child_env());

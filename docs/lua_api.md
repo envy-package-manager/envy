@@ -154,9 +154,10 @@ Redirect it to a file to keep it — `cmd >log 2>&1 &` (bash/sh), `start /b cmd 
 with it, bar what left its session (`setsid`); one that succeeds leaves it running. When a
 signal ends envy (Ctrl-C, SIGTERM, SIGHUP, SIGQUIT), phase scripts and all they started are
 killed outright; SETUP and `interactive` scripts get the signal and 2 s to clean up.
-`kill -9` of envy runs no cleanup: Linux kills only the shell itself; macOS still kills all
-of it, except when the kill also hits a SETUP or `interactive` script (`kill -9 -<group>`):
-what that script put in other process groups survives.
+`kill -9` of envy runs no cleanup, but still ends every script and all it started, except:
+- what a SETUP or `interactive` script put in other process groups, if the same kill hit that
+  script too (`kill -9 -<group>`)
+- on macOS, anything if every process named `envy` is killed at once (`killall -9 envy`)
 
 **Terminal:** phase scripts have none — reading `/dev/tty` fails instead of waiting. SETUP
 scripts keep envy's, so `sudo` can prompt; anything reading stdin needs `interactive`.
