@@ -176,6 +176,8 @@ TEST_CASE("git_error_kind: a server's refusal is final, a dropped link is not") 
       envy::git_error_kind(GIT_ERROR_INVALID,
                            "cannot fetch a specific object from the remote repository") ==
       envy::fetch_error_kind::PROTOCOL);
+  CHECK(envy::git_error_kind(GIT_ERROR_SSH, "git@h: Permission denied (publickey).") ==
+        envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_REFERENCE, "x") ==
         envy::fetch_error_kind::PROTOCOL);
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "invalid packet line") ==
@@ -333,9 +335,6 @@ TEST_CASE("git_progress: a checkout reports files written of files to write") {
 
 TEST_CASE("git_error_kind: a socket timeout is a timeout, never connecting a connect") {
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "could not read from socket: timed out") ==
-        envy::fetch_error_kind::TIMEOUT);
-  CHECK(envy::git_error_kind(GIT_ERROR_SSH,
-                             "failed to start SSH session: Timed out waiting on socket") ==
         envy::fetch_error_kind::TIMEOUT);
   CHECK(envy::git_error_kind(GIT_ERROR_NET, "could not write to socket: timed out") ==
         envy::fetch_error_kind::TIMEOUT);

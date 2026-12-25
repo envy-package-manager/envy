@@ -9,7 +9,7 @@ else()
     set(USE_HTTPS mbedTLS CACHE STRING "" FORCE)
 endif()
 set(USE_GSSAPI OFF CACHE BOOL "" FORCE)
-set(USE_SSH ON CACHE BOOL "" FORCE)
+set(USE_SSH OFF CACHE STRING "" FORCE)  # src/git_ssh.cpp is its ssh transport
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_CLI OFF CACHE BOOL "" FORCE)
@@ -27,12 +27,6 @@ cmake_path(APPEND CMAKE_BINARY_DIR "_deps" "libgit2-build" OUTPUT_VARIABLE libgi
 envy_populate_pinned(libgit2 "${libgit2_SOURCE_DIR}" "${libgit2_BINARY_DIR}"
     ${_libgit2_url} ${ENVY_LIBGIT2_SHA256})
 
-if(DEFINED libgit2_SOURCE_DIR AND DEFINED libgit2_BINARY_DIR AND
-        DEFINED libssh2_SOURCE_DIR AND DEFINED libssh2_BINARY_DIR)
-    # Upstream SelectSSH insists on pkg-config; patch it so our bundled
-    # libssh2 target is used directly when present.
-    envy_patch_libgit2_select("${libgit2_SOURCE_DIR}" "${libgit2_BINARY_DIR}" "${libssh2_SOURCE_DIR}" "${libssh2_BINARY_DIR}")
-endif()
 if(DEFINED libgit2_SOURCE_DIR AND DEFINED libgit2_BINARY_DIR)
     # Adjust FindStatNsec to apply Linux feature flags without poisoning other
     # platforms with strict POSIX macros.
@@ -71,17 +65,14 @@ foreach(_envy_git_target IN ITEMS libgit2package git2 libgit2)
         get_target_property(_envy_git_iface ${_envy_git_target} INTERFACE_LINK_LIBRARIES)
         if(_envy_git_iface)
             set(_envy_git_iface_filtered ${_envy_git_iface})
-            # Libgit2 exports libssh2 and TLS backends both as targets and as raw archive paths; strip them so we don't pass duplicate libs downstream.
+            # Libgit2 exports its TLS backend both as targets and as raw archive paths; strip them so we don't pass duplicate libs downstream.
             list(REMOVE_ITEM _envy_git_iface_filtered
-                libssh2::libssh2
-                "${LIBSSH2_LIBRARY}"
                 MbedTLS::mbedtls
                 MbedTLS::mbedx509
                 MbedTLS::mbedcrypto
                 mbedtls
                 mbedx509
                 mbedcrypto)
-            list(FILTER _envy_git_iface_filtered EXCLUDE REGEX "libssh2\\\\.a$")
             if(DEFINED MBEDTLS_LIBRARIES)
                 foreach(_envy_mbed_lib IN LISTS MBEDTLS_LIBRARIES)
                     list(REMOVE_ITEM _envy_git_iface_filtered "${_envy_mbed_lib}")
@@ -112,9 +103,6 @@ set(_envy_libgit2_warning_silencers
     # GCC+TSAN warning: atomic_thread_fence not supported with -fsanitize=thread
     # Only GCC emits this warning; Clang/AppleClang don't recognize -Wno-tsan
     $<$<COMPILE_LANG_AND_ID:C,GNU>:-Wno-tsan>
-    # libgit2 enables -Wc99-c11-compat; libssh2.h retypedefs credential.h's
-    # forward typedefs (legal C11) in ssh_libssh2.c
-    $<$<COMPILE_LANG_AND_ID:C,GNU>:-Wno-c99-c11-compat>
 )
 foreach(_libgit2_target IN ITEMS libgit2 libgit2package util ntlmclient http-parser xdiff)
     if(TARGET ${_libgit2_target})
@@ -126,17 +114,6 @@ foreach(_libgit2_target IN ITEMS libgit2 libgit2package util ntlmclient http-par
         endif()
     endif()
 endforeach()
-
-# Bundled libssh2 includes must appear as -I (not -isystem) so they
-# outrank any system-installed libssh2 in /usr/local/include.
-if(DEFINED libssh2_SOURCE_DIR)
-    foreach(_envy_git_target IN ITEMS libgit2 libgit2package git2)
-        if(TARGET ${_envy_git_target})
-            target_include_directories(${_envy_git_target} BEFORE PRIVATE
-                "${libssh2_SOURCE_DIR}/include")
-        endif()
-    endforeach()
-endif()
 
 if(DEFINED envy_zlib_SOURCE_DIR AND DEFINED envy_zlib_BINARY_DIR)
     foreach(_envy_git_target IN ITEMS libgit2 libgit2package git2 util)

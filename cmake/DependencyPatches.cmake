@@ -35,73 +35,6 @@ function(envy_run_python script)
     unset(_envy_python_command)
 endfunction()
 
-# Patch libssh2’s top-level CMakeLists so it stops assuming it owns the
-# superproject: bump the policy floor and pin CMAKE_SOURCE_DIR back to Envy.
-function(envy_patch_libssh2 source_dir binary_dir)
-    set(_source_dir_norm "${source_dir}")
-    set(_binary_dir_norm "${binary_dir}")
-
-    set(_stamp "${_binary_dir_norm}/envy_libssh2_patch.stamp")
-    if(EXISTS "${_stamp}")
-        return()
-    endif()
-
-    set(_script "${_binary_dir_norm}/envy_patch_libssh2.py")
-    set(_template "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/libssh2_patch.py.in")
-
-    set(LIBSSH2_CMAKELISTS "${_source_dir_norm}/CMakeLists.txt")
-    configure_file("${_template}" "${_script}" @ONLY)
-
-    envy_run_python("${_script}")
-
-    file(REMOVE "${_script}")
-    file(WRITE "${_stamp}" "patched\n")
-
-    unset(_stamp)
-    unset(_script)
-    unset(_template)
-    unset(_source_dir_norm)
-    unset(_binary_dir_norm)
-endfunction()
-
-# Rewrite libgit2’s SelectSSH helper to prefer our in-tree libssh2 target over
-# pkg-config, keeping headers/libpaths consistent with the fetched dependency.
-function(envy_patch_libgit2_select libgit2_source_dir libgit2_binary_dir libssh2_source_dir libssh2_binary_dir)
-    set(_source_dir_norm "${libgit2_source_dir}")
-    set(_binary_dir_norm "${libgit2_binary_dir}")
-
-    set(_stamp "${_binary_dir_norm}/envy_libgit2_select_patch.stamp")
-    if(EXISTS "${_stamp}")
-        return()
-    endif()
-
-    set(_script "${_binary_dir_norm}/envy_patch_libgit2_select.py")
-    set(_template "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/libgit2_select_patch.py.in")
-
-    set(SELECT_PATH "${_source_dir_norm}/cmake/SelectSSH.cmake")
-    if(NOT EXISTS "${SELECT_PATH}")
-        return()
-    endif()
-
-    set(LIBSSH2_SOURCE "${libssh2_source_dir}")
-    set(LIBSSH2_BINARY "${libssh2_binary_dir}")
-    configure_file("${_template}" "${_script}" @ONLY)
-
-    envy_run_python("${_script}")
-
-    file(REMOVE "${_script}")
-    file(WRITE "${_stamp}" "patched\n")
-
-    unset(_stamp)
-    unset(_script)
-    unset(_template)
-    unset(_source_dir_norm)
-    unset(_binary_dir_norm)
-    unset(SELECT_PATH)
-    unset(LIBSSH2_SOURCE)
-    unset(LIBSSH2_BINARY)
-endfunction()
-
 # Fix libarchive feature probes that clobber POSIX types by injecting the
 # right include context and trimming unsafe fallbacks.
 function(envy_patch_libarchive_cmakelists source_dir binary_dir)
@@ -267,40 +200,6 @@ function(envy_patch_libgit2_nsec source_dir binary_dir)
     unset(_source_dir_norm)
     unset(_binary_dir_norm)
     unset(FIND_STAT_NSEC)
-endfunction()
-
-# Strip libssh2 install()/export() commands so FetchContent doesn’t try to
-# publish its private artifacts into the parent install set.
-function(envy_patch_libssh2_install source_dir binary_dir)
-    set(_source_dir_norm "${source_dir}")
-    set(_binary_dir_norm "${binary_dir}")
-
-    set(_stamp "${_binary_dir_norm}/envy_libssh2_install_patch.stamp")
-    if(EXISTS "${_stamp}")
-        return()
-    endif()
-
-    set(_script "${_binary_dir_norm}/envy_patch_libssh2_install.py")
-    set(_template "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/libssh2_install_patch.py.in")
-
-    set(LIBSSH2_SRC_CMAKELISTS "${_source_dir_norm}/src/CMakeLists.txt")
-    if(NOT EXISTS "${LIBSSH2_SRC_CMAKELISTS}")
-        return()
-    endif()
-
-    configure_file("${_template}" "${_script}" @ONLY)
-
-    envy_run_python("${_script}")
-
-    file(REMOVE "${_script}")
-    file(WRITE "${_stamp}" "patched\n")
-
-    unset(_stamp)
-    unset(_script)
-    unset(_template)
-    unset(_source_dir_norm)
-    unset(_binary_dir_norm)
-    unset(LIBSSH2_SRC_CMAKELISTS)
 endfunction()
 
 # Patch libgit2's MSVC Release flags from /O2 (maximize speed) to /O1

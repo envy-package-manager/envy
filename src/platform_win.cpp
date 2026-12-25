@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -13,6 +14,14 @@
 #include <vector>
 
 #include <restartmanager.h>
+#include <winternl.h>
+
+// ntdll's; the SDK declares it only for drivers.
+extern "C" NTSTATUS NTAPI NtFlushBuffersFileEx(HANDLE file,
+                                               ULONG flags,
+                                               PVOID parameters,
+                                               ULONG parameters_size,
+                                               PIO_STATUS_BLOCK io);
 
 namespace envy::platform {
 namespace {
@@ -387,10 +396,6 @@ void touch_file(std::filesystem::path const &path, std::string_view content) {
   }
 
   ::CloseHandle(h);
-
-  // Flush parent directory to ensure file is immediately visible to other processes
-  std::filesystem::path const parent{ path.parent_path() };
-  if (!parent.empty()) { flush_directory(parent); }
 }
 
 std::int64_t file_date(std::filesystem::path const &path) {
@@ -405,19 +410,45 @@ std::int64_t file_date(std::filesystem::path const &path) {
   return ticks / 10'000'000 - 11'644'473'600;  // from 100 ns ticks since 1601
 }
 
-void flush_directory(std::filesystem::path const &dir) {
-  HANDLE const dir_h{ ::CreateFileW(dir.c_str(),
-                                    GENERIC_READ,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                    nullptr,
-                                    OPEN_EXISTING,
-                                    FILE_FLAG_BACKUP_SEMANTICS,
-                                    nullptr) };
+void flush_file(std::filesystem::path const &file, bool barrier) {
+  auto const flush{ [&]() -> DWORD {
+    // A flush needs write access, which a read-only file gives no one.
+    DWORD const attrs{ ::GetFileAttributesW(file.c_str()) };
+    bool const locked{ attrs != INVALID_FILE_ATTRIBUTES &&
+                       (attrs & FILE_ATTRIBUTE_READONLY) };
+    if (locked) {
+      ::SetFileAttributesW(file.c_str(), attrs & ~DWORD{ FILE_ATTRIBUTE_READONLY });
+    }
+    HANDLE const h{ ::CreateFileW(file.c_str(),
+                                  GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT,
+                                  nullptr) };
+    DWORD const opened{ h == INVALID_HANDLE_VALUE ? ::GetLastError()
+                                                  : DWORD{ ERROR_SUCCESS } };
+    if (locked) { ::SetFileAttributesW(file.c_str(), attrs); }
+    if (opened != ERROR_SUCCESS) { return opened; }
 
-  if (dir_h != INVALID_HANDLE_VALUE) {
-    ::FlushFileBuffers(dir_h);
-    ::CloseHandle(dir_h);
+    // Only the data: the metadata is in NTFS's log, in order, and the barrier's
+    // FlushFileBuffers writes that and empties the disk's own cache, once for all files.
+    constexpr ULONG kDataOnly{ 0x1 };  // FLUSH_FLAGS_FILE_DATA_ONLY, which NTFS knows
+    IO_STATUS_BLOCK io{};
+    bool const flushed{ (!barrier &&
+                         ::NtFlushBuffersFileEx(h, kDataOnly, nullptr, 0, &io) >= 0) ||
+                        ::FlushFileBuffers(h) };
+    DWORD const err{ flushed ? DWORD{ ERROR_SUCCESS } : ::GetLastError() };
+    ::CloseHandle(h);
+    return err;
+  } };
+  if (DWORD const err{ retry_while_held(flush) }; err != ERROR_SUCCESS) {
+    throw_system_error(err, std::system_category(), { "Failed to flush: ", file });
   }
+}
+
+void flush_tree(std::filesystem::path const &dir, child_names skip) {
+  flush_files(dir, skip, std::numeric_limits<std::size_t>::max());
 }
 
 bool file_exists(std::filesystem::path const &path) {

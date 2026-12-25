@@ -66,17 +66,21 @@ TEST_CASE("classify_uri detects ftp schemes") {
              "ftps://example.com/archive.tar.gz");
 }
 
-TEST_CASE("classify_uri detects s3 and ssh transports") {
+TEST_CASE("classify_uri: ssh is git with or without .git; scp:// never is") {
   expect_uri("s3://bucket/object", envy::uri_scheme::S3, "s3://bucket/object");
   expect_uri("ssh://user@host/path/file.tar.gz",
-             envy::uri_scheme::SSH,
+             envy::uri_scheme::GIT,
              "ssh://user@host/path/file.tar.gz");
+  expect_uri("SSH://host/repo", envy::uri_scheme::GIT, "SSH://host/repo");
+  expect_uri("ssh+git://host/repo", envy::uri_scheme::GIT, "ssh+git://host/repo");
   expect_uri("scp://host/path/file.tar.gz",
-             envy::uri_scheme::SSH,
+             envy::uri_scheme::UNKNOWN,
              "scp://host/path/file.tar.gz");
-  expect_uri("deploy@host.example.com:/var/archive/toolchain.tar.xz",
-             envy::uri_scheme::SSH,
-             "deploy@host.example.com:/var/archive/toolchain.tar.xz");
+  expect_uri("scp://host/repo.git", envy::uri_scheme::UNKNOWN, "scp://host/repo.git");
+  expect_uri("git@host.example.com:org/repo",
+             envy::uri_scheme::GIT,
+             "git@host.example.com:org/repo");
+  expect_uri("pkgs/a@1/x:y", envy::uri_scheme::LOCAL_FILE_RELATIVE, "pkgs/a@1/x:y");
 }
 
 TEST_CASE("classify_uri detects local file schemes") {
@@ -340,6 +344,12 @@ TEST_CASE("extract_filename from S3 URLs") {
 }
 
 TEST_CASE("extract_filename from Git URLs") {
+  CHECK(envy::uri_extract_filename("git@github.com:org/repo.git") == "repo.git");
+  CHECK(envy::uri_extract_filename("git@host:repo") == "repo");
+  CHECK(envy::uri_extract_filename("git@[::1]:repo") == "repo");
+  CHECK(envy::uri_extract_filename("[git@host:2222]:repo") == "repo");
+  CHECK(envy::uri_extract_filename("git@host:a[1]:b") == "a[1]:b");
+  CHECK(envy::uri_extract_filename("ssh://git@host/repo") == "repo");
   CHECK(envy::uri_extract_filename("git://github.com/org/repo.git") == "repo.git");
   CHECK(envy::uri_extract_filename("git+ssh://git@github.com/org/repo.git") == "repo.git");
   CHECK(envy::uri_extract_filename("https://github.com/user/project.git") ==

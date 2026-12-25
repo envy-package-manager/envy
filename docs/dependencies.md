@@ -28,9 +28,9 @@
 
 **Version:** 3.6.8
 **License:** Apache-2.0
-**Purpose:** Crypto (SHA-256) and the TLS client behind libgit2, libssh2, and Linux libcurl
+**Purpose:** Crypto (SHA-256) and the TLS client behind libgit2 and Linux libcurl
 **Integration:** `cmake/templates/mbedtls_user_config.h.in` layers TLS 1.3 and threading atop the stock config and `#undef`s `MBEDTLS_SSL_SRV_C`; every consumer compiles against the same file, so struct layouts agree
-**Rationale:** envy only dials out; the TLS server state machines cost ~35 KB. Stays on 3.6 LTS (EOL 2027-03)—libgit2 1.9 and libssh2 1.11 need `ctr_drbg`/`entropy`, gone in 4.x
+**Rationale:** envy only dials out; the TLS server state machines cost ~35 KB. Stays on 3.6 LTS (EOL 2027-03)—libgit2 1.9 needs `ctr_drbg`/`entropy`, gone in 4.x
 
 ## libgit2
 
@@ -38,7 +38,7 @@
 **License:** GPL-2.0 with linking exception
 **Purpose:** Every git fetch—spec, bundle, and package sources with their submodules—and `envy git-resolve`
 **Integration:** Smart protocol v0 only (no v2 client through 2.0.0-rc.1), so an unadvertised commit needs the server's `allow-reachable-sha1-in-want`; GitHub, GitLab, googlesource, and kernel.org advertise it. `USE_SHA1` stays unset: the default collision-detecting SHA-1 is what makes a commit pin the integrity check for a whole submodule tree; `cmake/templates/libgit2_longpaths_patch.py.in` raises libgit2's Windows `MAX_PATH` cap on repository-internal paths (gitdir, refs, packs) to `GIT_PATH_MAX`, which its `\\?\` path layer already reaches—nested submodule gitdirs outgrow 260; `cmake/templates/libgit2_cert_location_patch.py.in` skips the configure-time `openssl version -d` probe, so the build host's CA path isn't compiled in—envy loads CA certificates for each http(s) remote, after `insteadOf`; `cmake/templates/libgit2_https_transport_patch.py.in` has https fail as git:// does—WinHTTP takes the server timeouts and words a timeout in English; mbedTLS keeps the socket's error; `cmake/templates/libgit2_cipher_list_patch.py.in` 0-terminates the mbedTLS ciphersuite list—upstream sizes it to the cipher count, and once mbedTLS knows every name the ClientHello writer reads past it (ASan, GCC); `cmake/templates/libgit2_proxy_patch.py.in` sends a proxied `http://` request to the proxy it is written for—upstream connects to the origin, which behind a proxy does not resolve—reads `no_proxy` as curl does (blanks, subdomains, networks), ignores `HTTP_PROXY`, and refuses SOCKS by name
-**Rationale:** 1.9.7 escapes repository paths in the libssh2 transport (CVE-2026-5917); 2.0 waits for a release
+**Rationale:** 2.0 waits for a release. Built without ssh: `src/git_ssh.cpp` is the transport and runs the host's `ssh`, so `~/.ssh/config`, agents and every key type work
 
 ## libarchive
 

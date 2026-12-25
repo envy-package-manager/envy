@@ -64,24 +64,6 @@ if(DEFINED envy_zlib_BINARY_DIR)
 
     set(ZLIB_LIBRARIES "${ZLIB_LIBRARY}" CACHE STRING "" FORCE)
     set(ZLIB_VERSION_STRING "${ENVY_ZLIB_VERSION}" CACHE STRING "" FORCE)
-
-    if(DEFINED envy_zlib_SOURCE_DIR AND EXISTS "${envy_zlib_BINARY_DIR}/zconf.h")
-        # zlib's (1.3.2+) generated zconf.h hard-defines HAVE_UNISTD_H/HAVE_STDARG_H;
-        # guard them so consumers whose config headers define these valueless
-        # (libssh2_config.h) don't trip macro-redefinition warnings.
-        file(READ "${envy_zlib_BINARY_DIR}/zconf.h" _envy_zconf)
-        foreach(_envy_zconf_macro HAVE_UNISTD_H HAVE_STDARG_H)
-            string(REPLACE
-                "#define ${_envy_zconf_macro} 1"
-                "#ifndef ${_envy_zconf_macro}\n#define ${_envy_zconf_macro} 1\n#endif"
-                _envy_zconf "${_envy_zconf}")
-        endforeach()
-        file(WRITE "${envy_zlib_BINARY_DIR}/zconf.h.envy" "${_envy_zconf}")
-        execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${envy_zlib_BINARY_DIR}/zconf.h.envy" "${envy_zlib_SOURCE_DIR}/zconf.h")
-        unset(_envy_zconf)
-        unset(_envy_zconf_macro)
-    endif()
 endif()
 
 unset(_envy_zlib_include_paths)

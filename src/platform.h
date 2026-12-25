@@ -2,9 +2,11 @@
 
 #include "util.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -81,7 +83,15 @@ std::filesystem::path create_unique_dir(std::filesystem::path const &parent,
                                         std::string_view prefix);
 // create_unique_dir under the system temp dir.
 std::filesystem::path create_unique_temp_dir(std::string_view prefix);
-void flush_directory(std::filesystem::path const &dir);
+
+// A rename made after this outlives a power loss only if every byte and name under `dir`
+// does, but for what is in its children named in `skip`.
+using child_names = std::initializer_list<std::string_view>;
+void flush_tree(std::filesystem::path const &dir, child_names skip);
+// flush_tree a file at a time: each goes to the disk, then one barrier orders them all.
+// False, having done nothing, for more than `most` files. Throws for one that won't open.
+bool flush_files(std::filesystem::path const &dir, child_names skip, std::size_t most);
+void flush_file(std::filesystem::path const &file, bool barrier);
 bool file_exists(std::filesystem::path const &path);
 
 // Regular, non-empty, and executable where that is a concept. `exists` accepts a directory

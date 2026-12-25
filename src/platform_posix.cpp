@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -346,8 +347,79 @@ std::int64_t file_date(std::filesystem::path const &path) {
   return st.st_mtime;
 }
 
-void flush_directory(std::filesystem::path const &) {
-  // No-op on Unix - directory metadata is not cached in the same way as Windows
+namespace {
+
+[[noreturn]] void throw_flush_error(int err, std::filesystem::path const &what) {
+  throw_system_error(err, std::system_category(), { "Failed to flush: ", what });
+}
+
+// `flush`'s errno, or 0, once no signal cuts it short.
+int flushed(function_ref<int()> flush) {
+  for (;;) {
+    int const rc{ flush() };
+    int const err{ rc > 0 ? rc : rc ? errno : 0 };  // fsync_volume_np may return its errno
+    if (err != EINTR) { return err; }
+  }
+}
+
+// Whether errno `err` says this filesystem has no such flush, rather than that it failed.
+bool unsupported(int err) {
+  auto const errs = { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS, ENOTTY };
+  return std::ranges::find(errs, err) != errs.end();
+}
+
+void end_flush(int fd, int err, std::filesystem::path const &what) {
+  ::close(fd);
+  if (err && !unsupported(err)) { throw_flush_error(err, what); }
+}
+
+// Everything written to `dir`'s volume, by whomever.
+void flush_volume(std::filesystem::path const &dir) {
+  int const fd{ ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
+  if (fd == -1) { throw_flush_error(errno, dir); }
+  int const err{ flushed([&] {
+#ifdef __APPLE__
+    return ::fsync_volume_np(fd, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT);
+#else
+    return ::syncfs(fd);
+#endif
+  }) };
+  end_flush(fd, err, dir);
+}
+
+}  // namespace
+
+void flush_file(std::filesystem::path const &file, [[maybe_unused]] bool barrier) {
+  constexpr int kFlags{ O_NOFOLLOW | O_CLOEXEC };
+  int const readable{ ::open(file.c_str(), O_RDONLY | kFlags) };
+  int const fd{ readable != -1 ? readable : ::open(file.c_str(), O_WRONLY | kFlags) };
+  if (fd == -1) { throw_flush_error(errno, file); }
+  int const err{ [&] {
+#ifdef __APPLE__  // whose fsync leaves the drive to order what it was given
+    for (int const how : { F_BARRIERFSYNC, F_FULLFSYNC }) {  // local volumes know both
+      if (!barrier) { break; }
+      if (int const e{ flushed([&] { return ::fcntl(fd, how); }) }; !unsupported(e)) {
+        return e;
+      }
+    }
+#endif
+    return flushed([&] { return ::fsync(fd); });  // a network's: its server's word
+  }() };
+  end_flush(fd, err, file);
+}
+
+void flush_tree(std::filesystem::path const &dir, child_names skip) {
+#ifdef __APPLE__
+  constexpr auto kMost{ std::numeric_limits<std::size_t>::max() };
+#else
+  constexpr std::size_t kMost{ 64 };  // each fsync may be a journal commit of its own
+#endif
+  try {
+    if (flush_files(dir, skip, kMost)) { return; }
+  } catch (std::system_error const &e) {  // a mode, 0111 say, can keep even the owner out
+    if (e.code() != std::errc::permission_denied) { throw; }
+  }
+  flush_volume(dir);  // the second choice: it waits for everyone's writes
 }
 
 bool file_exists(std::filesystem::path const &path) {

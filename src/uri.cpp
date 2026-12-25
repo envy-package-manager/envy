@@ -49,25 +49,6 @@ bool iequals(std::string_view lhs, std::string_view rhs) {
 // Anything else is a local path (or scp-like), whose '#', '?' and '%' are its own.
 bool is_url(std::string_view value) { return value.find("://") != std::string_view::npos; }
 
-// A malformed escape is left as written.
-std::string percent_decode(std::string_view encoded) {
-  std::string decoded;
-  decoded.reserve(encoded.size());
-  for (size_t i{ 0 }; i < encoded.size(); ++i) {
-    if (encoded[i] == '%' && i + 2 < encoded.size()) {
-      int const high{ util_hex_char_to_int(encoded[i + 1]) };
-      int const low{ util_hex_char_to_int(encoded[i + 2]) };
-      if (high >= 0 && low >= 0) {
-        decoded.push_back(static_cast<char>((high << 4) | low));
-        i += 2;
-        continue;
-      }
-    }
-    decoded.push_back(encoded[i]);
-  }
-  return decoded;
-}
-
 std::string_view strip_query_and_fragment(std::string_view uri) {
   auto const pos{ uri.find_first_of("?#") };
   return pos == std::string_view::npos ? uri : uri.substr(0, pos);
@@ -82,7 +63,14 @@ bool looks_like_scp_uri(std::string_view uri) {
   auto const user_host{ uri.substr(0, colon) };
   auto const at{ user_host.find('@') };
 
-  return at != std::string_view::npos && at > 0;
+  return at != std::string_view::npos && at > 0 &&
+         user_host.find('/') == std::string_view::npos;  // "a@b/c:d" is a path
+}
+
+// What follows "[user@]host:", whose host may be a [v6::address] or a [host:port].
+std::string_view scp_path(std::string_view uri) {
+  auto const open{ uri.find('[') };
+  return uri.substr(uri.find(':', open < uri.find(':') ? uri.find(']', open) : 0) + 1);
 }
 
 bool is_drive_letter_path(std::string_view path) {
@@ -128,6 +116,24 @@ std::string strip_file_scheme(std::string_view uri) {
 
 }  // namespace
 
+std::string uri_percent_decode(std::string_view encoded) {
+  std::string decoded;
+  decoded.reserve(encoded.size());
+  for (size_t i{ 0 }; i < encoded.size(); ++i) {
+    if (encoded[i] == '%' && i + 2 < encoded.size()) {
+      int const high{ util_hex_char_to_int(encoded[i + 1]) };
+      int const low{ util_hex_char_to_int(encoded[i + 2]) };
+      if (high >= 0 && low >= 0) {
+        decoded.push_back(static_cast<char>((high << 4) | low));
+        i += 2;
+        continue;
+      }
+    }
+    decoded.push_back(encoded[i]);
+  }
+  return decoded;
+}
+
 uri_info uri_classify(std::string_view value) {
   auto canonical{ std::string{ trim(value) } };
   if (canonical.empty()) { return uri_info{ uri_scheme::UNKNOWN, std::move(canonical) }; }
@@ -135,8 +141,15 @@ uri_info uri_classify(std::string_view value) {
   auto const path_segment{ is_url(canonical) ? strip_query_and_fragment(canonical)
                                              : std::string_view{ canonical } };
 
-  // Git protocol schemes (no SSL certs needed)
-  if (istarts_with(canonical, "git://") || istarts_with(canonical, "git+ssh://")) {
+  // Always a file, whatever its suffix, and not one envy can fetch yet (#478)
+  if (istarts_with(canonical, "scp://")) {
+    return uri_info{ uri_scheme::UNKNOWN, std::move(canonical) };
+  }
+
+  // Always git, whatever the suffix (no SSL certs needed)
+  if (istarts_with(canonical, "git://") || istarts_with(canonical, "ssh://") ||
+      istarts_with(canonical, "git+ssh://") || istarts_with(canonical, "ssh+git://") ||
+      looks_like_scp_uri(canonical)) {
     return uri_info{ uri_scheme::GIT, std::move(canonical) };
   }
 
@@ -165,17 +178,11 @@ uri_info uri_classify(std::string_view value) {
   if (istarts_with(canonical, "ftp://")) {
     return uri_info{ uri_scheme::FTP, std::move(canonical) };
   }
-  if (istarts_with(canonical, "scp://") || istarts_with(canonical, "ssh://")) {
-    return uri_info{ uri_scheme::SSH, std::move(canonical) };
-  }
-  if (looks_like_scp_uri(canonical)) {
-    return uri_info{ uri_scheme::SSH, std::move(canonical) };
-  }
 
   std::string local_source{};
 
   if (istarts_with(canonical, "file://")) {
-    local_source = percent_decode(strip_file_scheme(canonical));
+    local_source = uri_percent_decode(strip_file_scheme(canonical));
   } else {
     if (is_url(canonical)) {
       return uri_info{ uri_scheme::UNKNOWN, std::move(canonical) };
@@ -233,8 +240,11 @@ bool uri_is_https_scheme(std::string_view url) { return istarts_with(url, "https
 
 std::string uri_extract_filename(std::string_view uri) {
   std::string const path{ [&] {
-    if (istarts_with(uri, "file://")) { return percent_decode(strip_file_scheme(uri)); }
-    if (is_url(uri)) { return percent_decode(strip_query_and_fragment(uri)); }
+    if (istarts_with(uri, "file://")) {
+      return uri_percent_decode(strip_file_scheme(uri));
+    }
+    if (is_url(uri)) { return uri_percent_decode(strip_query_and_fragment(uri)); }
+    if (looks_like_scp_uri(uri)) { return std::string{ scp_path(uri) }; }
     return std::string{ uri };
   }() };
 

@@ -833,8 +833,7 @@ fetch_error_kind git_error_kind(int klass, std::string_view message) {
       message.starts_with("failed to connect to")) {  // however it failed, timeouts too
     return fetch_error_kind::CONNECT;
   }
-  if (message.find("imed out") !=
-      std::string_view::npos) {  // a bound we set; ssh's "Timed"
+  if (message.find("timed out") != std::string_view::npos) {  // a bound we set
     return fetch_error_kind::TIMEOUT;
   }
   switch (klass) {
@@ -843,6 +842,7 @@ fetch_error_kind git_error_kind(int klass, std::string_view message) {
     case GIT_ERROR_INDEXER: return fetch_error_kind::TRANSFER;
     // INVALID is libgit2 1.9 declining, before sending, a want the server cannot take.
     case GIT_ERROR_INVALID:
+    case GIT_ERROR_SSH:  // src/git_ssh.cpp: ssh or the far end said no
     case GIT_ERROR_REFERENCE: return fetch_error_kind::PROTOCOL;
     default: return fetch_error_kind::OTHER;
   }

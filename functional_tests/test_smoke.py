@@ -37,7 +37,7 @@ class EnvyBinarySmokeTest(unittest.TestCase):
         catalog = (self._project_root / "cmake" / "Dependencies.cmake").read_text()
         pins = dict(re.findall(r'set\(ENVY_(\w+)_VERSION "([^"]+)"\)', catalog))
         components = {
-            "libgit2": "LIBGIT2", "libssh2": "LIBSSH2", "libarchive": "LIBARCHIVE",
+            "libgit2": "LIBGIT2", "libarchive": "LIBARCHIVE",
             "Lua": "LUA", "BLAKE3": "BLAKE3", "zlib": "ZLIB", "bzip2": "LIBBZ2",
             "zstd": "LIBZSTD", "liblzma": "LIBLZMA", "nanosemver": "NANOSEMVER",
         }

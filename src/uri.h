@@ -13,9 +13,8 @@ enum class uri_scheme {
   HTTPS,
   FTP,
   FTPS,
-  GIT,        // git:// or git+ssh:// (no SSL certs needed)
+  GIT,        // git://, ssh:// or user@host:path (no SSL certs needed)
   GIT_HTTPS,  // https://...*.git (SSL certs needed)
-  SSH,
   LOCAL_FILE_ABSOLUTE,
   LOCAL_FILE_RELATIVE,
   UNKNOWN
@@ -34,6 +33,8 @@ std::string uri_anchor_local(std::string_view uri, std::filesystem::path const &
 std::string uri_extract_filename(std::string_view uri);
 // `path` as a file:// url that uri_classify reads back as `path`.
 std::string uri_from_path(std::string_view path);
+// A malformed escape is left as written.
+std::string uri_percent_decode(std::string_view encoded);
 bool uri_is_http_scheme(std::string_view url);
 bool uri_is_https_scheme(std::string_view url);
 

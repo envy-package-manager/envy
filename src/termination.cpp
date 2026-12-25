@@ -442,7 +442,8 @@ handled_signal s_handled[]{
   { SIGQUIT, true, on_ending_signal, {} },
   { SIGTERM, false, on_ending_signal, {} },
   { SIGTSTP, true, on_terminal_stop, {} },
-  // libgit2/libcurl/libssh2 write to broken sockets; the default ends the process.
+  // libgit2/libcurl/git_ssh write to broken sockets and pipes; the default ends the
+  // process.
   { SIGPIPE, false, SIG_IGN, {} },
 };
 

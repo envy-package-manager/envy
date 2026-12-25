@@ -29,6 +29,7 @@ namespace {
 constexpr char kEnvyTypesFile[]{ "envy.lua" };  // a deployed envy's types, beside it
 constexpr char kFetchDir[]{ "fetch" };
 constexpr char kPriorFetchDir[]{ "fetched-before" };
+constexpr char kWorkDir[]{ "work" };
 constexpr char kFetchImportedMarker[]{ "envy-fetch-imported" };  // no verb is handed it
 
 // Whole once the binary can run and its types sit beside it. The launchers test only that
@@ -524,6 +525,20 @@ envy::cache::ensure_result ensure_entry(
 namespace envy {
 namespace {
 
+// To the disk, before a marker vouches for it: a power loss could keep the marker alone.
+// What was only scratch may not have come away, and could be held, so it isn't touched.
+void flush_entry(std::string const &identity, path const &entry_dir, bool keeps_fetch) {
+  auto const start{ std::chrono::steady_clock::now() };
+  platform::flush_tree(entry_dir,
+                       { kWorkDir, kPriorFetchDir, keeps_fetch ? "" : kFetchDir });
+  ENVY_TRACE(cache_entry_flushed,
+             identity,
+             .entry_dir = entry_dir.string(),
+             .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count());
+}
+
 // What will not come away wastes disk but fails nothing, so it warns, naming the path.
 void drop_dir(std::filesystem::path const &dir, bool insist = false) {
   if (auto const ec{ insist ? tree_remove_insisting(dir)
@@ -615,7 +630,9 @@ void cache::scoped_entry_lock::mark_install_complete() {
   auto const now{ m->preserve_fetch_ ? fetched_items(fetch_dir())
                                      : std::set<fetched_item>{} };
   auto const &was{ m->fetched_ };
-  if (!was.empty() && std::includes(now.begin(), now.end(), was.begin(), was.end())) {
+  bool const keeps_fetch{ !was.empty() &&
+                          std::includes(now.begin(), now.end(), was.begin(), was.end()) };
+  if (keeps_fetch) {
     for (auto const &item : now) {
       if (!was.contains(item)) { drop_dir(item.where); }
     }
@@ -629,9 +646,9 @@ void cache::scoped_entry_lock::mark_install_complete() {
                                            "envy-complete.") };
   platform::touch_file(unfinished,
                        m->source_date_ ? std::to_string(*m->source_date_) : "");
+  flush_entry(m->pkg_identity_, m->entry_dir_, keeps_fetch);
   platform::atomic_rename(unfinished, m->entry_dir_ / "envy-complete");
   m->completed_ = true;
-  platform::flush_directory(m->entry_dir_);
 }
 
 void cache::scoped_entry_lock::mark_preserve_fetch() { m->preserve_fetch_ = true; }
@@ -641,6 +658,7 @@ std::optional<std::int64_t> &cache::scoped_entry_lock::source_date() {
 }
 
 void cache::scoped_entry_lock::mark_fetch_imported() {
+  flush_entry(m->pkg_identity_, m->entry_dir_, true);
   platform::touch_file(m->entry_dir_ / kFetchImportedMarker);
 }
 
@@ -674,7 +692,7 @@ cache::path cache::scoped_entry_lock::fetch_dir() const {
 cache::path cache::scoped_entry_lock::prior_fetch_dir() const {
   return m->entry_dir_ / kPriorFetchDir;
 }
-cache::path cache::scoped_entry_lock::work_dir() const { return m->entry_dir_ / "work"; }
+cache::path cache::scoped_entry_lock::work_dir() const { return m->entry_dir_ / kWorkDir; }
 cache::path cache::scoped_entry_lock::tmp_dir() const { return work_dir() / "tmp"; }
 
 cache::cache(path root) : m{ std::make_unique<impl>() } { m->root_ = std::move(root); }
