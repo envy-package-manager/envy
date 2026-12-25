@@ -56,6 +56,49 @@ INSTALL = function(i, s, f, t, o) envy.copy(s, i) end
         got = (self.work / "x" / "ro.txt").stat().st_mode
         self.report(f"extract: archived {mode:o}, extracted {got & 0o777:o}")
 
+    def test_windows_strategies(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        import msvcrt
+        nt = ctypes.WinDLL("ntdll").NtFlushBuffersFileEx
+        k32 = ctypes.WinDLL("kernel32").FlushFileBuffers
+        nt.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                       ctypes.c_void_p]
+        nt.restype = ctypes.c_long
+        k32.argtypes = [ctypes.c_void_p]
+
+        def touch(how, path):
+            fd = os.open(path, os.O_RDWR | os.O_BINARY)
+            handle = msvcrt.get_osfhandle(fd)
+            status = (ctypes.c_uint64 * 2)()
+            if how == "full":
+                assert k32(handle)
+            elif how != "open only":
+                rc = nt(handle, {"data only": 1, "no sync": 2}[how], None, 0, status)
+                assert rc >= 0, hex(rc & 0xffffffff)
+            os.close(fd)
+
+        for files, kb, rounds in ((5, 4, 10), (1000, 30, 1)):
+            for how in ("open only", "data only", "no sync", "full"):
+                for threads in (4, 16):
+                    took, last = [], []
+                    for _ in range(rounds):
+                        root = self.make_temp_dir("tree")
+                        paths = [root / str(i) for i in range(files)]
+                        for path in paths:
+                            path.write_bytes(os.urandom(kb * 1024))
+                        start = time.monotonic()
+                        with ThreadPoolExecutor(threads) as pool:
+                            list(pool.map(lambda p: touch(how, p), paths))
+                        middle = time.monotonic()
+                        touch("full", paths[0])
+                        end = time.monotonic()
+                        took.append((end - start) * 1000)
+                        last.append((end - middle) * 1000)
+                    self.report(f"{files} files x {kb} KB, {how} x {threads}: median "
+                                f"{statistics.median(took):.0f} max {max(took):.0f} ms, of "
+                                f"which the last flush {statistics.median(last):.0f}")
+
     def test_strategies(self):
         if sys.platform != "linux":
             self.skipTest("Linux only")
