@@ -274,17 +274,31 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         self.assertEqual(0, proc.wait(timeout=20), "SIGHUP ended envy")
 
 
-@unittest.skipUnless(sys.platform == "darwin", "Linux and Windows end scripts with envy")
+def command_lines() -> dict[int, str]:
+    """Every process's, by pid: empty for a zombie."""
+    if sys.platform == "linux":
+        found = {}
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                found[int(proc.name)] = (proc / "cmdline").read_text(errors="replace")
+            except OSError:  # it ended
+                pass
+        return found
+    ps = test_config.run(["ps", "-axo", "pid=,command="], capture_output=True)
+    return {int(pid): command for pid, _, command in
+            (line.strip().partition(" ") for line in ps.stdout.splitlines())}
+
+
 class TestNothingOutlivesAKill(ScriptProcessCase):
     """No handler runs on SIGKILL, which is how CI timeouts end envy: its watcher does it."""
 
+    def envys(self) -> list[int]:
+        """What runs as this test's envy, the watcher included."""
+        return [pid for pid, command in command_lines().items()
+                if str(self.envy) in command and str(self.cache_root) in command]
+
     def assertNoEnvys(self):
-        """Nothing is left that runs as this test's envy, the watcher included."""
-        def running() -> list[str]:
-            ps = test_config.run(["ps", "-axo", "command"], capture_output=True)
-            return [c for c in ps.stdout.splitlines()
-                    if c.startswith(str(self.envy)) and str(self.cache_root) in c]
-        self.await_condition(lambda: not running(), "the watcher end with envy")
+        self.await_condition(lambda: not self.envys(), "the watcher end with envy")
 
     def test_whatever_kind_of_script(self):
         wait = self.lingering("wait")
@@ -317,6 +331,26 @@ class TestNothingOutlivesAKill(ScriptProcessCase):
         proc.wait(timeout=20)
         self.assertGone(pids)
 
+    @unittest.skipUnless(sys.platform == "linux", "no macOS process can change its name")
+    def test_when_all_of_its_name_are_killed(self):
+        """As `pkill -9 envy` does, but only to this test's."""
+        def name(pid: int) -> str:
+            return Path(f"/proc/{pid}/comm").read_text()
+
+        manifest = self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]")
+        proc = subprocess.Popen(self.argv(manifest), env=self.env(), cwd=self.work,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        self.await_condition(self.started.exists, "the script start")
+        pids = self.recorded()
+        namesakes = [pid for pid in self.envys() if name(pid) == name(proc.pid)]
+        self.assertIn(proc.pid, namesakes)
+        for pid in namesakes:
+            os.kill(pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        self.assertGone(pids)
+        self.assertNoEnvys()
+
     def test_spares_whatever_shares_envys_session(self):
         """A SETUP script is in the session and group of the shell that ran envy."""
         for name, session in (("group", ""), ("session", "set -m; ")):
@@ -345,7 +379,7 @@ class TestNothingOutlivesAKill(ScriptProcessCase):
                            env=self.env())
         daemon = self.recorded()[0]
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertNoEnvys()
+        self.assertEqual([], self.envys(), "envy did not wait for its watcher")
         self.assertTrue(alive(daemon))
 
     def test_the_watcher_ends_when_envy_becomes_a_tool(self):
@@ -361,7 +395,7 @@ class TestNothingOutlivesAKill(ScriptProcessCase):
         self.addCleanup(proc.kill)
         self.await_condition(lambda: seen.exists() and seen.read_text(), "the tool start")
         self.assertEqual(proc.pid, int(seen.read_text()), "not an exec")
-        self.assertNoEnvys()
+        self.assertEqual([], self.envys(), "the tool has a child it did not start")
         go.touch()
         self.assertEqual(0, proc.wait(timeout=20))
 
