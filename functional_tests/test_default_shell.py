@@ -643,6 +643,10 @@ open("built-by", "w").write("{flavor}" + "".join(sys.argv[1:-1]))
             (fn("x"), "one", "onex"),
             (fn("y"), "one", "oney"),
             (fn("y"), "two", "twoy"),
+            (f"DEFAULT_SHELL = setmetatable({{ ext = '.txt' }}, {{ __index = "
+             f"{self.file_shell('sh')} }})", "three", "three"),
+            (f"DEFAULT_SHELL = setmetatable({{ ext = '.txt' }}, {{ __index = "
+             f"{self.file_shell('sh')} }})", "four", "four"),
         ):
             with self.subTest(want=want):
                 before = self.built()
@@ -707,12 +711,15 @@ end""")
             ('envy.PROJECT_ROOT .. "/word"', 'sh, os.getenv("FLAVOR") or "-"',
              ("$FLAVOR", "word")),
             ("sh", "sh", ()),  # captured, so keyed by its content
+            ('late()', "sh", ("word",)),  # captured too, but only since it runs
             ('envy.package("local.dep@v1") .. "/note"', "sh", ()),  # keyed as a dependency
         ):
             with self.subTest(path=path):
-                m = self.project(self.READER.format(
-                    depends='DEPENDS = { "local.dep@v1" },', path=path,
-                    shell=self.file_shell(args)), rows=rows)
+                m = self.project(
+                    'local word\nlocal function late()\n'
+                    '  word = envy.PROJECT_ROOT .. "/word"\n  return word\nend\n'
+                    + self.READER.format(depends='DEPENDS = { "local.dep@v1" },', path=path,
+                                         shell=self.file_shell(args)), rows=rows)
                 (m.parent / "word").write_text("x\n")
                 run = self.install(m)
                 self.assertEqual(0, run.returncode, run.stderr)
