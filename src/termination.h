@@ -15,9 +15,9 @@ namespace envy {
 // listed temp paths (not on Windows), show the cursor, exit 128 + the signal.
 void termination_handler_install();
 
-// Before an exec, with no script running: put back the signal dispositions envy inherited (an
-// ignored SIGPIPE survives exec, so a tool behind `| head` would never die) and end the
-// scripts' watcher, a child the tool would not know. POSIX only.
+// Before an exec, with no script running: put back the signal dispositions envy inherited
+// (an ignored SIGPIPE survives exec, so a tool behind `| head` would never die) and end
+// the scripts' watcher, a child the tool would not know. POSIX only.
 void termination_before_exec();
 
 // Whether a shell left this process running and went on, which it marks by an ignored

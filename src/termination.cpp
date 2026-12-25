@@ -104,7 +104,9 @@ static_assert(std::atomic<live_script::slot *>::is_always_lock_free);
 
 using slot = live_script::slot;
 using slot_table = std::array<slot, kMaxLiveScripts>;
-constinit std::atomic<slot_table *> s_slots{ nullptr };  // the watcher's too; none at first
+constinit std::atomic<slot_table *> s_slots{
+  nullptr
+};  // the watcher's too; none at first
 constinit std::array<temp_slot, kMaxTemps> s_temps{};
 constinit std::atomic<bool> s_dying{ false };  // set once, by the thread that ends envy
 
@@ -452,9 +454,10 @@ void end_tree(script_tree &tree, process_table &table) {
   for (long const end{ now_ms() + kKilledMs }; tree.kill(table) && now_ms() < end;) {}
 }
 
-// SIGKILL runs no handler, and nothing ties what a script starts to envy's life. So a child,
-// all signals blocked, waits for envy to end, then kills what the slots name. `link` is a
-// socket whose other end only envy holds: it gets a byte once a script may start.
+// SIGKILL runs no handler, and nothing ties what a script starts to envy's life. So a
+// child, all signals blocked, waits for envy to end, then kills what the slots name.
+// `link` is a socket whose other end only envy holds: it gets a byte once a script may
+// start.
 [[noreturn]] void watch(int link) {
   s_watched = { ::getsid(0), ::getpgrp() };  // not a script's, though one may share them
   ::setsid();                                // a kill of envy's group or session misses it
@@ -463,7 +466,8 @@ void end_tree(script_tree &tree, process_table &table) {
 #endif
   ::chdir("/");
   if (::dup2(link, STDIN_FILENO) == -1) { ::_exit(1); }
-  platform::close_fds_from(STDOUT_FILENO);  // a reader of envy's output waits for each copy
+  platform::close_fds_from(
+      STDOUT_FILENO);  // a reader of envy's output waits for each copy
 
   char byte{ 0 };
   if (::write(STDIN_FILENO, &byte, 1) != 1) { ::_exit(1); }
@@ -637,7 +641,7 @@ pid_t live_script::fork(bool detached) {
 
   pid_t const child{ ::fork() };
   if (child == 0) {
-    restore_inherited();  // before any signal: envy's handler is not for here
+    restore_inherited();        // before any signal: envy's handler is not for here
     ::signal(SIGINT, SIG_DFL);  // or termination_in_background sees envy's own `&` below
     slot_.child.store(::getpid());  // for the watcher, should envy die before it does
     if (detached) { ::setsid(); }
