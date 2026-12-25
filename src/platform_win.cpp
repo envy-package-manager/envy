@@ -447,8 +447,8 @@ void flush_file(std::filesystem::path const &file, bool barrier) {
   }
 }
 
-void flush_tree(std::filesystem::path const &dir) {
-  flush_files(dir, std::numeric_limits<std::size_t>::max());
+void flush_tree(std::filesystem::path const &dir, child_names skip) {
+  flush_files(dir, skip, std::numeric_limits<std::size_t>::max());
 }
 
 bool file_exists(std::filesystem::path const &path) {

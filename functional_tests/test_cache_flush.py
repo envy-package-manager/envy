@@ -9,6 +9,7 @@ import stat
 import sys
 import tarfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from . import test_config
 from .env import EnvyTestCase
@@ -83,6 +84,38 @@ end
         [left] = run.events("cache_entry_finalized")
         self.assertEqual("kept_partial", left.raw["disposition"])
         self.assertLess(flushed.seq, left.seq)
+
+    @unittest.skipUnless(sys.platform == "win32", "only there can a file be held")
+    def test_scratch_that_is_held_open_is_not_flushed(self):
+        """What can't be deleted is warned of; that it can't be opened either is no news."""
+        import _winapi
+        go, where = self.work / "go", self.work / "where"
+        self.write_spec("held.lua", f"""IDENTITY = "local.held@v1"
+FETCH = function() end
+INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir)
+  envy.write(install_dir .. "a.txt", "a")
+  envy.write(tmp_dir .. "held.txt", "h")
+  envy.write("{self.lua_path(where)}", tmp_dir .. "held.txt")
+  envy.run([[{self.wait_for_file_cmd(go)}]])
+end
+""")
+
+        def hold():
+            self.await_condition(lambda: where.exists() and
+                                 where.read_text().endswith("held.txt"), "INSTALL")
+            held = _winapi.CreateFile(where.read_text(), _winapi.GENERIC_READ, 0, 0,
+                                      _winapi.OPEN_EXISTING, 0, 0)
+            self.addCleanup(_winapi.CloseHandle, held)
+            go.touch()
+
+        with ThreadPoolExecutor(1) as pool:
+            holding = pool.submit(hold)
+            run = self.install(self.write_manifest(
+                'PACKAGES = { { spec = "local.held@v1", source = "held.lua" } }'))
+            holding.result()
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("could not remove", run.stderr)
+        self.assertTrue(self.pkg_complete("local.held@v1"))
 
     @unittest.skipIf(sys.platform == "win32", "POSIX modes")
     def test_what_cannot_be_flushed_file_by_file_still_installs(self):

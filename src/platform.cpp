@@ -5,6 +5,7 @@
 
 #include "parallel.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -164,16 +165,28 @@ symlink_refusal symlinks_refused(std::filesystem::path const &dir) {
   return probed.emplace_back(std::move(key), symlink_probe(dir)).second;
 }
 
-bool flush_files(std::filesystem::path const &dir, std::size_t most) {
+bool flush_files(std::filesystem::path const &dir, child_names skip, std::size_t most) {
   namespace fs = std::filesystem;
   constexpr unsigned kFlushers{ 4 };  // macOS gets slower past it, even on 9000 files
+#ifdef _WIN32
+  constexpr bool kDirs{ false };  // NTFS logs names in order, so a marker's comes last
+#else
+  constexpr bool kDirs{ true };  // the names of files, and links whole
+#endif
+  auto const root{ dir_scan_root(fs::absolute(dir)) };
   std::vector<fs::path> files;
+  if constexpr (kDirs) { files.push_back(root); }
   std::error_code ec;
-  fs::recursive_directory_iterator it{ dir_scan_root(fs::absolute(dir)), ec };
+  fs::recursive_directory_iterator it{ root, ec };
   while (!ec && it != fs::recursive_directory_iterator{}) {
-    bool const regular{ fs::is_regular_file(it->symlink_status(ec)) };
+    auto const type{ it->symlink_status(ec).type() };
     if (ec) { break; }
-    if (regular) {
+    if (it.depth() == 0 && std::ranges::any_of(skip, [&](std::string_view name) {
+          return it->path().filename() == name;
+        })) {
+      it.disable_recursion_pending();
+    } else if (type == fs::file_type::regular ||
+               (kDirs && type == fs::file_type::directory)) {
       if (files.size() == most) { return false; }
       files.push_back(it->path());
     }

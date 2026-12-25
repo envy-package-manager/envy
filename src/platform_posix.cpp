@@ -353,23 +353,38 @@ namespace {
   throw_system_error(err, std::system_category(), { "Failed to flush: ", what });
 }
 
-// Closes `fd`. Throws if errno `err` says bytes were lost; others say that this
-// filesystem has no such flush.
+// `flush`'s errno, or 0, once no signal cuts it short.
+int flushed(function_ref<int()> flush) {
+  for (;;) {
+    int const rc{ flush() };
+    int const err{ rc > 0 ? rc : rc ? errno : 0 };  // fsync_volume_np may return its errno
+    if (err != EINTR) { return err; }
+  }
+}
+
+// Whether errno `err` says this filesystem has no such flush, rather than that it failed.
+bool unsupported(int err) {
+  auto const errs = { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS, ENOTTY };
+  return std::ranges::find(errs, err) != errs.end();
+}
+
 void end_flush(int fd, int err, std::filesystem::path const &what) {
   ::close(fd);
-  if (err == EIO || err == ENOSPC || err == EDQUOT) { throw_flush_error(err, what); }
+  if (err && !unsupported(err)) { throw_flush_error(err, what); }
 }
 
 // Everything written to `dir`'s volume, by whomever.
 void flush_volume(std::filesystem::path const &dir) {
   int const fd{ ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) };
   if (fd == -1) { throw_flush_error(errno, dir); }
+  int const err{ flushed([&] {
 #ifdef __APPLE__
-  int const rc{ ::fsync_volume_np(fd, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT) };
+    return ::fsync_volume_np(fd, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT);
 #else
-  int const rc{ ::syncfs(fd) };
+    return ::syncfs(fd);
 #endif
-  end_flush(fd, rc > 0 ? rc : rc ? errno : 0, dir);  // macOS may return the errno
+  }) };
+  end_flush(fd, err, dir);
 }
 
 }  // namespace
@@ -379,24 +394,28 @@ void flush_file(std::filesystem::path const &file, [[maybe_unused]] bool barrier
   int const readable{ ::open(file.c_str(), O_RDONLY | kFlags) };
   int const fd{ readable != -1 ? readable : ::open(file.c_str(), O_WRONLY | kFlags) };
   if (fd == -1) { throw_flush_error(errno, file); }
+  int const err{ [&] {
 #ifdef __APPLE__  // whose fsync leaves the drive to order what it was given
-  // A volume that knows no barrier (exFAT, a network's) may still know a full flush.
-  bool const ordered{ barrier && (::fcntl(fd, F_BARRIERFSYNC) == 0 ||
-                                  ::fcntl(fd, F_FULLFSYNC) == 0) };
-#else
-  constexpr bool ordered{ false };
+    for (int const how : { F_BARRIERFSYNC, F_FULLFSYNC }) {  // local volumes know both
+      if (!barrier) { break; }
+      if (int const e{ flushed([&] { return ::fcntl(fd, how); }) }; !unsupported(e)) {
+        return e;
+      }
+    }
 #endif
-  end_flush(fd, ordered || ::fsync(fd) == 0 ? 0 : errno, file);
+    return flushed([&] { return ::fsync(fd); });  // a network's: its server's word
+  }() };
+  end_flush(fd, err, file);
 }
 
-void flush_tree(std::filesystem::path const &dir) {
+void flush_tree(std::filesystem::path const &dir, child_names skip) {
 #ifdef __APPLE__
   constexpr auto kMost{ std::numeric_limits<std::size_t>::max() };
 #else
   constexpr std::size_t kMost{ 64 };  // each fsync may be a journal commit of its own
 #endif
   try {
-    if (flush_files(dir, kMost)) { return; }
+    if (flush_files(dir, skip, kMost)) { return; }
   } catch (std::system_error const &e) {  // a mode, 0111 say, can keep even the owner out
     if (e.code() != std::errc::permission_denied) { throw; }
   }
