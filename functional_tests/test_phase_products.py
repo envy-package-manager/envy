@@ -929,11 +929,11 @@ class TestPhaseProducts(EnvyTestCase):
             + f'PRODUCTS = {{ {tool} = "{tool}" }}\n' + "".join(lines),
         )
 
-    def install_with_scripts(self, manifest: Path, *, background: bool = False):
+    def install_with_scripts(self, manifest: Path, *queries, background: bool = False):
         """Installs where bin-dir scripts find this cache, and so this envy."""
         env = {**test_config.get_test_env(), "ENVY_CACHE_ROOT": str(self.cache_root)}
         if not background:
-            return self.install(manifest, env=env, timeout=TIMEOUT)
+            return self.install(manifest, *queries, env=env, timeout=TIMEOUT)
         return test_config.run(  # as a CI step does: `&` with no job control ignores SIGINT
             ["/bin/sh", "-c", '"$@" & wait $!', "sh", str(self.envy), "--cache-root",
              str(self.cache_root), "install", "--manifest", str(manifest)],
@@ -945,6 +945,71 @@ class TestPhaseProducts(EnvyTestCase):
         depends = ", ".join(f'"local.{name}@v1"' for name in names)
         return (f"DEFAULT_SHELL = {{ DEPENDS = {{ {depends} }},\n"
                 "  SHELL = function() return ENVY_SHELL.BASH end }\n")
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_shell_answers_for_the_whole_build(self):
+        """A dependency's ENV sets what DEFAULT_SHELL read: bin/zz still finds the entry."""
+        dep = self.printer("dep", "yy")
+        tool = self.printer("tool", "zz", 'ENV = { FLAVOR = "theirs" }\n')
+        own = self.write_spec(
+            "own.lua",
+            'IDENTITY = "local.own@v1"\nFETCH = function() end\n'
+            'DEPENDENCIES = { { spec = "local.tool@v1", source = "tool.lua" } }\n'
+            'INSTALL = "zz > out && echo $SHELL_FLAVOR >> out"\n')
+        for name, shell in self.FLAVORED.items():
+            with self.subTest(form=name):
+                test_config.rmtree(self.cache_root / "packages")
+                r = self.install_with_scripts(self.manifest(
+                    ("local.dep@v1", dep), ("local.tool@v1", tool), ("local.own@v1", own),
+                    header=shell))
+                self.assertEqual(0, r.returncode, r.stderr)
+                out = next(self.cache_root.glob("packages/local.own@v1/*/pkg/out"))
+                self.assertEqual("pinned\nours\n", out.read_text())
+
+    # Each form of a DEFAULT_SHELL that tells its scripts the $FLAVOR it read.
+    SHELL = ('{ inline = { "/usr/bin/env", "SHELL_FLAVOR=" .. %s, "/bin/sh", "-c" } }')
+    READ = '(os.getenv("FLAVOR") or "ours")'
+    FLAVORED = {
+        "function": f"DEFAULT_SHELL = function() return {SHELL % READ} end\n",
+        "value": f"DEFAULT_SHELL = {SHELL % READ}\n",
+        "function with DEPENDS": (
+            f"local FL = {READ}\n"
+            'DEFAULT_SHELL = { DEPENDS = { "local.dep@v1" }, SHELL = function()\n'
+            f"  return {SHELL % 'FL'}\nend }}\n"),
+    }
+
+    @unittest.skipIf(WINDOWS, "POSIX shell text")
+    def test_a_shell_answers_for_what_a_pair_installs(self):
+        """bin/zz has one build, in the shell its hash names, though the pair that runs it
+        sees an ENV that sets what the shell read; whichever of the two installs first."""
+        nothing = "SETUP = { main = { CHECK = 'true', INSTALL = 'true' } }\n"
+        env = self.write_spec("env.lua", 'IDENTITY = "local.env@v1"\nUSER_MANAGED = true\n'
+                                         'ENV = { FLAVOR = "theirs" }\n' + nothing)
+        out = self.work / "out"
+        pair = self.write_spec(
+            "pair.lua",
+            'IDENTITY = "local.pair@v1"\nUSER_MANAGED = true\n'
+            'DEPENDENCIES = { { spec = "local.env@v1", source = "env.lua" } }\n'
+            f"SETUP = {{ main = {{ CHECK = \"test -e '{out}'\",\n"
+            f"  INSTALL = \"envy-bin/zz > '{out}'\" }} }}\n")
+        zz = self.printer("zz", "zz", install=(
+            "INSTALL = [==[echo $SHELL_FLAVOR > flavor; printf '#!/bin/sh\\necho pinned\\n'"
+            " > zz; chmod +x zz]==]\n"))
+        dep = self.printer("dep", "yy")
+        for name, shell in self.FLAVORED.items():
+            m = self.manifest(("local.dep@v1", dep), ("local.env@v1", env, ["main"]),
+                              ("local.pair@v1", pair, ["main"]), ("local.zz@v1", zz),
+                              header=shell)
+            for order in (["local.pair", "local.zz"], ["local.zz", "local.pair"]):
+                with self.subTest(form=name, order=order):
+                    test_config.rmtree(self.cache_root / "packages")
+                    out.unlink(missing_ok=True)
+                    for query in order:
+                        r = self.install_with_scripts(m, query)
+                        self.assertEqual(0, r.returncode, r.stderr)
+                    self.assertEqual("pinned\n", out.read_text())
+                    self.assertEqual(["ours\n"], [f.read_text() for f in self.cache_root.glob(
+                        "packages/local.zz@v1/*/pkg/flavor")])
 
     @unittest.skipIf(WINDOWS, "POSIX shell text")
     def test_a_check_that_needs_its_own_package_is_false(self):

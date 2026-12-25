@@ -15,6 +15,8 @@
 namespace envy {
 
 class engine;
+struct default_shell_decl;
+struct manifest;
 struct pkg;
 struct phase_context;
 
@@ -56,6 +58,9 @@ std::string pkg_work_pair(std::string_view pair);           // a pair, holding i
 
 // Whether `p`'s `work` started this process, which it may be waiting for, or not.
 bool pkg_runs_above(pkg const *p, std::string_view work);
+
+// engine::shell_for_children of the envy whose script started this one, for its manifest.
+std::optional<default_shell_decl> pkg_shell_from_above(manifest const &m);
 
 // Whether what supplies DEFAULT_SHELL did.
 bool pkg_shell_above(engine const &eng);

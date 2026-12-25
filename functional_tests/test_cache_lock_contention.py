@@ -474,18 +474,27 @@ class TestCacheLockContention(EnvyTestCase):
 
     BUILT = 'EXPORTABLE = true\nFETCH = function() end\nINSTALL = "echo built > f"'
 
-    def shell_held(self, index: Path, asked: Path, go: Path) -> Path:
-        """local.tool@v1 behind `index`, its shell a function that, under HOLD, says it was
-        asked and then waits for `go`."""
+    def late_shell(self, index: Path, before: str) -> Path:
+        """local.tool@v1 behind `index`, its shell a function that runs `before` first. It
+        has DEPENDS, so no hash waits for it: only what runs a script does."""
+        sh = self.write_spec("sh.lua", 'IDENTITY = "local.sh@v1"\nUSER_MANAGED = true\n'
+                                       "SETUP = { main = { CHECK = function() return true end,"
+                                       " INSTALL = function() end } }\n")
         return self.write_manifest(
             f'PACKAGE_DEPOTS = {{ "{index.as_posix()}" }}\n'
-            "DEFAULT_SHELL = function()\n"
+            f'DEFAULT_SHELL = {{ DEPENDS = {{ "local.sh@v1" }}, SHELL = function()\n{before}\n'
+            "  return ENVY_SHELL.SH\nend }\n"
+            f'PACKAGES = {{ {{ spec = "local.sh@v1", source = "{self.lua_path(sh)}" }},\n'
+            '  { spec = "local.tool@v1", source = "tool.lua" } }\n')
+
+    def shell_held(self, index: Path, asked: Path, go: Path) -> Path:
+        """late_shell whose function, under HOLD, says it was asked and waits for `go`."""
+        return self.late_shell(
+            index,
             '  if os.getenv("HOLD") then\n'
             f'    io.open("{asked}", "w"):close()\n'
             f'    while not io.open("{go}") do end\n'
-            "  end\n"
-            "  return ENVY_SHELL.SH\nend\n"
-            'PACKAGES = { { spec = "local.tool@v1", source = "tool.lua" } }\n')
+            "  end")
 
     def held_run(self, how: str):
         """An envy whose archive was no good, now waiting for its shell: (proc, go, m, trace)."""
@@ -528,7 +537,7 @@ class TestCacheLockContention(EnvyTestCase):
         (other.parent / "tool.lua").write_text((self.work / "tool.lua").read_text("utf-8"))
         run = self.run_envy("install", "--manifest", other, "--ignore-depot", timeout=15)
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual({"local.tool@v1": "installed"}, run.outcomes())
+        self.assertEqual("installed", run.outcomes()["local.tool@v1"])
         entry, = self.pkg_entries("local.tool@v1")
         built = (entry / "pkg" / "f").stat()
         go.touch()
@@ -562,11 +571,7 @@ class TestCacheLockContention(EnvyTestCase):
         index = self.make_temp_dir("index") / "depot.txt"
         index.touch()
         self.write_spec("tool.lua", f'IDENTITY = "local.tool@v1"\n{built}\n')
-        m = self.write_manifest(
-            f'PACKAGE_DEPOTS = {{ "{index.as_posix()}" }}\n'
-            'DEFAULT_SHELL = function() if os.getenv("BAD") then error("no shell today") end\n'
-            "  return ENVY_SHELL.SH end\n"
-            'PACKAGES = { { spec = "local.tool@v1", source = "tool.lua" } }\n')
+        m = self.late_shell(index, '  if os.getenv("BAD") then error("no shell today") end')
         out = self.make_temp_dir("depot")
         exported = self.run_envy("export", "-o", out, "--manifest", m)
         self.assertEqual(0, exported.returncode, exported.stderr)

@@ -22,7 +22,9 @@
 #include "sol/sol.hpp"
 
 #include <chrono>
+#include <initializer_list>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -53,6 +55,23 @@ bool runs_above(engine const *eng,
   return m && !above.empty() && is(above, runs_above_key(*m, eng->cache_root()), mark);
 }
 
+// Children learn that `marks` run above them, and wait for them.
+void mark_running(shell_env_t &env,
+                  engine const &eng,
+                  std::initializer_list<std::string> marks) {
+  std::string const key{ runs_above_key(*eng.get_manifest(), eng.cache_root()) };
+  std::string const above{ [&] {
+    auto const *const v{ env_get(env, kEnvRunsAbove) };
+    return !v ? std::string{} : termination_in_background() ? run_chain_with_left(*v) : *v;
+  }() };
+  env_put(
+      env,
+      kEnvRunsAbove,
+      std::accumulate(marks.begin(), marks.end(), above, [&](auto const &raw, auto &m) {
+        return m.empty() ? raw : run_chain_with_running(raw, key, m);
+      }));
+}
+
 }  // namespace
 
 std::string pkg_work_pair(std::string_view pair) {
@@ -61,6 +80,13 @@ std::string pkg_work_pair(std::string_view pair) {
 
 bool pkg_runs_above(pkg const *p, std::string_view work) {
   return runs_above(p->eng, p->key.canonical() + std::string{ work });
+}
+
+std::optional<default_shell_decl> pkg_shell_from_above(manifest const &m) {
+  auto const live{ shell_getenv() };
+  auto const *const v{ env_get(live, kEnvRunShell) };
+  return v ? run_chain_shell(*v, run_chain_key(m.manifest_path), m.inputs_digest)
+           : std::nullopt;
 }
 
 bool pkg_shell_above(engine const &eng) { return runs_above(&eng, kWorkShell); }
@@ -207,19 +233,23 @@ shell_env_t pkg_env_for_phase(pkg *p,
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
     }
   }
-  if (m) {
-    std::string const key{ runs_above_key(*m, p->cache_ptr->root()) };
-    if (auto const *const above{ env_get(env, kEnvRunsAbove) };
-        above && termination_in_background()) {
-      env_put(env, kEnvRunsAbove, run_chain_with_left(*above));
+  if (m && phase >= pkg_phase::pkg_fetch) {
+    if (auto const shell{ p->eng->shell_for_children(p) }; shell && shell->value) {
+      std::string const *const above{ env_get(env, kEnvRunShell) };
+      env_put(env,
+              kEnvRunShell,
+              run_chain_with_shell(above ? *above : std::string{},
+                                   run_chain_key(m->manifest_path),
+                                   m->inputs_digest,
+                                   *shell));
     }
-    auto const add{ [&](std::string const &mark) {
-      auto const *const above{ env_get(env, kEnvRunsAbove) };
-      env_put(env, kEnvRunsAbove, run_chain_with_running(above ? *above : "", key, mark));
-    } };
+  }
+  if (m) {
     bool const again{ work == kWorkCheck && pkg_runs_above(p, kWorkCheck) };
-    add(p->key.canonical() + std::string{ again ? kWorkCheckAgain : work });
-    if (p->in_closure(pkg_closure::default_shell)) { add(kWorkShell); }
+    mark_running(env,
+                 *p->eng,
+                 { p->key.canonical() + std::string{ again ? kWorkCheckAgain : work },
+                   p->in_closure(pkg_closure::default_shell) ? kWorkShell : "" });
   }
 
   std::vector<std::pair<int, pkg *>> order;
@@ -247,9 +277,14 @@ shell_env_t pkg_env_for_phase(pkg *p,
 }
 
 shell_env_t pkg_env_for_context(phase_context const *ctx) {
-  auto const root{ pkg_env_root(ctx) };
-  return root ? pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, ctx->work)
-              : env_for_children();
+  if (auto const root{ pkg_env_root(ctx) }) {
+    return pkg_env_for_phase(ctx->p, ctx->p->current_phase.load(), *root, ctx->work);
+  }
+  auto env{ env_for_children() };
+  if (ctx && ctx->p && ctx->p->in_closure(pkg_closure::default_shell)) {
+    mark_running(env, *ctx->eng, { kWorkShell });  // DEFAULT_SHELL's function itself
+  }
+  return env;
 }
 
 }  // namespace envy

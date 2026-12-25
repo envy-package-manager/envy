@@ -282,7 +282,7 @@ add_executable(envy_luac cmake/tools/envy_luac.cpp)
 target_compile_features(envy_luac PRIVATE cxx_std_20)
 target_link_libraries(envy_luac PRIVATE lua::lua)
 set(_envy_lua_resources)
-foreach(_chunk IN ITEMS prelude extend)
+foreach(_chunk IN ITEMS prelude extend reads)
     set(_source "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/lua/${_chunk}.lua")
     set(_bytecode "${CMAKE_CURRENT_BINARY_DIR}/envy_lua_${_chunk}.luac")
     add_custom_command(

@@ -1,6 +1,7 @@
 #include "manifest.h"
 
 #include "bundle.h"
+#include "embedded_lua.h"
 #include "engine.h"
 #include "env_ops.h"
 #include "envy_release.h"
@@ -1094,6 +1095,33 @@ vendor_plan manifest::resolve_vendor_plan() const {
   return vendor_resolve(requests, vendor_root, root, reserved);
 }
 
+namespace {
+
+default_shell_decl shell_value_decl(sol::object const &obj,
+                                    char const *context,
+                                    std::filesystem::path const &project_root) {
+  default_shell_cfg_t shell{ default_shell_from_lua(obj, context) };
+  sol::state_view lua{ obj.lua_state() };
+  sol::object const parsed{ envy::visit(  // `obj` may have answered through __index
+      match{ [&](shell_choice c) {
+              return c == kShellPlatformDefault
+                         ? sol::object{ sol::lua_nil }
+                         : sol::make_object(lua, static_cast<int>(c));
+            },
+             [&](custom_shell_file const &f) -> sol::object {
+               return lua.create_table_with("file", sol::as_table(f.argv), "ext", f.ext);
+             },
+             [&](custom_shell_inline const &i) -> sol::object {
+               return lua.create_table_with("inline", sol::as_table(i.argv));
+             } },
+      shell_resolve_default(&shell)) };
+  return { .value = std::move(shell),
+           .key = parsed.valid() ? sol_util_fingerprint(parsed, project_root)
+                                 : std::string{} };
+}
+
+}  // namespace
+
 default_shell_decl manifest::get_default_shell() const {
   std::lock_guard const lock(lua_mutex_);
 
@@ -1103,17 +1131,12 @@ default_shell_decl manifest::get_default_shell() const {
   if (!default_shell_obj.valid()) { return {}; }
 
   auto const function{ [&](sol::object const &fn, std::vector<std::string> depends) {
-    return default_shell_decl{ .depends = std::move(depends),
-                               .is_function = true,
-                               .key = sol_util_fingerprint(fn, project_root) };
+    default_shell_decl d{ .depends = std::move(depends), .is_function = true };
+    d.key = sol_util_fingerprint(fn, project_root, &d.keyed_files);
+    return d;
   } };
   auto const value{ [&](sol::object const &obj, char const *context) {
-    auto shell{ default_shell_from_lua(obj, context) };
-    auto const *const choice{ std::get_if<shell_choice>(&shell) };
-    bool const builtin{ choice && *choice == kShellPlatformDefault };
-    return default_shell_decl{ .value = std::move(shell),
-                               .key = builtin ? std::string{}
-                                              : sol_util_fingerprint(obj, project_root) };
+    return shell_value_decl(obj, context, project_root);
   } };
 
   if (default_shell_obj.is<sol::protected_function>()) {
@@ -1145,7 +1168,7 @@ default_shell_decl manifest::get_default_shell() const {
   return value(default_shell_obj, "DEFAULT_SHELL");
 }
 
-default_shell_value manifest::run_default_shell_fn(void *phase_ctx) const {
+default_shell_decl manifest::run_default_shell_fn(void *phase_ctx) const {
   std::lock_guard const lock(lua_mutex_);
 
   if (!lua_) { throw_runtime_error({ "DEFAULT_SHELL: manifest Lua state unavailable" }); }
@@ -1172,13 +1195,29 @@ default_shell_value manifest::run_default_shell_fn(void *phase_ctx) const {
 
   lua_view.registry()[ENVY_PHASE_CTX_RIDX] = phase_ctx;
 
-  sol::protected_function_result result{ shell_func() };
+  std::set<std::string> env;
+  std::set<std::filesystem::path> files;
+  sol::protected_function_result const result{ [&] {
+    sol::protected_function const watch{ sol_util_run_bytecode(lua_view,
+                                                               embedded::kLuaReads) };
+    sol::protected_function const unwatch{ watch(
+        [&](std::string name) { env.insert(std::move(name)); },
+        [&](std::string const &path) { files.insert(util_path_from_utf8(path)); }) };
+    sol::protected_function_result r{ shell_func() };
+    unwatch();
+    return r;
+  }() };
   if (!result.valid()) {
     sol::error err = result;
     throw_runtime_error({ "DEFAULT_SHELL function failed: ", err.what() });
   }
 
-  return default_shell_from_lua(result.get<sol::object>(), "DEFAULT_SHELL function");
+  auto decl{
+    shell_value_decl(result.get<sol::object>(), "DEFAULT_SHELL function", project_root)
+  };
+  decl.read_env = std::move(env);
+  decl.read_files = std::move(files);
+  return decl;
 }
 
 std::optional<std::string> manifest::run_bundle_fetch(

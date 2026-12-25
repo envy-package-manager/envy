@@ -10,14 +10,17 @@
 #include <unistd.h>
 
 #ifdef __APPLE__
+#include <libproc.h>
 #include <mach-o/dyld.h>
 #include <sys/attr.h>
 #include <sys/clonefile.h>
+#include <sys/proc_info.h>
 #endif
 
 #ifdef __linux__
 #include <linux/fs.h>
 #include <sys/ioctl.h>
+#include <sys/syscall.h>
 #endif
 
 #include <algorithm>
@@ -69,6 +72,26 @@ void raise_open_file_limit() {
 
 void restore_open_file_limit() noexcept {
   if (s_files_raised) { ::setrlimit(RLIMIT_NOFILE, &s_inherited_files); }
+}
+
+// By what is open where the system says: with a raised limit the last loop takes
+// milliseconds.
+void close_fds_from(int first) noexcept {
+#if defined(__APPLE__)
+  proc_fdinfo fds[1024];
+  for (;;) {
+    int const bytes{ ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, fds, sizeof(fds)) };
+    if (bytes <= 0) { break; }
+    bool closed{ false };
+    for (int i{ 0 }; i < bytes / static_cast<int>(sizeof(*fds)); ++i) {
+      closed = (fds[i].proc_fd >= first && ::close(fds[i].proc_fd) == 0) || closed;
+    }
+    if (!closed) { return; }
+  }
+#elif defined(__linux__) && defined(SYS_close_range)
+  if (::syscall(SYS_close_range, first, ~0U, 0) == 0) { return; }
+#endif
+  for (int fd{ first }, n{ ::getdtablesize() }; fd < n; ++fd) { ::close(fd); }
 }
 
 struct file_lock::impl {

@@ -221,7 +221,7 @@ struct manifest : unmovable {
   // Execute the DEFAULT_SHELL function under the manifest Lua lock with `phase_ctx`
   // installed, so envy.product/envy.package resolve against the caller's consumer.
   // Throws on Lua error or an unusable return value.
-  default_shell_value run_default_shell_fn(void *phase_ctx) const;
+  default_shell_decl run_default_shell_fn(void *phase_ctx) const;
 
   // Execute bundle custom fetch function from BUNDLES table
   // Sets up phase context, executes fetch function, cleans up

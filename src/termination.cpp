@@ -1,10 +1,9 @@
 #include "termination.h"
 
+#include "platform.h"
 #include "tui.h"
 
 #ifdef _WIN32
-
-#include "platform.h"
 
 namespace {
 
@@ -23,7 +22,7 @@ namespace envy {
 
 void termination_handler_install() { ::SetConsoleCtrlHandler(console_ctrl_handler, TRUE); }
 
-void termination_restore_inherited() {}  // console handlers are never inherited
+void termination_before_exec() {}  // console handlers are never inherited
 
 bool termination_in_background() { return false; }
 
@@ -54,10 +53,13 @@ void termination_unlist_temp(temp_slot *) {}
 #include <ctime>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 
 #include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -97,9 +99,13 @@ constexpr int kKilledMs{ 1000 };  // for a SIGKILL to land: its target may be mi
 static_assert(std::atomic<pid_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
 static_assert(std::atomic<temp_state>::is_always_lock_free);
+static_assert(std::atomic<live_script::slot *>::is_always_lock_free);
 
 using slot = live_script::slot;
-constinit std::array<slot, kMaxLiveScripts> s_slots{};
+using slot_table = std::array<slot, kMaxLiveScripts>;
+constinit std::atomic<slot_table *> s_slots{
+  nullptr
+};  // the watcher's too; none at first
 constinit std::array<temp_slot, kMaxTemps> s_temps{};
 constinit std::atomic<bool> s_dying{ false };  // set once, by the thread that ends envy
 
@@ -137,6 +143,11 @@ T settled(std::atomic<T> const &value, T pending) {
 struct process {
   pid_t pid, parent, group, session;
 };
+
+std::span<slot> slots() {
+  slot_table *const table{ s_slots.load() };
+  return table ? std::span<slot>{ *table } : std::span<slot>{};
+}
 
 // Every process on the machine at one look, zombies aside: in a container without an init
 // an orphan stays one for good.
@@ -234,6 +245,11 @@ struct pid_set {
   }
 };
 
+struct kin {
+  pid_t session, group;
+};
+constinit kin s_watched{};  // envy's, in the watcher, which is in neither
+
 // Scripts envy means to end, with all they started. A process is found by descent; once a
 // parent's death has cut that, by the session or group it leads or was put in.
 struct script_tree {
@@ -246,7 +262,9 @@ struct script_tree {
   }
 
   bool find(process_table const &table) {  // true if anything is new
-    pid_t const envy{ ::getpid() }, session{ ::getsid(0) }, group{ ::getpgrp() };
+    pid_t const envy{ ::getpid() };
+    auto const [session,
+                group]{ s_watched.session ? s_watched : kin{ ::getsid(0), ::getpgrp() } };
     bool grew{ false };
     for (bool again{ true }; again; grew = grew || again) {
       again = false;
@@ -319,7 +337,7 @@ bool terminal_told_them(int sig) {
 }
 
 void end_scripts(int sig) {
-  for (auto const &s : s_slots) {
+  for (auto const &s : slots()) {
     if (!s.used.load()) { continue; }
     if (pid_t const child{ settled(s.child, kForking) }; child > 0) {
       (s.detached.load() ? s_phases : s_hosts).add(s, child);
@@ -362,9 +380,21 @@ void remove_temps() {
   }
 }
 
+constinit std::atomic<pid_t> s_watcher{ 0 };  // as a slot's child
+
+// With no script left to watch. Reaped: where no init is, an orphan stays a zombie.
+void stop_watcher() {
+  pid_t const pid{ settled(s_watcher, kForking) };
+  if (pid <= 0) { return; }
+  ::kill(pid, SIGKILL);
+  while (::waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
+  s_watcher.store(0);
+}
+
 void on_ending_signal(int sig) {
   if (s_dying.exchange(true)) { park(); }  // another thread got here first
   end_scripts(sig);
+  stop_watcher();
   tui::pause_from_signal();
   remove_temps();
   ::_exit(128 + sig);
@@ -378,7 +408,7 @@ void on_terminal_stop(int sig) {
   if (s_stopping.exchange(true)) { return; }  // another thread is about to stop envy
 
   s_stopped.running.size = s_stopped.groups.size = 0;
-  for (auto const &s : s_slots) {  // the terminal stopped only envy's own group
+  for (auto const &s : slots()) {  // the terminal stopped only envy's own group
     if (!s.used.load() || !s.detached.load()) { continue; }
     if (pid_t const child{ s.child.load() }; child > 0) { s_stopped.add(s, child); }
   }
@@ -435,12 +465,83 @@ void end_tree(script_tree &tree, process_table &table) {
   for (long const end{ now_ms() + kKilledMs }; tree.kill(table) && now_ms() < end;) {}
 }
 
+// SIGKILL runs no handler, and nothing ties what a script starts to envy's life. So a
+// child, all signals blocked, waits for envy to end, then kills what the slots name.
+// `link` is a socket whose other end only envy holds: it gets a byte once a script may
+// start.
+[[noreturn]] void watch(int link) {
+  s_watched = { ::getsid(0), ::getpgrp() };  // not a script's, though one may share them
+  ::setsid();                                // a kill of envy's group or session misses it
+#if defined(__linux__)
+  ::prctl(PR_SET_NAME, "script-watcher");  // so that `pkill envy` does too
+#endif
+  if (::chdir("/") == -1 || ::dup2(link, STDIN_FILENO) == -1) { ::_exit(1); }
+  platform::close_fds_from(
+      STDOUT_FILENO);  // a reader of envy's output waits for each copy
+
+  char byte{ 0 };
+  if (::write(STDIN_FILENO, &byte, 1) != 1) { ::_exit(1); }
+  while (::read(STDIN_FILENO, &byte, 1) == -1 && errno == EINTR) {}
+
+  for (auto const &s :
+       slots()) {  // a child names itself before it closes its copy of link
+    if (pid_t const child{ s.child.load() }; s.used.load() && child > 0) {
+      s_phases.add(s, child);
+    }
+  }
+  end_tree(s_phases, s_table);
+  ::_exit(0);
+}
+
+// Returns once it watches. Throws if it can't: a script must not start without it.
+void start_watcher() {
+  auto const fail{ [](int error) {
+    throw_system_error(error, std::generic_category(), { "can't watch over scripts" });
+  } };
+  void *const shared{ ::mmap(nullptr,
+                             sizeof(slot_table),
+                             PROT_READ | PROT_WRITE,
+                             MAP_SHARED | MAP_ANON,
+                             -1,
+                             0) };
+  int link[2];
+  if (shared == MAP_FAILED || ::socketpair(AF_UNIX, SOCK_STREAM, 0, link) == -1) {
+    fail(errno);
+  }
+  s_slots.store(new (shared) slot_table{});
+  ::fcntl(link[0], F_SETFD, FD_CLOEXEC);
+
+  signals_blocked const quiet;
+  s_watcher.store(kForking);
+  pid_t const pid{ ::fork() };
+  if (pid == 0) { watch(link[1]); }
+  int const error{ pid == -1 ? errno : ECHILD };
+  s_watcher.store(std::max(pid, 0));
+  ::close(link[1]);  // the other end closes with envy, or as it execs
+  char byte;
+  ssize_t got;
+  while ((got = ::read(link[0], &byte, 1)) == -1 && errno == EINTR) {}
+  if (got != 1) {  // it is no more
+    ::close(link[0]);
+    stop_watcher();
+    fail(error);
+  }
+}
+
 slot &claim_slot() {
+  static struct watching {
+    watching() { start_watcher(); }
+    ~watching() { stop_watcher(); }
+  } const until_exit;
   for (;; sleep_ms(kStepMs)) {
-    for (auto &s : s_slots) {
+    for (auto &s : slots()) {
       if (!s.used.load() && !s.used.exchange(true)) { return s; }
     }
   }
+}
+
+void restore_inherited() {
+  for (auto const &h : s_handled) { ::sigaction(h.sig, &h.inherited, nullptr); }
 }
 
 }  // namespace
@@ -458,8 +559,9 @@ void termination_handler_install() {
   }
 }
 
-void termination_restore_inherited() {
-  for (auto const &h : s_handled) { ::sigaction(h.sig, &h.inherited, nullptr); }
+void termination_before_exec() {
+  stop_watcher();
+  restore_inherited();
 }
 
 bool termination_in_background() {
@@ -536,16 +638,11 @@ pid_t live_script::fork(bool detached) {
     park();
   }
 
-  [[maybe_unused]] pid_t const envy{ ::getpid() };
   pid_t const child{ ::fork() };
   if (child == 0) {
-    termination_restore_inherited();  // before any signal: envy's handler is not for here
+    restore_inherited();        // before any signal: envy's handler is not for here
     ::signal(SIGINT, SIG_DFL);  // or termination_in_background sees envy's own `&` below
-#if defined(__linux__)
-    // Reaches a script when envy is SIGKILLed; nothing does on macOS.
-    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (::getppid() != envy) { ::_exit(127); }  // it died before the line above
-#endif
+    slot_.child.store(::getpid());  // for the watcher, should envy die before it does
     if (detached) { ::setsid(); }
     return 0;
   }

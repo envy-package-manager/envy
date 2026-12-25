@@ -14,6 +14,7 @@ paths below are exercised on every platform.
 
 import hashlib
 import io
+import os
 import sys
 import tarfile
 import unittest
@@ -642,6 +643,10 @@ open("built-by", "w").write("{flavor}" + "".join(sys.argv[1:-1]))
             (fn("x"), "one", "onex"),
             (fn("y"), "one", "oney"),
             (fn("y"), "two", "twoy"),
+            (f"DEFAULT_SHELL = setmetatable({{ ext = '.txt' }}, {{ __index = "
+             f"{self.file_shell('sh')} }})", "three", "three"),
+            (f"DEFAULT_SHELL = setmetatable({{ ext = '.txt' }}, {{ __index = "
+             f"{self.file_shell('sh')} }})", "four", "four"),
         ):
             with self.subTest(want=want):
                 before = self.built()
@@ -649,13 +654,79 @@ open("built-by", "w").write("{flavor}" + "".join(sys.argv[1:-1]))
                     self.install_ok(self.project(shell, flavor))
                 self.assertEqual(sorted([*before, want]), self.built())
 
-    def test_a_function_that_finds_its_own_way_in_is_the_projects_alone(self):
-        """No hash can see which file it names, so no other project may share the result."""
+    def test_a_function_is_keyed_by_the_shell_it_returns(self):
+        """However it finds its way in: each file it names counts by content, and checkouts
+        share what it built."""
         for flavor in ("one", "two"):
-            self.install_ok(self.project(
-                "DEFAULT_SHELL = function() return "
-                + self.file_shell('envy.PROJECT_ROOT .. "/shell.py"') + " end", flavor))
+            for _ in range(2):
+                self.install_ok(self.project(
+                    "DEFAULT_SHELL = function() return "
+                    + self.file_shell('envy.PROJECT_ROOT .. "/shell.py"') + " end", flavor))
         self.assertEqual(["one", "two"], self.built())
+
+    READER = """DEFAULT_SHELL = {{ {depends} SHELL = function()
+  local f <close> = io.open({path})
+  return {shell}
+end }}"""
+
+    def test_what_a_function_reads_reaches_the_hash(self):
+        reader = self.READER.format(
+            depends="", path='envy.PROJECT_ROOT .. "/word"',
+            shell=self.file_shell('sh, f:read("l"), os.getenv("FLAVOR") or "-"'))
+        m = self.project(reader)
+        want = []
+        for word, flavor in (("x", "a"), ("y", "a"), ("y", "b"), ("x", "a")):
+            (m.parent / "word").write_text(word + "\n")
+            run = self.install(m, env={**os.environ, "FLAVOR": flavor})
+            self.assertEqual(0, run.returncode, run.stderr)
+            self.assertNotIn("DEFAULT_SHELL reads", run.stderr)
+            want = sorted({*want, f"one{word}{flavor}"})
+            self.assertEqual(want, self.built())
+
+    def test_a_function_that_runs_the_project_it_configures_is_told(self):
+        """That envy asks the function for the shell, whose envy asks it, and so on."""
+        log = self.work / "runs"
+        ask = (f"{'& ' if sys.platform == 'win32' else ''}'{self.envy}' --cache-root "
+               f"'{self.cache_root}' package local.app@v1 --manifest")
+        m = self.project(f"""DEFAULT_SHELL = function()
+  local log <close> = io.open("{self.lua_path(log)}", "a+")
+  log:write("x")
+  log:seek("set")
+  assert(#log:read("a") < 9, "ran away")
+  envy.run([[{ask} ']] .. envy.PROJECT_ROOT .. "/envy.lua'")
+  return {self.file_shell()}
+end""")
+        run = self.install(m)
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertIn("DEFAULT_SHELL's function runs an envy that needs DEFAULT_SHELL",
+                      run.stderr)
+        self.assertEqual("x", log.read_text())
+
+    def test_a_function_with_depends_warns_of_what_no_hash_sees(self):
+        """It can't run before its DEPENDS do, so its key is its text and what it captured."""
+        self.write_spec("dep.lua", 'IDENTITY = "local.dep@v1"\nFETCH = function() end\n'
+                                   'INSTALL = "echo hi > note"\n', self.specs)
+        rows = f'{{ spec = "local.dep@v1", source = "{self.lua_path(self.specs / "dep.lua")}" }}'
+        for path, args, seen in (
+            ('envy.PROJECT_ROOT .. "/word"', 'sh, os.getenv("FLAVOR") or "-"',
+             ("$FLAVOR", "word")),
+            ("sh", "sh", ()),  # captured, so keyed by its content
+            ('late()', "sh", ("word",)),  # captured too, but only since it runs
+            ('envy.package("local.dep@v1") .. "/note"', "sh", ()),  # keyed as a dependency
+        ):
+            with self.subTest(path=path):
+                m = self.project(
+                    'local word\nlocal function late()\n'
+                    '  word = envy.PROJECT_ROOT .. "/word"\n  return word\nend\n'
+                    + self.READER.format(depends='DEPENDS = { "local.dep@v1" },', path=path,
+                                         shell=self.file_shell(args)), rows=rows)
+                (m.parent / "word").write_text("x\n")
+                run = self.install(m)
+                self.assertEqual(0, run.returncode, run.stderr)
+                warned = [x for x in run.stderr.splitlines() if "DEFAULT_SHELL reads" in x]
+                self.assertEqual(1 if seen else 0, len(warned), run.stderr)
+                for name in seen:
+                    self.assertIn(name, warned[0])
 
     def test_naming_the_builtin_changes_nothing(self):
         self.install_ok(self.project(""))

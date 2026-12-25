@@ -393,6 +393,10 @@ engine::engine(cache &cache, manifest const *manifest, platform_target target)
       default_shell_decl_(manifest ? manifest->get_default_shell() : default_shell_decl{}),
       core_(make_trace_observer()) {
   if (!manifest) { return; }
+  adopted_shell_ = pkg_shell_from_above(*manifest);
+  if (adopted_shell_ && !default_shell_decl_.is_function) {
+    default_shell_decl_.value = adopted_shell_->value;
+  }
   for (pkg_cfg const *cfg : manifest->packages) {
     if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
       manifest_setups_.emplace_back(*cfg, cfg);
@@ -1142,10 +1146,10 @@ resolved_shell engine::project_shell() {
   core_.wait_global(
       [this] { return default_shell_state_.load() != task_state::NOT_READY; });
   if (default_shell_state_ == task_state::FAILED) { throw_if_failed(); }
-  return shell_resolve_default(&default_shell_);
+  return shell_resolve_default(&default_shell_.value);
 }
 
-resolved_shell engine::default_shell(pkg *p) {
+resolved_shell engine::default_shell(pkg const *p) {
   if (!default_shell_decl_.is_function) {
     return shell_resolve_default(&default_shell_decl_.value);
   }
@@ -1169,14 +1173,26 @@ resolved_shell engine::default_shell(pkg *p) {
   if (default_shell_state_ == task_state::FAILED) {
     core_.wait_at(kDefaultShellTaskKey, 1);  // throws what it died of
   }
-  return shell_resolve_default(&default_shell_);
+  return shell_resolve_default(&default_shell_.value);
 }
 
-default_shell_decl const *engine::hashed_shell(pkg const &p) const {
+std::string engine::hashed_shell(pkg const &p) {
   default_shell_decl const &d{ default_shell_decl_ };
-  return !p.runs_scripts || d.key.empty() || (d.is_function && builtin_shell_only(&p))
-             ? nullptr
-             : &d;
+  if (!p.runs_scripts || (d.is_function && builtin_shell_only(&p))) { return {}; }
+  if (adopted_shell_) { return adopted_shell_->key; }
+  if (!d.is_function || !d.depends.empty()) { return d.key; }
+  default_shell(&p);
+  return default_shell_.key;
+}
+
+std::optional<default_shell_decl> engine::shell_for_children(pkg *p) {
+  default_shell_decl const &d{ default_shell_decl_ };
+  if (adopted_shell_ || !d.is_function) { return adopted_shell_ ? adopted_shell_ : d; }
+  if (builtin_shell_only(p)) { return std::nullopt; }
+  settle_default_shell(p);
+  if (default_shell_state_ != task_state::READY) { return std::nullopt; }
+  return default_shell_decl{ .value = default_shell_.value,
+                             .key = d.depends.empty() ? default_shell_.key : d.key };
 }
 
 void engine::settle_default_shell(pkg *p) {
@@ -1249,6 +1265,12 @@ void engine::start_shared_task(char const *key) {
 }
 
 void engine::run_default_shell_step() {
+  if (!adopted_shell_ && pkg_shell_above(*this)) {
+    throw_runtime_error(
+        { "DEFAULT_SHELL's function runs an envy that needs DEFAULT_SHELL: "
+          "to use a package there, name it in DEPENDS" });
+  }
+
   // A manifest-wide shell has no package of its own to authorize against, so it gets
   // one: a consumer holding an edge to each DEPENDS entry, wired through the same
   // path as everyone else's. It is deliberately absent from packages_ — never
@@ -1267,6 +1289,7 @@ void engine::run_default_shell_step() {
 
   default_shell_consumer_ = make_pkg(consumer_cfg, tui::kInvalidSection, {});
   default_shell_consumer_->current_phase = pkg_phase::completion;
+  mark_closure(default_shell_consumer_.get(), pkg_closure::default_shell);
 
   for (pkg *dep : default_shell_deps_) {
     wire_dependency(default_shell_consumer_.get(), dep, pkg_phase::spec_fetch);
@@ -1280,13 +1303,30 @@ void engine::run_default_shell_step() {
                      .run_dir = manifest_->project_root,
                      .lock = nullptr,
                      .builtin_shell = true };
-  default_shell_ = manifest_->run_default_shell_fn(&ctx);
+  default_shell_ =
+      adopted_shell_ ? *adopted_shell_ : manifest_->run_default_shell_fn(&ctx);
   default_shell_state_ = task_state::READY;
 
-  ENVY_TRACE(
-      default_shell_resolved,
-      kDefaultShellConsumerIdentity,
-      .shell = std::string{ shell_kind_name(shell_resolve_default(&default_shell_)) });
+  ENVY_TRACE(default_shell_resolved,
+             kDefaultShellConsumerIdentity,
+             .shell = std::string{
+                 shell_kind_name(shell_resolve_default(&default_shell_.value)) });
+
+  if (default_shell_decl_.depends.empty()) { return; }  // keyed by what it returned
+  std::vector<std::string> unseen;
+  for (auto const &name : default_shell_.read_env) { unseen.push_back("$" + name); }
+  for (auto const &file : default_shell_.read_files) {
+    auto const &keyed{ default_shell_decl_.keyed_files };
+    if (std::ranges::find(keyed, file) == keyed.end() &&
+        !util_path_inside(file, cache_root())) {  // else a dependency's, so in its hash
+      unseen.push_back(util_path_to_utf8(file));
+    }
+  }
+  if (unseen.empty()) { return; }
+  tui::warn(
+      "DEFAULT_SHELL reads %s in a function with DEPENDS, which no package's hash "
+      "sees: a change rebuilds nothing. Read it outside the function instead.",
+      util_join(unseen).c_str());
 }
 
 resolved_shell pkg_default_shell(pkg *p) {

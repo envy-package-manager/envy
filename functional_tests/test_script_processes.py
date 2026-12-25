@@ -274,6 +274,189 @@ class TestNothingOutlivesASignal(ScriptProcessCase):
         self.assertEqual(0, proc.wait(timeout=20), "SIGHUP ended envy")
 
 
+def command_lines() -> dict[int, str]:
+    """Every process's, by pid: empty for a zombie."""
+    if sys.platform == "linux":
+        found = {}
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                found[int(proc.name)] = (proc / "cmdline").read_text(errors="replace")
+            except OSError:  # it ended
+                pass
+        return found
+    ps = test_config.run(["ps", "-axo", "pid=,command="], capture_output=True)
+    return {int(pid): command for pid, _, command in
+            (line.strip().partition(" ") for line in ps.stdout.splitlines())}
+
+
+# envy's parent and, as a container's first process is, every orphan's: prints the names of
+# those a SIGTERM of envy leaves unreaped.
+ORPHANS = """
+import ctypes, os, subprocess, sys, time
+ctypes.CDLL(None).prctl(36, 1)  # PR_SET_CHILD_SUBREAPER
+envy = subprocess.Popen(sys.argv[2:])
+while not os.path.exists(sys.argv[1]) and envy.poll() is None: time.sleep(0.01)
+envy.terminate()
+print(envy.wait())
+while True:
+    try:
+        pid = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT).si_pid
+    except ChildProcessError:
+        break
+    print(open(f"/proc/{pid}/comm").read().strip())
+    os.waitpid(pid, 0)
+"""
+
+
+class TestNothingOutlivesAKill(ScriptProcessCase):
+    """No handler runs on SIGKILL, which is how CI timeouts end envy: its watcher does it."""
+
+    def envys(self) -> list[int]:
+        """What runs as this test's envy, the watcher included."""
+        return [pid for pid, command in command_lines().items()
+                if str(self.envy) in command and str(self.cache_root) in command]
+
+    def assertNoEnvys(self):
+        self.await_condition(lambda: not self.envys(), "the watcher end with envy")
+
+    def test_whatever_kind_of_script(self):
+        wait = self.lingering("wait")
+        for name, manifest in (
+            ("phase", lambda: self.manifest(f"INSTALL = [==[{wait}]==]")),
+            ("setup", lambda: self.pair(wait)),
+            ("interactive", lambda: self.manifest(
+                f"INSTALL = function() envy.run([==[{wait}]==], {{ interactive = true }}) end")),
+        ):
+            with self.subTest(kind=name):
+                code, stderr, _ = self.signal_mid_script(manifest(), "SIGKILL")
+                self.assertEqual(-signal.SIGKILL, code, stderr)
+                self.assertNoEnvys()
+
+    def test_whatever_group_it_is_in_and_however_fast_it_forks(self):
+        for name, work in STUBBORN.items():
+            with self.subTest(work=name):
+                self.signal_mid_script(
+                    self.manifest(f"INSTALL = [==[{self.held(work)}wait]==]"), "SIGKILL")
+                self.assertReleased()
+
+    def test_when_its_whole_group_is_killed(self):
+        manifest = self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]")
+        proc = subprocess.Popen(self.argv(manifest), env=self.env(), cwd=self.work,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(proc.kill)
+        self.await_condition(self.started.exists, "the script start")
+        pids = self.recorded()
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        self.assertGone(pids)
+
+    @unittest.skipUnless(sys.platform == "linux", "no macOS process can change its name")
+    def test_when_all_of_its_name_are_killed(self):
+        """As `pkill -9 envy` does, but only to this test's."""
+        def name(pid: int) -> str:
+            return Path(f"/proc/{pid}/comm").read_text()
+
+        manifest = self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]")
+        proc = subprocess.Popen(self.argv(manifest), env=self.env(), cwd=self.work,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        self.await_condition(self.started.exists, "the script start")
+        pids = self.recorded()
+        namesakes = [pid for pid in self.envys() if name(pid) == name(proc.pid)]
+        self.assertIn(proc.pid, namesakes)
+        for pid in namesakes:
+            os.kill(pid, signal.SIGKILL)
+        proc.wait(timeout=20)
+        self.assertGone(pids)
+        self.assertNoEnvys()
+
+    def test_at_once_though_other_scripts_were_about_to_start(self):
+        """envy dies between naming a script and forking it: nothing is there to wait for."""
+        busy = [test_config.spec_entry(f"local.b{i}@v1", self.write_spec(
+            f"b{i}.lua", f'IDENTITY = "local.b{i}@v1"\nFETCH = function() end\n'
+                         'INSTALL = function() while true do envy.run(":") end end\n'))
+            for i in range(16)]
+        script = self.write_spec("s.lua", 'IDENTITY = "local.s@v1"\nFETCH = function() end\n'
+                                          f"INSTALL = [==[{self.lingering('wait')}]==]\n")
+        manifest = test_config.write_spec_manifest(
+            self.work, [test_config.spec_entry("local.s@v1", script), *busy])
+        outlived = 0.0
+        for round in range(6):  # each has even odds of catching a worker in between
+            self.started.unlink(missing_ok=True)
+            self.pids.unlink(missing_ok=True)
+            proc = subprocess.Popen(self.argv(manifest), env=self.env(), cwd=self.work,
+                                    stderr=subprocess.DEVNULL)
+            self.addCleanup(proc.kill)
+            self.await_condition(self.started.exists, "the script start", proc)
+            time.sleep(0.05 + 0.007 * round)
+            pids = self.recorded()
+            proc.kill()
+            proc.wait(timeout=20)
+            killed = time.monotonic()
+            self.assertGone(pids)
+            outlived += time.monotonic() - killed
+        self.assertLess(outlived, 3.0, "seconds the scripts outlived envy, over 6 kills")
+
+    def test_spares_whatever_shares_envys_session(self):
+        """A SETUP script is in the session and group of the shell that ran envy."""
+        for name, session in (("group", ""), ("session", "set -m; ")):
+            with self.subTest(shares=name):
+                self.started.unlink(missing_ok=True)
+                self.pids.unlink(missing_ok=True)
+                beside = self.work / "beside"
+                proc = subprocess.Popen(
+                    [BASH, "-c", f'{session}sleep 900 & echo $! > "{beside}"; set +m; exec "$@"',
+                     "sh", *self.argv(self.pair(self.lingering("wait")))],
+                    env=self.env(), cwd=self.work, stderr=subprocess.DEVNULL,
+                    start_new_session=True)
+                self.addCleanup(proc.kill)
+                self.await_condition(self.started.exists, "the script start")
+                neighbour = int(beside.read_text())
+                self.addCleanup(self._reap, [neighbour])
+                pids = self.recorded()
+                proc.kill()
+                proc.wait(timeout=20)
+                self.assertGone(pids)
+                self.assertNoEnvys()
+                self.assertTrue(alive(neighbour), "killed with the script")
+
+    def test_the_watcher_ends_with_envy_and_spares_a_daemon(self):
+        run = self.install(self.manifest(f"INSTALL = [==[{self.lingering('echo x > f')}]==]"),
+                           env=self.env())
+        daemon = self.recorded()[0]
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual([], self.envys(), "envy did not wait for its watcher")
+        self.assertTrue(alive(daemon))
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS always has an init")
+    def test_a_signal_leaves_no_watcher_to_reap(self):
+        manifest = self.manifest(f"INSTALL = [==[{self.lingering('wait')}]==]")
+        run = subprocess.run(
+            [sys.executable, "-c", ORPHANS, str(self.started), *self.argv(manifest)],
+            env=self.env(), cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=50)
+        code, *orphans = run.stdout.split()
+        self.assertEqual(str(128 + signal.SIGTERM), code, run.stderr)
+        self.assertNotIn("script-watcher", orphans)
+
+    def test_the_watcher_ends_when_envy_becomes_a_tool(self):
+        """`envy bin` installs, then execs: the watcher has nothing left to watch."""
+        go, seen = self.work / "go", self.work / "seen"
+        tool = f"echo $$ > '{seen}'; while [ ! -e '{go}' ]; do sleep 0.05; done"
+        manifest = self.manifest(
+            f'INSTALL = "echo x > f"\nPRODUCTS = {{ t = {{ command = {{ "{BASH}", "-c", '
+            f"[==[{tool}]==] }} }} }}")
+        proc = subprocess.Popen(
+            [str(self.envy), "--cache-root", str(self.cache_root), "bin", "--product", "t",
+             "--manifest", str(manifest)], env=self.env(), cwd=self.work)
+        self.addCleanup(proc.kill)
+        self.await_condition(lambda: seen.exists() and seen.read_text(), "the tool start")
+        self.assertEqual(proc.pid, int(seen.read_text()), "not an exec")
+        self.assertEqual([], self.envys(), "the tool has a child it did not start")
+        go.touch()
+        self.assertEqual(0, proc.wait(timeout=20))
+
+
 class TestAFailedScript(ScriptProcessCase):
     def test_takes_what_it_backgrounded_with_it(self):
         lingering = self.lingering("exit 3")
