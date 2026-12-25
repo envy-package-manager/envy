@@ -524,6 +524,18 @@ envy::cache::ensure_result ensure_entry(
 namespace envy {
 namespace {
 
+// To the disk, before a marker vouches for it: a power loss could keep the marker alone.
+void flush_entry(std::string const &identity, path const &entry_dir, path const &what) {
+  auto const start{ std::chrono::steady_clock::now() };
+  platform::flush_tree(what);
+  ENVY_TRACE(cache_entry_flushed,
+             identity,
+             .entry_dir = entry_dir.string(),
+             .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count());
+}
+
 // What will not come away wastes disk but fails nothing, so it warns, naming the path.
 void drop_dir(std::filesystem::path const &dir, bool insist = false) {
   if (auto const ec{ insist ? tree_remove_insisting(dir)
@@ -629,14 +641,7 @@ void cache::scoped_entry_lock::mark_install_complete() {
                                            "envy-complete.") };
   platform::touch_file(unfinished,
                        m->source_date_ ? std::to_string(*m->source_date_) : "");
-  auto const flush_start{ std::chrono::steady_clock::now() };
-  platform::flush_tree(m->entry_dir_);  // or a power loss could keep the name alone
-  ENVY_TRACE(cache_entry_flushed,
-             m->pkg_identity_,
-             .entry_dir = m->entry_dir_.string(),
-             .duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - flush_start)
-                                .count());
+  flush_entry(m->pkg_identity_, m->entry_dir_, m->entry_dir_);
   platform::atomic_rename(unfinished, m->entry_dir_ / "envy-complete");
   m->completed_ = true;
 }
@@ -648,6 +653,7 @@ std::optional<std::int64_t> &cache::scoped_entry_lock::source_date() {
 }
 
 void cache::scoped_entry_lock::mark_fetch_imported() {
+  flush_entry(m->pkg_identity_, m->entry_dir_, fetch_dir());  // work/ has the archive
   platform::touch_file(m->entry_dir_ / kFetchImportedMarker);
 }
 

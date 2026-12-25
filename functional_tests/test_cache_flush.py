@@ -1,4 +1,4 @@
-"""An entry reaches the disk before `envy-complete` vouches for it.
+"""An entry reaches the disk before `envy-complete` or `envy-fetch-imported` vouches for it.
 
 A power loss can't be staged here, so the trace stands in: every entry a run completes was
 flushed first. A complete entry is never checked again, so one with bytes missing stays.
@@ -10,6 +10,7 @@ import sys
 import tarfile
 import unittest
 
+from . import test_config
 from .env import EnvyTestCase
 
 _SPEC = """IDENTITY = "{identity}"
@@ -52,6 +53,36 @@ class TestCacheFlush(EnvyTestCase):
         [entry] = self.pkg_entries("test.flushed@v1")
         [tool] = entry.rglob("tool.sh")
         self.assertFalse(tool.stat().st_mode & stat.S_IWUSR, "still read-only")
+
+    def test_an_imported_fetch_is_flushed_before_its_marker_vouches_for_it(self):
+        """The next install skips FETCH on its word, and checks no hash."""
+        source = self.write_spec("input.txt", "what FETCH supplies\n")
+        self.write_spec("input.lua", f"""IDENTITY = "local.input@v1"
+FETCH = {{ source = "{self.lua_path(source)}" }}
+INSTALL = function(install_dir, stage_dir, fetch_dir)
+  envy.copy(fetch_dir .. "input.txt", install_dir .. "input.txt")
+end
+""")
+        manifest = self.write_manifest(
+            'PACKAGES = { { spec = "local.input@v1", source = "input.lua" } }')
+        self.assertEqual(0, self.install(manifest).returncode)
+        out = self.make_temp_dir("export")
+        run = self.run_envy("export", "-o", out, "--manifest", manifest)
+        self.assertEqual(0, run.returncode, run.stderr)
+        [archive] = out.glob("*.tar.zst")
+        test_config.rmtree(self.cache_root / "packages")
+
+        run = self.run_envy("import", archive)
+
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("fetch-only import", run.stdout)
+        [entry] = self.pkg_entries("local.input@v1")
+        self.assertTrue((entry / "envy-fetch-imported").exists())
+        [flushed] = run.events("cache_entry_flushed")
+        self.assertEqual("local.input@v1", flushed.spec)
+        [left] = run.events("cache_entry_finalized")
+        self.assertEqual("kept_partial", left.raw["disposition"])
+        self.assertLess(flushed.seq, left.seq)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX modes")
     def test_what_cannot_be_flushed_file_by_file_still_installs(self):

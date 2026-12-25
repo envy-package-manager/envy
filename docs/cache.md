@@ -98,7 +98,7 @@ A cache envy may not write—baked into an image, mounted read-only, another use
 - Acquisition ensures `packages/{entry}/pkg/` and `packages/{entry}/work/` exist.
 - Workspace separates `fetch/` and `fetched-before/` (persist across failures) and `work/` (ephemeral, wiped each attempt).
 - Per-file caching: the key ignores spec text, so a retry may run an edited `FETCH`. Each attempt moves the old `fetch/` into `fetched-before/` and starts empty; files the current `FETCH` declares come back if their SHA256 still matches, everything else downloads again. What does not come back waits there until the entry completes, so an attempt that is killed, or whose `FETCH` is a typo, costs no download. An imperative `FETCH` (`envy.commit_fetch`) reruns whole. A download that fails its SHA256 is deleted.
-- `envy-fetch-imported` means an archive supplied everything `FETCH` would, so `FETCH` is skipped. The attempt that uses it removes it: after a failed build the next imports or fetches again. It sits outside `fetch/`, which a verb may copy whole.
+- `envy-fetch-imported` means an archive supplied everything `FETCH` would, so `FETCH` is skipped; `fetch/` is flushed before it appears. The attempt that uses it removes it: after a failed build the next imports or fetches again. It sits outside `fetch/`, which a verb may copy whole.
 - A finished non-`EXPORTABLE` entry keeps `fetch/` for `envy export`, as `FETCH` left it: files verbs added are dropped. If a verb moved or rewrote one, or `FETCH` left its work elsewhere—a git clone in `work/stage/`, files never committed out of `tmp_dir`—`fetch/` is dropped and export refuses.
 - On success (INSTALL returns successfully), `mark_install_complete()`:
   - Deletes `work/`, and `fetch/` unless kept for a fetch-only export
