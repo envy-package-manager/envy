@@ -316,7 +316,6 @@ set(ENVY_LICENSE_SOURCES
     "libarchive=${libarchive_SOURCE_DIR}"
     "libgit2=${libgit2_SOURCE_DIR}"
     "liblzma=${envy_liblzma_SOURCE_DIR}"
-    "libssh2=${libssh2_SOURCE_DIR}"
     "libzstd=${envy_libzstd_SOURCE_DIR}"
     "Lua=${lua_SOURCE_DIR}"
     "nanosemver=${NANOSEMVER_CACHE_DIR}"
@@ -437,6 +436,7 @@ set(ENVY_BASE_SOURCES
     src/envy_release.cpp
     src/blake3_util.cpp
     src/git_resolve.cpp
+    src/git_ssh.cpp
     src/libgit2_util.cpp
     src/sol_util.cpp
     src/lua_shell.cpp
@@ -658,6 +658,7 @@ set(ENVY_UNIT_TEST_SOURCES
     src/pkg_cfg_custom_source_tests.cpp
     src/pkg_key_tests.cpp
     src/git_resolve_tests.cpp
+    src/git_ssh_tests.cpp
     src/lua_ctx/lua_envy_dep_util_tests.cpp
     src/lua_ctx/lua_envy_json_tests.cpp
     src/lua_ctx/lua_envy_options_tests.cpp

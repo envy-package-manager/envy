@@ -11,8 +11,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cwchar>
 #include <filesystem>
 #include <memory>
@@ -24,6 +27,8 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
+
+#include <io.h>
 
 namespace envy {
 namespace {
@@ -676,6 +681,38 @@ std::wstring quote_arg_cmd(std::wstring_view arg) {
   return out;
 }
 
+std::wstring ascii_lower(std::wstring s) {
+  for (wchar_t &c : s) { c = (c >= L'A' && c <= L'Z') ? wchar_t(c - L'A' + L'a') : c; }
+  return s;
+}
+
+// What CreateProcess takes to run `program` with argv's rest.
+struct launch_line {
+  std::wstring application;
+  std::vector<wchar_t> command_line;
+};
+
+launch_line make_launch_line(std::filesystem::path const &program,
+                             std::vector<std::string> const &argv) {
+  // CreateProcess runs a .bat by quietly starting cmd.exe with the line as given, which
+  // lets an argument's & or | split it. Starting cmd.exe here quotes for cmd's rules.
+  std::wstring const ext{ ascii_lower(program.extension().wstring()) };
+  bool const batch{ ext == L".bat" || ext == L".cmd" };
+  auto const quote{ [batch](std::wstring_view a) {
+    return batch ? quote_arg_cmd(a) : quote_arg(a);
+  } };
+  std::wstring line{ batch ? L"cmd.exe /d /v:off /s /c \"" : L"" };
+  line.append(quote(program.wstring()));
+  for (size_t i{ 1 }; i < argv.size(); ++i) {
+    line.push_back(L' ');
+    line.append(quote(utf8_to_wstring(argv[i])));
+  }
+  if (batch) { line.push_back(L'"'); }
+  // Not %ComSpec%: a replacement shell quotes differently.
+  return { .application = batch ? system_dir() + L"\\cmd.exe" : program.wstring(),
+           .command_line = { line.c_str(), line.c_str() + line.size() + 1 } };
+}
+
 std::string getenv_utf8(wchar_t const *name) {
   DWORD const n{ ::GetEnvironmentVariableW(name, nullptr, 0) };
   if (n == 0) { return {}; }
@@ -691,9 +728,160 @@ BOOL WINAPI leave_ctrl_to_child(DWORD type) {
   return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT ? TRUE : FALSE;
 }
 
-std::wstring ascii_lower(std::wstring s) {
-  for (wchar_t &c : s) { c = (c >= L'A' && c <= L'Z') ? wchar_t(c - L'A' + L'a') : c; }
-  return s;
+// A child with three handles for its stdio and no others, as envy's POSIX path closes
+// every descriptor above stderr. bInheritHandles alone passes every inheritable handle in the
+// process. CRT and iostream opens are inheritable, so that includes a sibling's
+// half-written download, an archive mid-extract, and another shell's pipe. The child holds
+// them until it exits. Until then a rename, delete, or share-read open of such a file
+// fails with a sharing violation (#401), and the pipe stays open.
+struct child_spec {
+  wchar_t const *application;  // null: the command line's first word
+  std::vector<wchar_t> command_line;
+  shell_env_t const &env;
+  std::optional<std::filesystem::path> cwd;
+  std::array<HANDLE, 3> stdio;  // in, out, err; each inheritable
+  bool console;                 // envy's own, for a child that may use it
+  bool detached;                // `group` gets a job of all it starts
+};
+
+void start_child(child_spec spec, handle_closer &process, handle_closer &group) {
+  // Mutable for CreateProcessW (LPVOID), as the command line is.
+  std::vector<wchar_t> env_block{ build_environment_block(spec.env) };
+
+  proc_attribute_list const attrs{ 1 };
+  if (!::UpdateProcThreadAttribute(attrs.get(),
+                                   0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   spec.stdio.data(),
+                                   sizeof(spec.stdio),
+                                   nullptr,
+                                   nullptr)) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "UpdateProcThreadAttribute failed" });
+  }
+
+  STARTUPINFOEXW six{};
+  six.StartupInfo.cb = sizeof(six);
+  six.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+  six.StartupInfo.hStdInput = spec.stdio[0];
+  six.StartupInfo.hStdOutput = spec.stdio[1];
+  six.StartupInfo.hStdError = spec.stdio[2];
+  six.lpAttributeList = attrs.get();
+
+  std::string const shown{ wstring_to_utf8(spec.command_line.data()) };
+  PROCESS_INFORMATION pi{};
+  BOOL const created{ ::CreateProcessW(
+      spec.application,
+      spec.command_line.data(),
+      nullptr,
+      nullptr,
+      TRUE,
+      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
+          (spec.console ? 0 : CREATE_NO_WINDOW),  // which would hide envy's console
+      env_block.empty() ? nullptr : env_block.data(),
+      spec.cwd ? spec.cwd->c_str() : nullptr,
+      &six.StartupInfo,
+      &pi) };
+  if (!created) {
+    DWORD const err{ ::GetLastError() };  // before the message's own calls change it
+    throw_system_error(err,
+                       std::system_category(),
+                       { "cannot run ",
+                         shown,
+                         spec.cwd ? " in " + spec.cwd->string() : std::string{} });
+  }
+
+  process.reset(pi.hProcess);
+  handle_closer const thread{ pi.hThread };
+
+  // Whatever a detached child starts, so that its failure can take all of it down.
+  if (spec.detached) { group.reset(::CreateJobObjectW(nullptr, nullptr)); }
+
+  // Both before it runs: a process it had already started would be in neither. The first
+  // ends with envy.
+  for (HANDLE const job : { g_job_object, group.get() }) {
+    if (job && !::AssignProcessToJobObject(job, process.get())) {
+      tui::warn("what this script starts may outlive it: %s",
+                std::system_category().message(::GetLastError()).c_str());
+    }
+  }
+  if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+    DWORD const err{ ::GetLastError() };
+    ::TerminateProcess(process.get(), 1);
+    throw_system_error(err, std::system_category(), { "cannot start ", shown });
+  }
+}
+
+std::wstring unique_pipe_name() {
+  static std::atomic<unsigned> serial{ 0 };
+  return L"\\\\.\\pipe\\envy-" + std::to_wstring(::GetCurrentProcessId()) + L"-" +
+         std::to_wstring(serial++);
+}
+
+// A pipe with one end overlapped, so a wait on it can time out; CreatePipe's can't be.
+void make_talk_pipe(handle_closer &ours, handle_closer &childs, bool child_reads) {
+  constexpr DWORD kBuffer{ 1 << 16 };
+  std::wstring const name{ unique_pipe_name() };
+  HANDLE const own{ ::CreateNamedPipeW(
+      name.c_str(),
+      (child_reads ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED |
+          FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+      1,
+      kBuffer,
+      kBuffer,
+      0,
+      nullptr) };
+  if (own == INVALID_HANDLE_VALUE) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "CreateNamedPipeW failed" });
+  }
+  ours.reset(own);
+  SECURITY_ATTRIBUTES inherit{ sizeof(inherit), nullptr, TRUE };
+  HANDLE const other{ ::CreateFileW(name.c_str(),
+                                    child_reads ? GENERIC_READ : GENERIC_WRITE,
+                                    0,
+                                    &inherit,
+                                    OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL,
+                                    nullptr) };
+  if (other == INVALID_HANDLE_VALUE) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "cannot open a pipe" });
+  }
+  childs.reset(other);
+}
+
+// Runs one ReadFile or WriteFile on an overlapped `pipe`, and returns its error; `moved`
+// gets its byte count. Throws timed_out if it is not done within `patience`.
+DWORD transfer(HANDLE pipe,
+               std::chrono::milliseconds patience,
+               DWORD &moved,
+               function_ref<BOOL(OVERLAPPED *)> start) {
+  handle_closer const done{ ::CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+  if (!done.get()) {
+    throw_system_error(::GetLastError(),
+                       std::system_category(),
+                       { "CreateEventW failed" });
+  }
+  OVERLAPPED op{};
+  op.hEvent = done.get();
+  if (!start(&op)) {
+    if (DWORD const err{ ::GetLastError() }; err != ERROR_IO_PENDING) { return err; }
+    if (::WaitForSingleObject(done.get(), static_cast<DWORD>(patience.count())) !=
+        WAIT_OBJECT_0) {
+      ::CancelIoEx(pipe, &op);
+      ::GetOverlappedResult(pipe, &op, &moved, TRUE);  // `op` is in use until it ends
+      throw_system_error(static_cast<int>(std::errc::timed_out),
+                         std::generic_category(),
+                         { "pipe" });
+    }
+  }
+  return ::GetOverlappedResult(pipe, &op, &moved, FALSE) ? DWORD{ ERROR_SUCCESS }
+                                                         : ::GetLastError();
 }
 
 }  // namespace
@@ -762,24 +950,7 @@ int shell_exec(std::vector<std::string> const &argv) {
     return named;  // CreateProcess names what is wrong with it
   }() };
 
-  // CreateProcess runs a .bat by quietly starting cmd.exe with the line as given, which
-  // lets an argument's & or | split it. Starting cmd.exe here quotes for cmd's rules.
-  std::wstring const ext{ ascii_lower(program.extension().wstring()) };
-  bool const batch{ ext == L".bat" || ext == L".cmd" };
-  // Not %ComSpec%: a replacement shell quotes differently.
-  std::wstring const cmd_exe{ system_dir() + L"\\cmd.exe" };
-  auto const quote{ [batch](std::wstring_view a) {
-    return batch ? quote_arg_cmd(a) : quote_arg(a);
-  } };
-  std::wstring command_line{ batch ? L"cmd.exe /d /v:off /s /c \"" : L"" };
-  command_line.append(quote(program.wstring()));
-  for (size_t i{ 1 }; i < argv.size(); ++i) {  // UTF-8: plan_run converts main's argv
-    command_line.push_back(L' ');
-    command_line.append(quote(utf8_to_wstring(argv[i])));
-  }
-  if (batch) { command_line.push_back(L'"'); }
-  std::vector<wchar_t> cmd_buffer{ command_line.begin(), command_line.end() };
-  cmd_buffer.push_back(L'\0');
+  auto line{ make_launch_line(program, argv) };  // UTF-8: plan_run converts main's argv
 
   ::SetConsoleCtrlHandler(leave_ctrl_to_child, TRUE);
 
@@ -787,9 +958,8 @@ int shell_exec(std::vector<std::string> const &argv) {
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  std::wstring const application{ batch ? cmd_exe : program.wstring() };
-  if (!::CreateProcessW(application.c_str(),
-                        cmd_buffer.data(),
+  if (!::CreateProcessW(line.application.c_str(),
+                        line.command_line.data(),
                         nullptr,
                         nullptr,
                         TRUE,
@@ -859,10 +1029,6 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   std::filesystem::path const script_path{ create_temp_script(script, cfg) };
   scoped_path_cleanup cleanup{ script_path };
 
-  // Environment block must be mutable for CreateProcessW (LPVOID), build then keep
-  // non-const.
-  std::vector<wchar_t> env_block{ build_environment_block(cfg.env) };
-
   bool const interactive{ cfg.terminal == shell_terminal::INTERACTIVE };
   bool const piped{ !interactive || cfg.on_output_line || cfg.on_stdout_line ||
                     cfg.on_stderr_line };
@@ -877,38 +1043,6 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   }
   handle_closer stdin_handle{ open_child_stdin(interactive) };
 
-  // The child inherits only its three stdio handles, matching envy's POSIX path, which
-  // closes every descriptor above stderr. bInheritHandles alone passes every inheritable
-  // handle in the process. CRT and iostream opens are inheritable, so that includes a
-  // sibling's half-written download, an archive mid-extract, and another shell's pipe.
-  // The child holds them until it exits. Until then a rename, delete, or share-read open
-  // of such a file fails with a sharing violation (#401), and the pipe stays open.
-  std::array<HANDLE, 3> inherited{ stdin_handle.get(),
-                                   stdout_write_end.get(),
-                                   stderr_write_end.get() };
-  proc_attribute_list const attrs{ 1 };
-  if (!::UpdateProcThreadAttribute(attrs.get(),
-                                   0,
-                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                   inherited.data(),
-                                   sizeof(inherited),
-                                   nullptr,
-                                   nullptr)) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "UpdateProcThreadAttribute failed" });
-  }
-
-  STARTUPINFOEXW six{};
-  six.StartupInfo.cb = sizeof(six);
-  six.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
-  six.StartupInfo.hStdInput = stdin_handle.get();
-  six.StartupInfo.hStdOutput = stdout_write_end.get();
-  six.StartupInfo.hStdError = stderr_write_end.get();
-  six.lpAttributeList = attrs.get();
-
-  PROCESS_INFORMATION pi{};
-
   std::wstring const command_line{ envy::visit(
       match{
           [&](shell_choice const &shell_cfg) -> std::wstring {
@@ -922,60 +1056,19 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
           },
       },
       cfg.shell) };
-  std::vector<wchar_t> cmd_buffer{ command_line.begin(), command_line.end() };
-  cmd_buffer.push_back(L'\0');
-
-  std::wstring cwd_storage{};
-  wchar_t *cwd_ptr{ nullptr };
-  if (cfg.cwd) {
-    cwd_storage = cfg.cwd->wstring();
-    cwd_ptr = cwd_storage.data();
-  }
-
-  BOOL const created{ ::CreateProcessW(
-      nullptr,
-      cmd_buffer.data(),
-      nullptr,
-      nullptr,
-      TRUE,
-      CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
-          (interactive ? 0 : CREATE_NO_WINDOW),  // which would hide envy's console
-      env_block.empty() ? nullptr : env_block.data(),
-      cwd_ptr,
-      &six.StartupInfo,
-      &pi) };
-  if (!created) {
-    DWORD const err{ ::GetLastError() };  // before the message's own calls change it
-    throw_system_error(err,
-                       std::system_category(),
-                       { "cannot run ",
-                         wstring_to_utf8(command_line),
-                         cfg.cwd ? " in " + cfg.cwd->string() : std::string{} });
-  }
-
-  handle_closer process{ pi.hProcess };
-  handle_closer thread{ pi.hThread };
-
-  // Whatever a detached script starts, so that its failure can take all of it down.
-  handle_closer const group{ cfg.terminal == shell_terminal::DETACHED
-                                 ? ::CreateJobObjectW(nullptr, nullptr)
-                                 : nullptr };
-
-  // Both before it runs: a process it had already started would be in neither. The first
-  // ends with envy.
-  for (HANDLE const job : { g_job_object, group.get() }) {
-    if (job && !::AssignProcessToJobObject(job, process.get())) {
-      tui::warn("what this script starts may outlive it: %s",
-                std::system_category().message(::GetLastError()).c_str());
-    }
-  }
-  if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
-    DWORD const err{ ::GetLastError() };
-    ::TerminateProcess(process.get(), 1);
-    throw_system_error(err,
-                       std::system_category(),
-                       { "cannot start ", wstring_to_utf8(command_line) });
-  }
+  handle_closer process, group;
+  start_child({ .application = nullptr,
+                .command_line = { command_line.c_str(),
+                                  command_line.c_str() + command_line.size() + 1 },
+                .env = cfg.env,
+                .cwd = cfg.cwd,
+                .stdio = { stdin_handle.get(),
+                           stdout_write_end.get(),
+                           stderr_write_end.get() },
+                .console = interactive,
+                .detached = cfg.terminal == shell_terminal::DETACHED },
+              process,
+              group);
 
   // Parent no longer needs these handles
   stdin_handle.reset();
@@ -1004,6 +1097,83 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
   shell_result const result{ child_result(process.get()) };
   if (result.exit_code != 0 && group.get()) { ::TerminateJobObject(group.get(), 1); }
   return result;
+}
+
+struct shell_pipe::impl {
+  handle_closer process, group, in, out;  // envy's ends of the pipes
+};
+
+shell_pipe::shell_pipe(std::vector<std::string> const &argv, shell_env_t const &env)
+    : stderr_{ std::tmpfile() }, m{ std::make_unique<impl>() } {
+  if (!stderr_) {
+    throw_system_error(errno, std::generic_category(), { "cannot create a temp file" });
+  }
+  handle_closer in, out;
+  make_talk_pipe(m->in, in, true);
+  make_talk_pipe(m->out, out, false);
+  handle_closer const err{ inheritable_copy(
+      reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(stderr_.get())))) };
+  auto line{ make_launch_line(utf8_to_wstring(argv.at(0)), argv) };
+  start_child({ .application = line.application.c_str(),
+                .command_line = std::move(line.command_line),
+                .env = env,
+                .cwd = std::nullopt,
+                .stdio = { in.get(), out.get(), err.get() },
+                .console = false,
+                .detached = true },
+              m->process,
+              m->group);
+}
+
+shell_pipe::~shell_pipe() {
+  if (!m->process.get()) { return; }
+  ::TerminateProcess(m->process.get(), 1);
+  if (m->group.get()) { ::TerminateJobObject(m->group.get(), 1); }
+  ::WaitForSingleObject(m->process.get(), INFINITE);
+}
+
+size_t shell_pipe::read(char *to, size_t size, std::chrono::milliseconds patience) {
+  for (;;) {
+    DWORD got{ 0 };
+    DWORD const err{ transfer(m->out.get(), patience, got, [&](OVERLAPPED *op) {
+      return ::ReadFile(m->out.get(),
+                        to,
+                        static_cast<DWORD>(std::min<size_t>(size, 1 << 20)),
+                        nullptr,
+                        op);
+    }) };
+    if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) { return 0; }
+    if (err != ERROR_SUCCESS) {
+      throw_system_error(err, std::system_category(), { "ReadFile failed" });
+    }
+    if (got > 0) { return got; }  // 0: someone wrote nothing, which is no end
+  }
+}
+
+void shell_pipe::write(std::string_view bytes, std::chrono::milliseconds patience) {
+  while (!bytes.empty()) {
+    DWORD put{ 0 };
+    DWORD const err{ transfer(m->in.get(), patience, put, [&](OVERLAPPED *op) {
+      return ::WriteFile(m->in.get(),
+                         bytes.data(),
+                         static_cast<DWORD>(std::min<size_t>(bytes.size(), 1 << 20)),
+                         nullptr,
+                         op);
+    }) };
+    if (err != ERROR_SUCCESS) {
+      throw_system_error(err, std::system_category(), { "WriteFile failed" });
+    }
+    bytes.remove_prefix(put);
+  }
+}
+
+std::optional<int> shell_pipe::finish(std::chrono::milliseconds grace) {
+  m->in.reset();
+  m->out.reset();
+  return ::WaitForSingleObject(m->process.get(), static_cast<DWORD>(grace.count())) ==
+                 WAIT_OBJECT_0
+             ? std::optional{ child_result(m->process.get()).exit_code }
+             : std::nullopt;
 }
 
 }  // namespace envy

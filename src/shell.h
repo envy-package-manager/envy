@@ -4,8 +4,11 @@
 
 #include "sol/forward.hpp"
 
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -177,5 +180,29 @@ std::optional<std::filesystem::path> shell_find_executable(
 // Windows runs it (.bat/.cmd via cmd.exe), leaves Ctrl-C to it, returns its exit code.
 // argv is UTF-8, which Windows decodes; POSIX passes the bytes through.
 int shell_exec(std::vector<std::string> const &argv);
+
+// A program envy talks to over its stdin and stdout, as `ssh` to a git server. In a session
+// of its own with no terminal, so it can't prompt; it and all it started end with this.
+class shell_pipe : unmovable {
+ public:
+  // argv[0] is a path, not searched for. `env` is its whole environment.
+  shell_pipe(std::vector<std::string> const &argv, shell_env_t const &env);
+  ~shell_pipe();
+
+  // Waits for bytes and returns how many it put at `to`: 0 once there will be no more.
+  // Either throws std::errc::timed_out when nothing moves for `patience`.
+  size_t read(char *to, size_t size, std::chrono::milliseconds patience);
+  void write(std::string_view bytes, std::chrono::milliseconds patience);
+
+  // Hangs up, and returns its exit code; nullopt if it still runs after `grace`.
+  std::optional<int> finish(std::chrono::milliseconds grace);
+
+  std::string errors() const;  // the end of what it wrote to stderr, once finished
+
+ private:
+  struct impl;
+  file_ptr_t stderr_;  // a file, so that nobody has to drain it
+  std::unique_ptr<impl> m;
+};
 
 }  // namespace envy

@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -302,7 +305,112 @@ output_pipe make_pipe() {
   return { fd_cleanup{ fds[0] }, fd_cleanup{ fds[1] } };
 }
 
+// execve's view of `strings`, made before the fork: its child may not allocate.
+std::vector<char *> exec_pointers(std::vector<std::string> &strings) {
+  std::vector<char *> out;
+  out.reserve(strings.size() + 1);
+  for (auto &s : strings) { out.push_back(s.data()); }
+  out.push_back(nullptr);
+  return out;
+}
+
+std::vector<std::string> env_strings(shell_env_t const &env) {
+  std::vector<std::string> out;
+  out.reserve(env.size());
+  for (auto const &[key, value] : env) { out.push_back(key + "=" + value); }
+  return out;
+}
+
+// Until `fd` is ready; throws timed_out once `patience` runs out.
+void await_ready(int fd, short events, std::chrono::milliseconds patience) {
+  using clock = std::chrono::steady_clock;
+  for (auto const end{ clock::now() + patience };;) {
+    auto const left{ std::chrono::ceil<std::chrono::milliseconds>(end - clock::now()) };
+    pollfd one{ .fd = fd, .events = events, .revents = 0 };
+    int const n{ ::poll(&one, 1, static_cast<int>(std::max<long long>(0, left.count()))) };
+    if (n > 0) { return; }
+    if (n == 0 || errno != EINTR) {
+      throw_system_error(n == 0 ? ETIMEDOUT : errno, std::generic_category(), { "poll" });
+    }
+  }
+}
+
 }  // namespace
+
+struct shell_pipe::impl {
+  live_script child;
+  fd_cleanup in{ -1 }, out{ -1 };  // envy's ends
+  std::optional<int> exit_code;
+};
+
+shell_pipe::shell_pipe(std::vector<std::string> const &argv, shell_env_t const &env)
+    : stderr_{ std::tmpfile() }, m{ std::make_unique<impl>() } {
+  if (!stderr_) {
+    throw_system_error(errno, std::generic_category(), { "cannot create a temp file" });
+  }
+  auto args{ argv };
+  auto vars{ env_strings(env) };
+  auto const arg_pointers{ exec_pointers(args) };
+  auto const var_pointers{ exec_pointers(vars) };
+  output_pipe in{ make_pipe() }, out{ make_pipe() };
+  if (::fcntl(in.write_end.get(), F_SETFL, O_NONBLOCK) == -1) {  // so write() can time out
+    throw_system_error(errno, std::generic_category(), { "fcntl failed" });
+  }
+
+  pid_t const pid{ m->child.fork(true) };
+  if (pid == -1) { throw_system_error(errno, std::generic_category(), { "fork failed" }); }
+  if (pid == 0) {
+    exec_child_process({ .in = in.read_end.get(),
+                         .out = out.write_end.get(),
+                         .err = ::fileno(stderr_.get()) },
+                       std::nullopt,
+                       arg_pointers,
+                       var_pointers);
+  }
+  m->in = std::move(in.write_end);
+  m->out = std::move(out.read_end);
+}
+
+shell_pipe::~shell_pipe() = default;  // live_script's ends what still runs
+
+size_t shell_pipe::read(char *to, size_t size, std::chrono::milliseconds patience) {
+  for (;;) {
+    await_ready(m->out.get(), POLLIN, patience);
+    ssize_t const got{ ::read(m->out.get(), to, size) };
+    if (got >= 0) { return static_cast<size_t>(got); }
+    if (errno != EINTR) {
+      throw_system_error(errno, std::generic_category(), { "read failed" });
+    }
+  }
+}
+
+void shell_pipe::write(std::string_view bytes, std::chrono::milliseconds patience) {
+  while (!bytes.empty()) {
+    await_ready(m->in.get(), POLLOUT, patience);
+    ssize_t const put{ ::write(m->in.get(), bytes.data(), bytes.size()) };
+    if (put >= 0) {
+      bytes.remove_prefix(static_cast<size_t>(put));
+    } else if (errno != EINTR && errno != EAGAIN) {
+      throw_system_error(errno, std::generic_category(), { "write failed" });
+    }
+  }
+}
+
+std::optional<int> shell_pipe::finish(std::chrono::milliseconds grace) {
+  m->in.release();
+  m->out.release();
+  using clock = std::chrono::steady_clock;
+  for (auto const end{ clock::now() + grace }; !m->exit_code;) {
+    if (auto const status{ m->child.wait(false) }) {
+      m->exit_code = to_result(*status).exit_code;
+    } else if (clock::now() >= end) {
+      break;
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+    }
+  }
+  return m->exit_code;
+}
 
 shell_command shell_builtin_command(shell_choice shell,
                                     std::string_view script,
@@ -383,16 +491,8 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
       },
       cfg.shell) };
 
-  auto const [env_strings, envp]{ [&cfg] {
-    std::vector<std::string> strings;
-    std::vector<char *> pointers;
-    strings.reserve(cfg.env.size());
-    pointers.reserve(cfg.env.size() + 1);
-    for (auto const &[key, value] : cfg.env) { strings.push_back(key + "=" + value); }
-    for (auto &entry : strings) { pointers.push_back(entry.data()); }
-    pointers.push_back(nullptr);
-    return std::pair{ std::move(strings), std::move(pointers) };
-  }() };
+  auto vars{ env_strings(cfg.env) };
+  auto const envp{ exec_pointers(vars) };
 
   bool const interactive{ cfg.terminal == shell_terminal::INTERACTIVE };
   bool const piped{ !interactive || cfg.on_output_line || cfg.on_stdout_line ||
@@ -403,11 +503,7 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
     err.emplace(make_pipe());
   }
 
-  // Built before the fork: the child may not allocate.
-  std::vector<char *> argv;
-  argv.reserve(argv_strings.size() + 1);
-  for (auto &arg : argv_strings) { argv.push_back(arg.data()); }
-  argv.push_back(nullptr);
+  auto const argv{ exec_pointers(argv_strings) };
 
   pid_t const pid{ child.fork(cfg.terminal == shell_terminal::DETACHED) };
   if (pid == -1) { throw_system_error(errno, std::generic_category(), { "fork failed" }); }

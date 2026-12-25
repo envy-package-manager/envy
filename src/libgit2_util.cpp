@@ -2,6 +2,7 @@
 
 #include "fetch_error.h"
 #include "fetch_git.h"
+#include "git_ssh.h"
 #include "trace.h"
 #include "uri.h"
 
@@ -100,6 +101,7 @@ void init() {
   if (git_libgit2_init() < 0) { throw_runtime_error({ "Failed to initialize libgit2" }); }
 
   g_initialized = true;
+  git_ssh_register();
   libgit2_set_timeouts();
   ENVY_TRACE(libgit2_init,
              "",

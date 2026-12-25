@@ -15,7 +15,6 @@
 #ifndef _WIN32
 #include "mbedtls/version.h"
 #endif
-#include "libssh2.h"
 #include "nanosemver.h"
 #include "sol/sol.hpp"
 #include "tui.h"
@@ -86,8 +85,6 @@ void cmd_version::execute() {
 #else
   tui::info("  HTTP: WinINet (system)");
 #endif
-
-  tui::info("  libssh2: %s", LIBSSH2_VERSION);
 
 #ifndef _WIN32
   std::array<char, 32> mbedtls_version{};

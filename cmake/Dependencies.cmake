@@ -31,11 +31,6 @@ set(ENVY_MBEDTLS_ARCHIVE "mbedtls-${ENVY_MBEDTLS_VERSION}.tar.bz2")
 set(ENVY_MBEDTLS_URL "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${ENVY_MBEDTLS_VERSION}/${ENVY_MBEDTLS_ARCHIVE}")
 set(ENVY_MBEDTLS_SHA256 bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b)
 
-set(ENVY_LIBSSH2_VERSION "1.11.1")
-set(ENVY_LIBSSH2_ARCHIVE "libssh2-${ENVY_LIBSSH2_VERSION}.tar.gz")
-set(ENVY_LIBSSH2_URL "https://www.libssh2.org/download/${ENVY_LIBSSH2_ARCHIVE}")
-set(ENVY_LIBSSH2_SHA256 d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7)
-
 set(ENVY_LIBGIT2_VERSION "1.9.7")
 set(ENVY_LIBGIT2_ARCHIVE "libgit2-${ENVY_LIBGIT2_VERSION}.tar.gz")
 set(ENVY_LIBGIT2_URL "https://github.com/libgit2/libgit2/archive/refs/tags/v${ENVY_LIBGIT2_VERSION}.tar.gz")
@@ -124,7 +119,7 @@ set(ENVY_DOCTEST_SHA256 cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a
 
 set(PLATFORM_NETWORK_LIBS)
 if(WIN32)
-    set(PLATFORM_NETWORK_LIBS ws2_32 dnsapi iphlpapi advapi32 crypt32 wldap32 winhttp bcrypt wininet rstrtmgr ntdll)
+    set(PLATFORM_NETWORK_LIBS ws2_32 dnsapi iphlpapi advapi32 crypt32 wldap32 winhttp bcrypt wininet rstrtmgr ntdll shell32)
 else()
     find_library(RESOLV_LIBRARY resolv REQUIRED)
     set(PLATFORM_NETWORK_LIBS ${RESOLV_LIBRARY})
@@ -147,7 +142,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/deps/Libzstd.cmake")
 if(NOT WIN32)
     include("${CMAKE_CURRENT_LIST_DIR}/deps/MbedTLS.cmake")
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/deps/Libssh2.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/deps/Libgit2.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/deps/Libcurl.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/deps/AwsC.cmake")
@@ -173,7 +167,6 @@ target_link_libraries(envy_thirdparty
     INTERFACE
         envy::libgit2
         $<$<NOT:$<PLATFORM_ID:Windows>>:CURL::libcurl>
-        libssh2::libssh2
         $<$<NOT:$<PLATFORM_ID:Windows>>:MbedTLS::mbedtls>
         $<$<NOT:$<PLATFORM_ID:Windows>>:MbedTLS::mbedx509>
         $<$<NOT:$<PLATFORM_ID:Windows>>:MbedTLS::mbedcrypto>

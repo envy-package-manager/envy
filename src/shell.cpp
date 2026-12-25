@@ -508,4 +508,14 @@ custom_shell shell_parse_custom_from_lua(sol::table const &tbl) {
   }
 }
 
+std::string shell_pipe::errors() const {
+  constexpr long kMost{ 4096 };
+  std::fseek(stderr_.get(), 0, SEEK_END);
+  long const size{ std::max(0L, std::ftell(stderr_.get())) };
+  std::fseek(stderr_.get(), std::max(0L, size - kMost), SEEK_SET);
+  std::string text(static_cast<size_t>(std::min(size, kMost)), '\0');
+  text.resize(std::fread(text.data(), 1, text.size(), stderr_.get()));
+  return text;
+}
+
 }  // namespace envy

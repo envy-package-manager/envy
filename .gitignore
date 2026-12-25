@@ -31,9 +31,6 @@ build/
 */Makefile
 */cmake_install.cmake
 
-# Temporary files created by dependency builds
-libssh2.pc.in
-
 examples/.luarc.json
 
 # Misc
