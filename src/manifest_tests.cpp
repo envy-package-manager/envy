@@ -2408,8 +2408,7 @@ TEST_CASE("DEFAULT_SHELL: an os.getenv its function kept stops telling envy of r
 
   CHECK(m->run_default_shell_fn(nullptr).read_env ==
         std::set<std::string>{ "ENVY_TEST_KEPT" });
-  CHECK(
-      m->run_default_shell_fn(nullptr).read_env.empty());  // the first call's sets died
+  CHECK(m->run_default_shell_fn(nullptr).read_env.empty());  // the first call's sets died
 }
 
 TEST_CASE("DEFAULT_SHELL: a shell's key is what __index answers for it, too") {

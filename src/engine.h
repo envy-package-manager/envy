@@ -149,7 +149,8 @@ class engine : unmovable {
   std::string hashed_shell(pkg const &p);
 
   // The shell and key packages outside every bootstrap closure get, for an envy that `p`'s
-  // scripts run: under their ENV, DEFAULT_SHELL may come out as another. nullopt if unknown.
+  // scripts run: under their ENV, DEFAULT_SHELL may come out as another. nullopt if
+  // unknown.
   std::optional<default_shell_decl> shell_for_children(pkg *p);
 
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
@@ -326,7 +327,8 @@ class engine : unmovable {
   std::once_flag default_shell_task_once_;
   std::atomic<task_state> default_shell_state_{ task_state::NOT_READY };
   default_shell_decl default_shell_;  // the function's answer
-  std::optional<default_shell_decl> adopted_shell_;  // shell_for_children of the envy above
+  std::optional<default_shell_decl>
+      adopted_shell_;  // shell_for_children of the envy above
   std::unique_ptr<pkg> default_shell_consumer_;
 
   // Depot state machine: importers block on the global condition until READY/

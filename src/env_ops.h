@@ -46,8 +46,8 @@ inline constexpr char kEnvRunCommands[]{ "ENVY_RUN_COMMANDS" };
 // its own to the children it starts meanwhile, so a command they run skips its install
 // pass rather than wait on that lock.
 inline constexpr char kEnvInstalling[]{ "ENVY_INSTALLING" };
-// DEFAULT_SHELL as the package work above found it, per manifest: what a script's ENV would
-// make of it is another shell (engine::shell_for_children).
+// DEFAULT_SHELL as the package work above found it, per manifest: what a script's ENV
+// would make of it is another shell (engine::shell_for_children).
 inline constexpr char kEnvRunShell[]{ "ENVY_RUN_SHELL" };
 // What started a process and waits for it, per manifest (pkg_runs_above). Like the four
 // before it, JSON (run_chain.h).

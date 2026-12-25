@@ -1303,7 +1303,8 @@ void engine::run_default_shell_step() {
                      .run_dir = manifest_->project_root,
                      .lock = nullptr,
                      .builtin_shell = true };
-  default_shell_ = adopted_shell_ ? *adopted_shell_ : manifest_->run_default_shell_fn(&ctx);
+  default_shell_ =
+      adopted_shell_ ? *adopted_shell_ : manifest_->run_default_shell_fn(&ctx);
   default_shell_state_ = task_state::READY;
 
   ENVY_TRACE(default_shell_resolved,

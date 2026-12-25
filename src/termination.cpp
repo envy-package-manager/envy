@@ -483,7 +483,8 @@ void end_tree(script_tree &tree, process_table &table) {
   if (::write(STDIN_FILENO, &byte, 1) != 1) { ::_exit(1); }
   while (::read(STDIN_FILENO, &byte, 1) == -1 && errno == EINTR) {}
 
-  for (auto const &s : slots()) {  // a child names itself before it closes its copy of link
+  for (auto const &s :
+       slots()) {  // a child names itself before it closes its copy of link
     if (pid_t const child{ s.child.load() }; s.used.load() && child > 0) {
       s_phases.add(s, child);
     }

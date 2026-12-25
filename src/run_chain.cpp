@@ -144,17 +144,16 @@ std::string run_chain_with_shell(std::string_view raw,
   picojson::object entry;
   entry["digest"] = picojson::value{ digest };
   entry["key"] = picojson::value{ shell.key };
-  envy::visit(match{ [&](shell_choice c) {
-                      entry["builtin"] = picojson::value{ static_cast<double>(c) };
-                    },
-                     [&](custom_shell_file const &f) {
-                       entry["file"] = array(f.argv);
-                       entry["ext"] = picojson::value{ f.ext };
-                     },
-                     [&](custom_shell_inline const &i) {
-                       entry["inline"] = array(i.argv);
-                     } },
-              shell_resolve_default(&shell.value));
+  envy::visit(
+      match{ [&](shell_choice c) {
+              entry["builtin"] = picojson::value{ static_cast<double>(c) };
+            },
+             [&](custom_shell_file const &f) {
+               entry["file"] = array(f.argv);
+               entry["ext"] = picojson::value{ f.ext };
+             },
+             [&](custom_shell_inline const &i) { entry["inline"] = array(i.argv); } },
+      shell_resolve_default(&shell.value));
   auto all{ parsed_as<picojson::object>(raw) };
   all[key] = picojson::value{ std::move(entry) };
   return picojson::value{ std::move(all) }.serialize();

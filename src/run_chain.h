@@ -19,7 +19,8 @@ namespace envy {
 //   COMMANDS install passes that covered a manifest, valid while its inputs still digest
 //   the same;
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
-// - kEnvRunShell: { key: { "digest": hex, "key": hex, "builtin" | "file" | "inline": ... } },
+// - kEnvRunShell: { key: { "digest": hex, "key": hex, "builtin" | "file" | "inline": ... }
+// },
 //   the shell its packages get, valid as the first is;
 // - kEnvInstalling: [key...], the installs holding a manifest's install lock;
 // - kEnvRunsAbove: { key: [mark...] }, the package work that started this process.
