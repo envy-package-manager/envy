@@ -181,8 +181,9 @@ std::optional<std::filesystem::path> shell_find_executable(
 // argv is UTF-8, which Windows decodes; POSIX passes the bytes through.
 int shell_exec(std::vector<std::string> const &argv);
 
-// A program envy talks to over its stdin and stdout, as `ssh` to a git server. In a session
-// of its own with no terminal, so it can't prompt; it and all it started end with this.
+// A program envy talks to over its stdin and stdout, as `ssh` to a git server. In a
+// session of its own with no terminal, so it can't prompt; it and all it started end with
+// this.
 class shell_pipe : unmovable {
  public:
   // argv[0] is a path, not searched for. `env` is its whole environment.

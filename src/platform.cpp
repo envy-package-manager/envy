@@ -177,9 +177,7 @@ void flush_tree(std::filesystem::path const &dir) {
     std::error_code gone;
     if (fs::is_regular_file(it->symlink_status(gone))) { files.push_back(it->path()); }
   }
-  if (ec) {
-    throw_system_error(ec.value(), ec.category(), { "Failed to flush: ", dir });
-  }
+  if (ec) { throw_system_error(ec.value(), ec.category(), { "Failed to flush: ", dir }); }
   parallel_for(files.size(), kFlushers, [&](std::size_t i) {
     flush_file(files[i], false);
   });

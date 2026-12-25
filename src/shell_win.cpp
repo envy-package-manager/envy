@@ -729,8 +729,8 @@ BOOL WINAPI leave_ctrl_to_child(DWORD type) {
 }
 
 // A child with three handles for its stdio and no others, as envy's POSIX path closes
-// every descriptor above stderr. bInheritHandles alone passes every inheritable handle in the
-// process. CRT and iostream opens are inheritable, so that includes a sibling's
+// every descriptor above stderr. bInheritHandles alone passes every inheritable handle in
+// the process. CRT and iostream opens are inheritable, so that includes a sibling's
 // half-written download, an archive mid-extract, and another shell's pipe. The child holds
 // them until it exits. Until then a rename, delete, or share-read open of such a file
 // fails with a sharing violation (#401), and the pipe stays open.
@@ -785,11 +785,10 @@ void start_child(child_spec spec, handle_closer &process, handle_closer &group) 
       &pi) };
   if (!created) {
     DWORD const err{ ::GetLastError() };  // before the message's own calls change it
-    throw_system_error(err,
-                       std::system_category(),
-                       { "cannot run ",
-                         shown,
-                         spec.cwd ? " in " + spec.cwd->string() : std::string{} });
+    throw_system_error(
+        err,
+        std::system_category(),
+        { "cannot run ", shown, spec.cwd ? " in " + spec.cwd->string() : std::string{} });
   }
 
   process.reset(pi.hProcess);
@@ -848,9 +847,7 @@ void make_talk_pipe(handle_closer &ours, handle_closer &childs, bool child_reads
                                     FILE_ATTRIBUTE_NORMAL,
                                     nullptr) };
   if (other == INVALID_HANDLE_VALUE) {
-    throw_system_error(::GetLastError(),
-                       std::system_category(),
-                       { "cannot open a pipe" });
+    throw_system_error(::GetLastError(), std::system_category(), { "cannot open a pipe" });
   }
   childs.reset(other);
 }
@@ -1057,18 +1054,17 @@ shell_result shell_run(std::string_view script, shell_run_cfg const &cfg) {
       },
       cfg.shell) };
   handle_closer process, group;
-  start_child({ .application = nullptr,
-                .command_line = { command_line.c_str(),
-                                  command_line.c_str() + command_line.size() + 1 },
-                .env = cfg.env,
-                .cwd = cfg.cwd,
-                .stdio = { stdin_handle.get(),
-                           stdout_write_end.get(),
-                           stderr_write_end.get() },
-                .console = interactive,
-                .detached = cfg.terminal == shell_terminal::DETACHED },
-              process,
-              group);
+  start_child(
+      { .application = nullptr,
+        .command_line = { command_line.c_str(),
+                          command_line.c_str() + command_line.size() + 1 },
+        .env = cfg.env,
+        .cwd = cfg.cwd,
+        .stdio = { stdin_handle.get(), stdout_write_end.get(), stderr_write_end.get() },
+        .console = interactive,
+        .detached = cfg.terminal == shell_terminal::DETACHED },
+      process,
+      group);
 
   // Parent no longer needs these handles
   stdin_handle.reset();

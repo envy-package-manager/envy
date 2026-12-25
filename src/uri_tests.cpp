@@ -80,9 +80,7 @@ TEST_CASE("classify_uri: ssh is git with or without .git; scp:// never is") {
   expect_uri("git@host.example.com:org/repo",
              envy::uri_scheme::GIT,
              "git@host.example.com:org/repo");
-  expect_uri("pkgs/a@1/x:y",
-             envy::uri_scheme::LOCAL_FILE_RELATIVE,
-             "pkgs/a@1/x:y");
+  expect_uri("pkgs/a@1/x:y", envy::uri_scheme::LOCAL_FILE_RELATIVE, "pkgs/a@1/x:y");
 }
 
 TEST_CASE("classify_uri detects local file schemes") {

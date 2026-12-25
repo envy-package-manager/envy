@@ -209,7 +209,7 @@ void check_exit(ssh_transport &t) {
             "` first";
   }
   if (t.answered || !code) { throw ssh_failure{ GIT_ERROR_NET, said }; }  // cut off
-  if (code == 255 && !git_ssh_refused(said)) {                   // ssh's own failure
+  if (code == 255 && !git_ssh_refused(said)) {  // ssh's own failure
     throw ssh_failure{ GIT_ERROR_NET,
                        "failed to connect to " + t.target.host + ": " + said };
   }
@@ -312,9 +312,8 @@ int transport_close(git_smart_subtransport *base) noexcept {
 
 int make_transport(git_transport **out, git_remote *remote, void *) noexcept {
   git_smart_subtransport_definition definition{
-    .callback = [](git_smart_subtransport **made,
-                   git_transport *,
-                   void *param) noexcept -> int {
+    .callback =
+        [](git_smart_subtransport **made, git_transport *, void *param) noexcept -> int {
       auto *const t{ new (std::nothrow) ssh_transport{} };
       if (!t) {
         git_error_set_oom();
@@ -454,9 +453,9 @@ std::vector<std::string> git_ssh_args(std::string_view program,
 
 bool git_ssh_refused(std::string_view said) {
   constexpr std::array<std::string_view, 9> kAnswers{
-    "ermission denied",       "erification failed",     "oo many authentication",
-    "no matching",            "ad configuration",       "ad owner or permissions",
-    "nknown option",          "llegal option",          "authentication methods available"
+    "ermission denied", "erification failed", "oo many authentication",
+    "no matching",      "ad configuration",   "ad owner or permissions",
+    "nknown option",    "llegal option",      "authentication methods available"
   };
   return std::ranges::any_of(kAnswers, [&](std::string_view answer) {
     return said.find(answer) != std::string_view::npos;
