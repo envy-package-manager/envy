@@ -102,6 +102,64 @@ std::string run_chain_with_installed(std::string_view raw,
   return picojson::value{ std::move(all) }.serialize();
 }
 
+std::optional<default_shell_decl> run_chain_shell(std::string_view raw,
+                                                  std::string const &key,
+                                                  std::string const &digest) {
+  auto const all{ parsed_as<picojson::object>(raw) };
+  auto const it{ all.find(key) };
+  if (it == all.end() || !it->second.is<picojson::object>()) { return std::nullopt; }
+  picojson::value const &entry{ it->second };
+  auto const text{ [&](char const *name) {
+    auto const &v{ entry.get(name) };
+    return v.is<std::string>() ? v.get<std::string>() : std::string{};
+  } };
+  auto const argv{ [&](char const *name) {
+    std::vector<std::string> out;
+    if (auto const &v{ entry.get(name) }; v.is<picojson::array>()) {
+      for (auto const &arg : v.get<picojson::array>()) { out.push_back(arg.to_str()); }
+    }
+    return out;
+  } };
+  if (text("digest") != digest) { return std::nullopt; }
+  default_shell_decl shell{ .key = text("key") };
+  if (auto file{ argv("file") }; !file.empty()) {
+    shell.value = custom_shell{ custom_shell_file{ std::move(file), text("ext") } };
+  } else if (auto line{ argv("inline") }; !line.empty()) {
+    shell.value = custom_shell{ custom_shell_inline{ std::move(line) } };
+  } else if (auto const &choice{ entry.get("builtin") }; choice.is<double>()) {
+    shell.value = static_cast<shell_choice>(static_cast<int>(choice.get<double>()));
+  } else {
+    return std::nullopt;
+  }
+  return shell;
+}
+
+std::string run_chain_with_shell(std::string_view raw,
+                                 std::string const &key,
+                                 std::string const &digest,
+                                 default_shell_decl const &shell) {
+  auto const array{ [](std::vector<std::string> const &argv) {
+    return picojson::value{ picojson::array{ argv.begin(), argv.end() } };
+  } };
+  picojson::object entry;
+  entry["digest"] = picojson::value{ digest };
+  entry["key"] = picojson::value{ shell.key };
+  envy::visit(match{ [&](shell_choice c) {
+                      entry["builtin"] = picojson::value{ static_cast<double>(c) };
+                    },
+                     [&](custom_shell_file const &f) {
+                       entry["file"] = array(f.argv);
+                       entry["ext"] = picojson::value{ f.ext };
+                     },
+                     [&](custom_shell_inline const &i) {
+                       entry["inline"] = array(i.argv);
+                     } },
+              shell_resolve_default(&shell.value));
+  auto all{ parsed_as<picojson::object>(raw) };
+  all[key] = picojson::value{ std::move(entry) };
+  return picojson::value{ std::move(all) }.serialize();
+}
+
 bool run_marker_covers(std::optional<run_marker> const &have, run_marker const &want) {
   return have &&
          (have->all || (!want.all && std::ranges::all_of(want.queries, [&](auto &q) {

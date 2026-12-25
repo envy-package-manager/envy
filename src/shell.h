@@ -58,8 +58,9 @@ struct default_shell_decl {
   bool is_function{ false };
   default_shell_cfg_t value;  // set only when !is_function
   std::string key;            // for hashes, less `depends`; empty: the platform built-in
-  std::set<std::string> unkeyed_env;  // what the function that gave this read as it ran,
-  std::set<std::filesystem::path> unkeyed_files;  // less files the function's key counts
+  std::vector<std::filesystem::path> keyed_files;  // those whose content `key` counts
+  std::set<std::string> read_env;                  // what the function that gave this
+  std::set<std::filesystem::path> read_files;      // read as it ran
 };
 
 // The platform's built-in shell: envy.run's absent DEFAULT_SHELL.

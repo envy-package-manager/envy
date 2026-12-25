@@ -82,6 +82,13 @@ bool pkg_runs_above(pkg const *p, std::string_view work) {
   return runs_above(p->eng, p->key.canonical() + std::string{ work });
 }
 
+std::optional<default_shell_decl> pkg_shell_from_above(manifest const &m) {
+  auto const live{ shell_getenv() };
+  auto const *const v{ env_get(live, kEnvRunShell) };
+  return v ? run_chain_shell(*v, run_chain_key(m.manifest_path), m.inputs_digest)
+           : std::nullopt;
+}
+
 bool pkg_shell_above(engine const &eng) { return runs_above(&eng, kWorkShell); }
 
 platform::file_lock::contended_cb_t pkg_lock_wait(pkg const *p,
@@ -221,10 +228,20 @@ shell_env_t pkg_env_for_phase(pkg *p,
     at["root"] = picojson::value{ util_path_to_utf8(root) };
     at["roots"] = picojson::value{ std::move(roots) };
     at["hash"] = picojson::value{ pkg_cache_hash(*p) };
-    at["shell"] = picojson::value{ p->eng->hashed_shell(*p) };
     env_put(env, kEnvPhase, picojson::value{ std::move(at) }.serialize());
     if (p->cache_ptr->root_overridden()) {  // the scripts' launcher finds this run's envy
       env_put(env, "ENVY_CACHE_ROOT", util_path_to_utf8(p->cache_ptr->root()));
+    }
+  }
+  if (m && phase >= pkg_phase::pkg_fetch) {
+    if (auto const shell{ p->eng->shell_for_children(p) }; shell && shell->value) {
+      std::string const *const above{ env_get(env, kEnvRunShell) };
+      env_put(env,
+              kEnvRunShell,
+              run_chain_with_shell(above ? *above : std::string{},
+                                   run_chain_key(m->manifest_path),
+                                   m->inputs_digest,
+                                   *shell));
     }
   }
   if (m) {

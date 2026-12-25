@@ -148,8 +148,9 @@ class engine : unmovable {
   // whatever could make `p` a bootstrap package has loaded.
   std::string hashed_shell(pkg const &p);
 
-  // In a phase's script: the key that phase's envy found, whose environment this isn't.
-  void adopt_shell_key(std::string key) { adopted_shell_key_ = std::move(key); }
+  // The shell and key packages outside every bootstrap closure get, for an envy that `p`'s
+  // scripts run: under their ENV, DEFAULT_SHELL may come out as another. nullopt if unknown.
+  std::optional<default_shell_decl> shell_for_children(pkg *p);
 
   // Whether `p`'s shell resolves now, without running a DEFAULT_SHELL function.
   bool default_shell_known(pkg const *p) const;
@@ -325,7 +326,7 @@ class engine : unmovable {
   std::once_flag default_shell_task_once_;
   std::atomic<task_state> default_shell_state_{ task_state::NOT_READY };
   default_shell_decl default_shell_;  // the function's answer
-  std::optional<std::string> adopted_shell_key_;
+  std::optional<default_shell_decl> adopted_shell_;  // shell_for_children of the envy above
   std::unique_ptr<pkg> default_shell_consumer_;
 
   // Depot state machine: importers block on the global condition until READY/

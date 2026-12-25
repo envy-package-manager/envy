@@ -52,6 +52,36 @@ TEST_CASE("run_chain_with_installed keeps other manifests' passes") {
   CHECK(run_chain_installed(ab, kB, "db"));
 }
 
+TEST_CASE("run_chain_shell reads back what run_chain_with_shell records") {
+  auto const same{ [](default_shell_cfg_t const &a, default_shell_cfg_t const &b) {
+    return run_chain_with_shell("", "", "", { .value = a }) ==
+           run_chain_with_shell("", "", "", { .value = b });
+  } };
+  std::array<default_shell_cfg_t, 3> const shells{
+    shell_choice::sh,
+    custom_shell{ custom_shell_file{ { "/opt/J\xC3\xB6rg/tcl", "a b", "" }, ".tcl" } },
+    custom_shell{ custom_shell_inline{ { "/bin/sh", "-c" } } }
+  };
+  std::string raw;
+  for (std::size_t i{ 0 }; i < shells.size(); ++i) {
+    CAPTURE(i);
+    raw = run_chain_with_shell(raw, kA, "d1", { .value = shells[i], .key = "k" });
+    raw = run_chain_with_shell(raw, kB, "d2", { .value = shells[0] });
+    auto const got{ run_chain_shell(raw, kA, "d1") };
+    REQUIRE(got);
+    CHECK(got->key == "k");
+    CHECK(same(got->value, shells[i]));
+    CHECK_FALSE(same(got->value, shells[(i + 1) % shells.size()]));
+    CHECK(run_chain_shell(raw, kB, "d2"));
+    CHECK_FALSE(run_chain_shell(raw, kA, "d2"));
+  }
+  for (std::string const junk :
+       { "", "[]", "{\"/p/a/envy.lua\":1}", "{\"/p/a/envy.lua\":{\"digest\":\"d1\"}}" }) {
+    CAPTURE(junk);
+    CHECK_FALSE(run_chain_shell(junk, kA, "d1"));
+  }
+}
+
 TEST_CASE("run_chain values nested past a few levels count as absent") {
   // picojson recurses per level: a hostile env value must not reach it.
   std::string const deep_array(100000, '[');

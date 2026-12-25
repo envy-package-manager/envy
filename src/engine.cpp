@@ -393,6 +393,10 @@ engine::engine(cache &cache, manifest const *manifest, platform_target target)
       default_shell_decl_(manifest ? manifest->get_default_shell() : default_shell_decl{}),
       core_(make_trace_observer()) {
   if (!manifest) { return; }
+  adopted_shell_ = pkg_shell_from_above(*manifest);
+  if (adopted_shell_ && !default_shell_decl_.is_function) {
+    default_shell_decl_.value = adopted_shell_->value;
+  }
   for (pkg_cfg const *cfg : manifest->packages) {
     if (cfg->setup && util_platform_matches(cfg->platforms, platform::host())) {
       manifest_setups_.emplace_back(*cfg, cfg);
@@ -1175,10 +1179,20 @@ resolved_shell engine::default_shell(pkg const *p) {
 std::string engine::hashed_shell(pkg const &p) {
   default_shell_decl const &d{ default_shell_decl_ };
   if (!p.runs_scripts || (d.is_function && builtin_shell_only(&p))) { return {}; }
+  if (adopted_shell_) { return adopted_shell_->key; }
   if (!d.is_function || !d.depends.empty()) { return d.key; }
-  if (adopted_shell_key_) { return *adopted_shell_key_; }
   default_shell(&p);
   return default_shell_.key;
+}
+
+std::optional<default_shell_decl> engine::shell_for_children(pkg *p) {
+  default_shell_decl const &d{ default_shell_decl_ };
+  if (adopted_shell_ || !d.is_function) { return adopted_shell_ ? adopted_shell_ : d; }
+  if (builtin_shell_only(p)) { return std::nullopt; }
+  settle_default_shell(p);
+  if (default_shell_state_ != task_state::READY) { return std::nullopt; }
+  return default_shell_decl{ .value = default_shell_.value,
+                             .key = d.depends.empty() ? default_shell_.key : d.key };
 }
 
 void engine::settle_default_shell(pkg *p) {
@@ -1251,7 +1265,7 @@ void engine::start_shared_task(char const *key) {
 }
 
 void engine::run_default_shell_step() {
-  if (pkg_shell_above(*this)) {
+  if (!adopted_shell_ && pkg_shell_above(*this)) {
     throw_runtime_error(
         { "DEFAULT_SHELL's function runs an envy that needs DEFAULT_SHELL: "
           "to use a package there, name it in DEPENDS" });
@@ -1289,7 +1303,7 @@ void engine::run_default_shell_step() {
                      .run_dir = manifest_->project_root,
                      .lock = nullptr,
                      .builtin_shell = true };
-  default_shell_ = manifest_->run_default_shell_fn(&ctx);
+  default_shell_ = adopted_shell_ ? *adopted_shell_ : manifest_->run_default_shell_fn(&ctx);
   default_shell_state_ = task_state::READY;
 
   ENVY_TRACE(default_shell_resolved,
@@ -1299,9 +1313,11 @@ void engine::run_default_shell_step() {
 
   if (default_shell_decl_.depends.empty()) { return; }  // keyed by what it returned
   std::vector<std::string> unseen;
-  for (auto const &name : default_shell_.unkeyed_env) { unseen.push_back("$" + name); }
-  for (auto const &file : default_shell_.unkeyed_files) {
-    if (!util_path_inside(file, cache_root())) {  // else a dependency's, so in its hash
+  for (auto const &name : default_shell_.read_env) { unseen.push_back("$" + name); }
+  for (auto const &file : default_shell_.read_files) {
+    auto const &keyed{ default_shell_decl_.keyed_files };
+    if (std::ranges::find(keyed, file) == keyed.end() &&
+        !util_path_inside(file, cache_root())) {  // else a dependency's, so in its hash
       unseen.push_back(util_path_to_utf8(file));
     }
   }

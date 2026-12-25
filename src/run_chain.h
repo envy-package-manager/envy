@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shell.h"
+
 #include "picojson.h"
 
 #include <filesystem>
@@ -17,6 +19,8 @@ namespace envy {
 //   COMMANDS install passes that covered a manifest, valid while its inputs still digest
 //   the same;
 // - kEnvRunCommands: { key: [name...] }, the COMMANDS running;
+// - kEnvRunShell: { key: { "digest": hex, "key": hex, "builtin" | "file" | "inline": ... } },
+//   the shell its packages get, valid as the first is;
 // - kEnvInstalling: [key...], the installs holding a manifest's install lock;
 // - kEnvRunsAbove: { key: [mark...] }, the package work that started this process.
 
@@ -46,6 +50,15 @@ std::string run_chain_with_installed(std::string_view raw,
 // Whether `have` installed everything `want` asks for.
 bool run_marker_covers(std::optional<run_marker> const &have, run_marker const &want);
 run_marker run_marker_merged(std::optional<run_marker> have, run_marker const &want);
+
+// A shell's `value` and `key` recorded for a manifest.
+std::optional<default_shell_decl> run_chain_shell(std::string_view raw,
+                                                  std::string const &key,
+                                                  std::string const &digest);
+std::string run_chain_with_shell(std::string_view raw,
+                                 std::string const &key,
+                                 std::string const &digest,
+                                 default_shell_decl const &shell);
 
 bool run_chain_running(std::string_view raw,
                        std::string const &key,

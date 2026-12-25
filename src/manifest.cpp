@@ -1100,11 +1100,24 @@ namespace {
 default_shell_decl shell_value_decl(sol::object const &obj,
                                     char const *context,
                                     std::filesystem::path const &project_root) {
-  auto shell{ default_shell_from_lua(obj, context) };
-  auto const *const choice{ std::get_if<shell_choice>(&shell) };
-  bool const builtin{ choice && *choice == kShellPlatformDefault };
+  default_shell_cfg_t shell{ default_shell_from_lua(obj, context) };
+  sol::state_view lua{ obj.lua_state() };
+  sol::object const parsed{ envy::visit(  // `obj` may have answered through __index
+      match{ [&](shell_choice c) {
+              return c == kShellPlatformDefault
+                         ? sol::object{ sol::lua_nil }
+                         : sol::make_object(lua, static_cast<int>(c));
+            },
+             [&](custom_shell_file const &f) -> sol::object {
+               return lua.create_table_with("file", sol::as_table(f.argv), "ext", f.ext);
+             },
+             [&](custom_shell_inline const &i) -> sol::object {
+               return lua.create_table_with("inline", sol::as_table(i.argv));
+             } },
+      shell_resolve_default(&shell)) };
   return { .value = std::move(shell),
-           .key = builtin ? std::string{} : sol_util_fingerprint(obj, project_root) };
+           .key = parsed.valid() ? sol_util_fingerprint(parsed, project_root)
+                                 : std::string{} };
 }
 
 }  // namespace
@@ -1118,9 +1131,9 @@ default_shell_decl manifest::get_default_shell() const {
   if (!default_shell_obj.valid()) { return {}; }
 
   auto const function{ [&](sol::object const &fn, std::vector<std::string> depends) {
-    return default_shell_decl{ .depends = std::move(depends),
-                               .is_function = true,
-                               .key = sol_util_fingerprint(fn, project_root) };
+    default_shell_decl d{ .depends = std::move(depends), .is_function = true };
+    d.key = sol_util_fingerprint(fn, project_root, &d.keyed_files);
+    return d;
   } };
   auto const value{ [&](sol::object const &obj, char const *context) {
     return shell_value_decl(obj, context, project_root);
@@ -1199,15 +1212,11 @@ default_shell_decl manifest::run_default_shell_fn(void *phase_ctx) const {
     throw_runtime_error({ "DEFAULT_SHELL function failed: ", err.what() });
   }
 
-  std::vector<std::filesystem::path> keyed;
-  sol_util_fingerprint(shell_func, project_root, &keyed);
-  std::erase_if(files,
-                [&](auto const &f) { return std::ranges::find(keyed, f) != keyed.end(); });
   auto decl{
     shell_value_decl(result.get<sol::object>(), "DEFAULT_SHELL function", project_root)
   };
-  decl.unkeyed_env = std::move(env);
-  decl.unkeyed_files = std::move(files);
+  decl.read_env = std::move(env);
+  decl.read_files = std::move(files);
   return decl;
 }
 

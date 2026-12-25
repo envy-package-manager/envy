@@ -56,7 +56,6 @@ void termination_unlist_temp(temp_slot *) {}
 #include <span>
 #include <string>
 #include <system_error>
-#include <utility>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -381,9 +380,21 @@ void remove_temps() {
   }
 }
 
+constinit std::atomic<pid_t> s_watcher{ 0 };  // as a slot's child
+
+// With no script left to watch. Reaped: where no init is, an orphan stays a zombie.
+void stop_watcher() {
+  pid_t const pid{ settled(s_watcher, kForking) };
+  if (pid <= 0) { return; }
+  ::kill(pid, SIGKILL);
+  while (::waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
+  s_watcher.store(0);
+}
+
 void on_ending_signal(int sig) {
   if (s_dying.exchange(true)) { park(); }  // another thread got here first
   end_scripts(sig);
+  stop_watcher();
   tui::pause_from_signal();
   remove_temps();
   ::_exit(128 + sig);
@@ -472,27 +483,13 @@ void end_tree(script_tree &tree, process_table &table) {
   if (::write(STDIN_FILENO, &byte, 1) != 1) { ::_exit(1); }
   while (::read(STDIN_FILENO, &byte, 1) == -1 && errno == EINTR) {}
 
-  for (auto const &s : slots()) {
-    if (!s.used.load()) { continue; }
-    if (pid_t const child{ settled(s.child, kForking) }; child > 0) {
+  for (auto const &s : slots()) {  // a child names itself before it closes its copy of link
+    if (pid_t const child{ s.child.load() }; s.used.load() && child > 0) {
       s_phases.add(s, child);
     }
   }
   end_tree(s_phases, s_table);
   ::_exit(0);
-}
-
-struct watcher {
-  int link{ -1 };  // closed by envy's end, or by its exec
-  pid_t pid{ 0 };
-};
-constinit watcher s_watcher{};
-
-// Waits for it, too: in a container without an init, an orphan stays a zombie.
-void stop_watcher() {
-  auto const [link, pid]{ std::exchange(s_watcher, {}) };
-  if (link != -1) { ::close(link); }
-  while (pid > 0 && ::waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
 }
 
 // Returns once it watches. Throws if it can't: a script must not start without it.
@@ -514,15 +511,17 @@ void start_watcher() {
   ::fcntl(link[0], F_SETFD, FD_CLOEXEC);
 
   signals_blocked const quiet;
+  s_watcher.store(kForking);
   pid_t const pid{ ::fork() };
   if (pid == 0) { watch(link[1]); }
   int const error{ pid == -1 ? errno : ECHILD };
-  ::close(link[1]);
-  s_watcher = { .link = link[0], .pid = pid };
+  s_watcher.store(std::max(pid, 0));
+  ::close(link[1]);  // the other end closes with envy, or as it execs
   char byte;
   ssize_t got;
   while ((got = ::read(link[0], &byte, 1)) == -1 && errno == EINTR) {}
   if (got != 1) {  // it is no more
+    ::close(link[0]);
     stop_watcher();
     fail(error);
   }
