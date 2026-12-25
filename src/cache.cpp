@@ -630,10 +630,8 @@ void cache::scoped_entry_lock::mark_install_complete() {
   auto const now{ m->preserve_fetch_ ? fetched_items(fetch_dir())
                                      : std::set<fetched_item>{} };
   auto const &was{ m->fetched_ };
-  bool const keeps_fetch{ !was.empty() && std::includes(now.begin(),
-                                                        now.end(),
-                                                        was.begin(),
-                                                        was.end()) };
+  bool const keeps_fetch{ !was.empty() &&
+                          std::includes(now.begin(), now.end(), was.begin(), was.end()) };
   if (keeps_fetch) {
     for (auto const &item : now) {
       if (!was.contains(item)) { drop_dir(item.where); }
