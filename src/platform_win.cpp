@@ -431,11 +431,12 @@ void flush_file(std::filesystem::path const &file, bool barrier) {
     if (locked) { ::SetFileAttributesW(file.c_str(), attrs); }
     if (opened != ERROR_SUCCESS) { return opened; }
 
-    // FlushFileBuffers empties the disk's own cache too, which once for all files will do.
-    constexpr ULONG kNoSync{ 0x2 };  // FLUSH_FLAGS_NO_SYNC; NTFS and ReFS know it
+    // Only the data: the metadata is in NTFS's log, in order, and the barrier's
+    // FlushFileBuffers writes that and empties the disk's own cache, once for all files.
+    constexpr ULONG kDataOnly{ 0x1 };  // FLUSH_FLAGS_FILE_DATA_ONLY, which NTFS knows
     IO_STATUS_BLOCK io{};
     bool const flushed{ (!barrier &&
-                         ::NtFlushBuffersFileEx(h, kNoSync, nullptr, 0, &io) >= 0) ||
+                         ::NtFlushBuffersFileEx(h, kDataOnly, nullptr, 0, &io) >= 0) ||
                         ::FlushFileBuffers(h) };
     DWORD const err{ flushed ? DWORD{ ERROR_SUCCESS } : ::GetLastError() };
     ::CloseHandle(h);
