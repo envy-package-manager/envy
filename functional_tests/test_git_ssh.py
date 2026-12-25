@@ -21,6 +21,7 @@ from pathlib import Path
 from . import test_config
 from .env import EnvyTestCase
 from .test_fetch_git_submodules import _git, _Repos
+from .test_script_processes import alive
 
 # `mode` names what this far end does. Its argv is what envy passed; the last is a command
 # line for a POSIX shell.
@@ -223,12 +224,12 @@ FETCH = { source = "ssh://git@example.test/payload", ref = "main" }
         run, retries = self.failure("silent", ENVY_GIT_TIMEOUT_MS="1000")
         self.assertIn("timed out", run.stderr)
         self.assertEqual(["timeout"], retries)
-        if sys.platform != "win32":  # where os.kill(pid, 0) is no probe
+        if sys.platform != "win32":  # where `alive` cannot tell
             for call in self.calls():
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(call["pid"], 0)
+                self.await_condition(lambda: not alive(call["pid"]), "ssh end", timeout=5)
 
     @unittest.skipIf(sys.platform == "win32", "Windows has places to look besides PATH")
+    @unittest.skipIf(os.environ.get("ENVY_TEST_WRAPPER"), "the wrapper needs PATH")
     def test_no_ssh_says_what_to_install(self):
         empty = self.make_temp_dir("empty")
         run, _ = self.fetch("ssh://git@example.test/r", PATH=str(empty))

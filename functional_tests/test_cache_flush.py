@@ -13,7 +13,12 @@ from .env import EnvyTestCase
 
 _SPEC = """IDENTITY = "{identity}"
 FETCH = {{ source = "{source}", sha256 = "{sha256}" }}
-STAGE = {{ strip = 0 }}
+INSTALL = function(install_dir, stage_dir, fetch_dir, tmp_dir, options)
+  envy.copy(stage_dir, install_dir)
+  local tool = install_dir .. "/bin/deep/tool.sh"
+  envy.run(envy.PLATFORM == "windows" and "Set-ItemProperty '" .. tool .. "' IsReadOnly $true"
+           or "chmod 444 '" .. tool .. "'")  -- which Windows opens for no write, a flush's too
+end
 """
 
 
@@ -21,11 +26,9 @@ class TestCacheFlush(EnvyTestCase):
     def test_every_entry_is_flushed_before_it_is_complete(self):
         payload = self.work / "tool.sh"
         payload.write_text("#!/bin/sh\n", encoding="utf-8")
-        payload.chmod(0o444)  # which Windows opens for no write, a flush included
         served = self.make_temp_dir("serve")
         with tarfile.open(served / "tool.tar.gz", "w:gz") as tf:
             tf.add(payload, arcname="bin/deep/tool.sh")
-        payload.chmod(0o644)  # or Windows won't delete it
         url = self.serve_directory(served)
         spec = _SPEC.format(
             identity="test.flushed@v1", source=f"{url}/tool.tar.gz",
