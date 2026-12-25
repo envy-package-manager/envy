@@ -67,6 +67,12 @@ bool looks_like_scp_uri(std::string_view uri) {
          user_host.find('/') == std::string_view::npos;  // "a@b/c:d" is a path
 }
 
+// What follows "[user@]host:", whose host may be a [v6::address] or a [host:port].
+std::string_view scp_path(std::string_view uri) {
+  auto const open{ uri.find('[') };
+  return uri.substr(uri.find(':', open < uri.find(':') ? uri.find(']', open) : 0) + 1);
+}
+
 bool is_drive_letter_path(std::string_view path) {
   if (path.size() < 2) { return false; }
 
@@ -238,7 +244,7 @@ std::string uri_extract_filename(std::string_view uri) {
       return uri_percent_decode(strip_file_scheme(uri));
     }
     if (is_url(uri)) { return uri_percent_decode(strip_query_and_fragment(uri)); }
-    if (looks_like_scp_uri(uri)) { return std::string{ uri.substr(uri.find(':') + 1) }; }
+    if (looks_like_scp_uri(uri)) { return std::string{ scp_path(uri) }; }
     return std::string{ uri };
   }() };
 

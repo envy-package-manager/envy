@@ -22,10 +22,6 @@
 #include <system_error>
 #include <utility>
 
-#ifdef _WIN32
-#include <shellapi.h>
-#endif
-
 namespace envy {
 namespace {
 
@@ -39,15 +35,13 @@ struct ssh_failure : std::runtime_error {
 };
 
 std::string env_or_empty(shell_env_t const &env, char const *name) {
-  auto const it{ env.find(name) };
-  return it == env.end() ? std::string{} : it->second;
-}
-
-// PATH as Windows spells it is Path, and its names match in any case.
-std::string path_list(shell_env_t const &env) {
-  auto const it{ std::ranges::find_if(env, [](auto const &e) {
-    return util_iequals_ascii(e.first, "PATH");
+#ifdef _WIN32  // where names match in any case, and PATH is spelled Path
+  auto const it{ std::ranges::find_if(env, [&](auto const &e) {
+    return util_iequals_ascii(e.first, name);
   }) };
+#else
+  auto const it{ env.find(name) };
+#endif
   return it == env.end() ? std::string{} : it->second;
 }
 
@@ -67,20 +61,6 @@ std::string configured_command(git_remote *remote) {
 }
 
 #ifdef _WIN32
-
-// Split as Windows splits a command line: no sh is at hand to do it as git would.
-std::vector<std::string> split_command(std::string const &command) {
-  int n{ 0 };
-  std::unique_ptr<LPWSTR, decltype(&::LocalFree)> const words{
-    ::CommandLineToArgvW(util_path_from_utf8(command).c_str(), &n),
-    ::LocalFree
-  };
-  std::vector<std::string> out;
-  for (int i{ 0 }; words && i < n; ++i) {
-    out.push_back(util_path_to_utf8(words.get()[i]));
-  }
-  return out;
-}
 
 // Where Windows' own OpenSSH client and Git for Windows', which PATH often omits, install.
 std::string install_dirs() {
@@ -138,28 +118,21 @@ std::vector<std::string> ssh_argv(git_remote *remote,
                                   git_ssh_target const &target,
                                   shell_env_t const &env,
                                   milliseconds connect) {
-  std::string const path{ path_list(env) };
+  std::string const path{ env_or_empty(env, "PATH") };
   std::string const command{ [&] {
     auto const set{ env_or_empty(env, "GIT_SSH_COMMAND") };
     return set.empty() ? configured_command(remote) : set;
   }() };
 
-  std::vector<std::string> argv;
-  std::string program{ "ssh" };
-#ifdef _WIN32
-  if (!command.empty()) { argv = split_command(command); }
-#else
-  if (!command.empty()) {  // sh splits it, and appends what follows its $0
-    program = command.substr(0, command.find_first_of(" \t\n"));
-    argv = { "/bin/sh", "-c", command + " \"$@\"", program };
+  auto argv{ git_ssh_words(command) };
+  [[maybe_unused]] bool const commanded{ !argv.empty() };
+  if (!commanded) {
+    auto const set{ env_or_empty(env, "GIT_SSH") };
+    argv = { set.empty() ? "ssh" : set };
   }
-#endif
-  if (argv.empty()) {
-    if (auto const set{ env_or_empty(env, "GIT_SSH") }; !set.empty()) { program = set; }
-    argv = { program };
-  }
-#ifdef _WIN32
-  program = argv.front();
+  std::string const program{ argv.front() };
+#ifndef _WIN32  // which has no sh at hand: there the words must do
+  if (commanded) { argv = { "/bin/sh", "-c", command + " \"$@\"", program }; }
 #endif
   argv.front() = find_program(argv.front(), path);
 
@@ -376,8 +349,11 @@ git_ssh_target git_ssh_parse(std::string_view url) {
   if (bracketed) {
     // "[host:port]:path" gives an scp-style url a port.
     std::string const after{ t.host.substr(close + 1) };
+    if ((open > 0 && text[open - 1] != '@') || (!after.empty() && after[0] != ':')) {
+      refuse("its host has text around the brackets");
+    }
     std::string inner{ text.substr(open + 1, close - open - 1) };
-    if (after.starts_with(':')) { t.port = after.substr(1); }
+    if (!after.empty()) { t.port = after.substr(1); }
     if (auto const colon{ inner.find(':') };
         !is_url && colon != std::string::npos && colon == inner.rfind(':')) {
       t.port = inner.substr(colon + 1);
@@ -411,13 +387,37 @@ git_ssh_target git_ssh_parse(std::string_view url) {
   return t;
 }
 
+std::vector<std::string> git_ssh_words(std::string_view command) {
+  std::vector<std::string> words;
+  bool within{ false };  // a word, which quotes alone can begin
+  char quote{ '\0' };
+  for (std::size_t i{ 0 }; i < command.size(); ++i) {
+    char const c{ command[i] };
+    if (!quote && (c == ' ' || c == '\t' || c == '\n')) {
+      within = false;
+      continue;
+    }
+    if (!within) { words.emplace_back(); }
+    within = true;
+    bool const escapes{ c == '\\' && quote != '\'' && i + 1 < command.size() &&
+                        (!quote || any_in(command.substr(i + 1, 1), "\"\\$`")) };
+    if (escapes) {
+      words.back().push_back(command[++i]);
+    } else if (quote ? c == quote : c == '\'' || c == '"') {
+      quote = quote ? '\0' : c;
+    } else {
+      words.back().push_back(c);
+    }
+  }
+  return words;
+}
+
 std::vector<std::string> git_ssh_args(std::string_view program,
                                       git_ssh_target const &target,
                                       milliseconds connect) {
   auto const name{ [&] {
     auto const base{ program.substr(program.find_last_of("/\\") + 1) };
     auto lower{ util_lower_ascii(base) };
-    while (lower.ends_with('"') || lower.ends_with('\'')) { lower.pop_back(); }
     if (lower.ends_with(".exe")) { lower.resize(lower.size() - 4); }
     return lower;
   }() };

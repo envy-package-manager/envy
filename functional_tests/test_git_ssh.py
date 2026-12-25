@@ -151,7 +151,9 @@ class TestGitSsh(GitSshCase):
             self.assertEqual(sha, run.stdout.strip())
             return self.calls()[-1]["label"]
 
+        env["GIT_SSH_COMMAND"] = " "
         self.assertEqual("path", used())
+        del env["GIT_SSH_COMMAND"]
         env["GIT_SSH"] = str(self.stand_in_program("other", "program"))
         self.assertEqual("program", used())
         command = self.stand_in("config").replace("\\", "\\\\").replace('"', '\\"')
@@ -222,6 +224,37 @@ end
         self.assertIn("Connection refused", run.stderr)
         self.assertEqual(["connect"], retries)
 
+    def test_a_command_is_split_as_sh_splits_it(self):
+        """On Windows too, where no sh is at hand to do it."""
+        sha = self.make_repo("r", {"a.txt": b"a\n"})
+        command = self.stand_in("'two words'").replace('"', "'")
+        run = self.run_envy("git-resolve", "git@example.test:r", "main",
+                            env={**self.env, "GIT_SSH_COMMAND": command})
+        self.assertEqual(sha, run.stdout.strip(), run.stderr)
+        self.assertEqual("two words", self.calls()[-1]["label"])
+
+    @unittest.skipIf(sys.platform == "win32", "a .bat is no plink")
+    def test_a_quoted_program_is_known_by_its_name(self):
+        self.make_repo("r", {"a.txt": b"a\n"})
+        tools = self.root / "PuTTY Tools"
+        self.stand_in_program("plink", "it").parent.rename(tools)
+        for command in (f'"{tools}/plink" -i key', f"{tools}/plink".replace(" ", "\\ ")):
+            with self.subTest(command):
+                run = self.run_envy("git-resolve", "ssh://git@example.test:2222/r", "main",
+                                    env={**self.env, "GIT_SSH_COMMAND": command})
+                self.assertEqual(0, run.returncode, run.stderr)
+                self.assertEqual(["-ssh", "-batch", "-P", "2222"], self.calls()[-1]["argv"][-6:-2])
+
+    def test_variables_are_named_as_the_platform_names_them(self):
+        """In any case on Windows, in one case elsewhere."""
+        self.make_repo("r", {"a.txt": b"a\n"})
+        env = {**self.env, "GIT_SSH": str(self.stand_in_program("other", "program")),
+               "Git_Ssh_Command": self.stand_in("command")}
+        run = self.run_envy("git-resolve", "git@example.test:r", "main", env=env)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("command" if sys.platform == "win32" else "program",
+                         self.calls()[-1]["label"])
+
     def test_a_dropped_connection_is_retried(self):
         run, retries = self.failure("cut")
         self.assertIn("Broken pipe", run.stderr)
@@ -245,7 +278,8 @@ end
         self.assertIn("install the OpenSSH client", run.stderr)
 
     def test_nothing_runs_for_a_url_ssh_would_misread(self):
-        for url in ("ssh://-oProxyCommand=id/r", "ssh://h$(id)/r", "ssh://h/r%0Aid"):
+        for url in ("ssh://-oProxyCommand=id/r", "ssh://h$(id)/r", "ssh://h/r%0Aid",
+                    "ssh://[::1]junk/r"):
             with self.subTest(url):
                 run, _ = self.fetch(url, GIT_SSH_COMMAND=self.stand_in())
                 self.assertNotEqual(0, run.returncode)

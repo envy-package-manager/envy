@@ -346,6 +346,9 @@ TEST_CASE("extract_filename from S3 URLs") {
 TEST_CASE("extract_filename from Git URLs") {
   CHECK(envy::uri_extract_filename("git@github.com:org/repo.git") == "repo.git");
   CHECK(envy::uri_extract_filename("git@host:repo") == "repo");
+  CHECK(envy::uri_extract_filename("git@[::1]:repo") == "repo");
+  CHECK(envy::uri_extract_filename("[git@host:2222]:repo") == "repo");
+  CHECK(envy::uri_extract_filename("git@host:a[1]:b") == "a[1]:b");
   CHECK(envy::uri_extract_filename("ssh://git@host/repo") == "repo");
   CHECK(envy::uri_extract_filename("git://github.com/org/repo.git") == "repo.git");
   CHECK(envy::uri_extract_filename("git+ssh://git@github.com/org/repo.git") == "repo.git");

@@ -1103,8 +1103,14 @@ namespace {
 
 // tmpfile() is documented to use the drive's root, which not every user can write.
 file_ptr_t open_temp_file() {
-  auto const path{ util_temp_sibling(std::filesystem::temp_directory_path() / "envy") };
-  return file_ptr_t{ ::_wfsopen(path.c_str(), L"w+bTD", _SH_DENYNO) };  // gone once closed
+  auto const beside{ std::filesystem::temp_directory_path() / "envy" };
+  for (int attempt{ 0 }; attempt < 64; ++attempt) {  // x: never what is already there
+    file_ptr_t file{ ::_wfsopen(util_temp_sibling(beside).c_str(),
+                                L"w+bxTD",  // D: gone once closed
+                                _SH_DENYNO) };
+    if (file || errno != EEXIST) { return file; }
+  }
+  return {};
 }
 
 }  // namespace

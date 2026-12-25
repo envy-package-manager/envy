@@ -62,6 +62,10 @@ TEST_CASE("git_ssh_parse: refuses what ssh or a shell would misread") {
            "ssh://h%0Aid/r",
            "ssh://h/r%0Aid",
            "ssh://h/r%00",
+           "ssh://[::1]junk/r",
+           "ssh://[::1]%0A/r",
+           "ssh://junk[::1]/r",
+           "[::1]junk:r",
            "ssh://h:22x/r",
            "ssh://h:-1/r",
            "ssh:///r",
@@ -73,6 +77,20 @@ TEST_CASE("git_ssh_parse: refuses what ssh or a shell would misread") {
     CAPTURE(url);
     CHECK_THROWS_AS(git_ssh_parse(url), std::runtime_error);
   }
+}
+
+TEST_CASE("git_ssh_words: as sh splits them, but nothing is expanded") {
+  CHECK(git_ssh_words("ssh -i 'C:/my keys/id'") ==
+        strings{ "ssh", "-i", "C:/my keys/id" });
+  CHECK(git_ssh_words(R"("/opt/PuTTY Tools/plink" -i key)") ==
+        strings{ "/opt/PuTTY Tools/plink", "-i", "key" });
+  CHECK(git_ssh_words(R"(/opt/my\ ssh/s"s"'h' a\\b)") ==
+        strings{ "/opt/my ssh/ssh", R"(a\b)" });
+  CHECK(git_ssh_words(R"("C:\Program Files\ssh.exe" "\"\\\$x")") ==
+        strings{ R"(C:\Program Files\ssh.exe)", R"("\$x)" });
+  CHECK(git_ssh_words(" \tssh\n '' \"\" ") == strings{ "ssh", "", "" });
+  CHECK(git_ssh_words(R"('a\b' $HOME ~/k)") == strings{ R"(a\b)", "$HOME", "~/k" });
+  CHECK(git_ssh_words(" \t").empty());
 }
 
 TEST_CASE("git_ssh_args: the far end's shell sees one quoted path") {
@@ -103,7 +121,7 @@ TEST_CASE("git_ssh_args: options are only what the program is known to take") {
   CHECK(args("ssh") == openssh);
   CHECK(args("/usr/bin/ssh") == openssh);
   CHECK(args("C:\\Program Files\\OpenSSH\\SSH.EXE") == openssh);
-  CHECK(args("\"/opt/my ssh/ssh\"") == openssh);
+  CHECK(args("/opt/my ssh/ssh") == openssh);
   CHECK(args("C:/putty/plink.exe") == strings{ "-ssh", "-batch", "-P", "22" });
   CHECK(args("/usr/bin/ssh-wrapper") == strings{ "-p", "22" });
 }

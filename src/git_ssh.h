@@ -21,6 +21,9 @@ struct git_ssh_target {
 // git reads them. Throws for a part that ssh, or the shell behind it, would misread.
 git_ssh_target git_ssh_parse(std::string_view url);
 
+// A command line's words, as sh splits and unquotes them. Nothing is expanded.
+std::vector<std::string> git_ssh_words(std::string_view command);
+
 // What `program` takes after its name to run git-upload-pack at `target`. An OpenSSH is
 // told not to prompt or forward, plink how it spells -p; of a wrapper nothing is assumed.
 std::vector<std::string> git_ssh_args(std::string_view program,
