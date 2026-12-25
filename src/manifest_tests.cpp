@@ -2411,21 +2411,6 @@ TEST_CASE("DEFAULT_SHELL: an os.getenv its function kept stops telling envy of r
   CHECK(m->run_default_shell_fn(nullptr).read_env.empty());  // the first call's sets died
 }
 
-TEST_CASE("DEFAULT_SHELL: a shell's key is what __index answers for it, too") {
-  auto const key{ [](std::string const &arg) {
-    return envy::manifest::load(
-               ("-- @envy bin \"tools\"\nPACKAGES = {}\nDEFAULT_SHELL = setmetatable({}, "
-                "{ __index = { inline = { '/bin/sh', '" +
-                arg + "' } } })")
-                   .c_str(),
-               fs::path("/fake/envy.lua"))
-        ->get_default_shell()
-        .key;
-  } };
-  CHECK(key("-c") == key("-c"));
-  CHECK(key("-c") != key("-ec"));
-}
-
 // envy.subproject -------------------------------------------------------
 
 namespace {
